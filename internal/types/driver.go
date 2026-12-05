@@ -1,0 +1,107 @@
+package types
+
+import (
+	"context"
+	"errors"
+)
+
+// Driver is the shared contract for local, exec, and peer channels. A driver
+// without polling support may return an empty PollResponse.
+type Driver interface {
+	Deliver(ctx context.Context, req DeliverRequest) (DeliverResponse, error)
+	Find(ctx context.Context, req FindRequest) (FindResponse, error)
+	Withdraw(ctx context.Context, req WithdrawRequest) error
+	OpenCount(ctx context.Context, req OpenCountRequest) (OpenCountResponse, error)
+	Poll(ctx context.Context, req PollRequest) (PollResponse, error)
+}
+
+var (
+	// ErrTransient identifies a retryable failure (exec exit 10).
+	ErrTransient = errors.New("transient driver failure")
+	// ErrPermanent identifies a failure that advances the chain (exec exit 11).
+	ErrPermanent = errors.New("permanent driver failure")
+	// ErrUncertain identifies a delivery that may already exist, such as after
+	// a timeout. The caller should reconcile it with Find before retrying.
+	ErrUncertain = errors.New("uncertain driver result")
+)
+
+// DeliverRequest contains the packet and delivery identity given to a driver.
+type DeliverRequest struct {
+	DeliveryID     string         `json:"delivery_id"`
+	EscalationID   string         `json:"escalation_id"`
+	Envelope       Envelope       `json:"envelope"`
+	Judged         Judged         `json:"judged"`
+	RenderedPacket string         `json:"rendered_packet"`
+	Options        map[string]any `json:"options"`
+	AnswerToken    string         `json:"answer_token"`
+	ExistingHandle string         `json:"existing_handle"`
+}
+
+// DeliverResponse reports either DeliveryDelivered or DeliveryDeferred.
+type DeliverResponse struct {
+	Status DeliveryStatus `json:"status"`
+	Handle string         `json:"handle,omitempty"`
+	URL    string         `json:"url,omitempty"`
+}
+
+// FindRequest looks up a delivery by its stable ID.
+type FindRequest struct {
+	DeliveryID string         `json:"delivery_id"`
+	Options    map[string]any `json:"options"`
+}
+
+// FindResponse uses a nil handle to encode {"handle":null} when absent.
+type FindResponse struct {
+	Handle *string `json:"handle"`
+}
+
+// WithdrawRequest identifies the handle to close and the reason given to it.
+type WithdrawRequest struct {
+	Handle  string         `json:"handle"`
+	Reason  string         `json:"reason"`
+	Options map[string]any `json:"options"`
+}
+
+// WithdrawResponse is the JSON acknowledgement. Go drivers return an error on
+// failure and nil on success.
+type WithdrawResponse struct {
+	OK bool `json:"ok"`
+}
+
+// OpenCountRequest asks the driver for its current open count.
+type OpenCountRequest struct {
+	Options map[string]any `json:"options"`
+}
+
+// OpenCountResponse carries the live count used to enforce max_open.
+type OpenCountResponse struct {
+	Open int `json:"open"`
+}
+
+// PollRequest selects the surface handles to query.
+type PollRequest struct {
+	Handles []string       `json:"handles"`
+	Options map[string]any `json:"options"`
+}
+
+// PollResponse returns results keyed by the requested surface handle.
+type PollResponse struct {
+	Results map[string]PollResult `json:"results"`
+}
+
+// PollState is the current state of a polled surface handle.
+type PollState string
+
+const (
+	PollOpen      PollState = "open"
+	PollAnswered  PollState = "answered"
+	PollDismissed PollState = "dismissed"
+)
+
+// PollResult includes answer details when State is PollAnswered.
+type PollResult struct {
+	State  PollState `json:"state"`
+	Choice string    `json:"choice,omitempty"`
+	Text   string    `json:"text,omitempty"`
+	By     string    `json:"by,omitempty"`
+}

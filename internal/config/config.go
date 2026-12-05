@@ -1,0 +1,273 @@
+// Package config defines the node-local and fleet-wide TOML contracts.
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+const (
+	DefaultListenLocal = "127.0.0.1:7465"
+	DefaultDataDir     = "~/.local/state/acdm"
+	ModeOff            = "off"
+	ModeShadow         = "shadow"
+	ModeLive           = "live"
+)
+
+// NodeConfig contains settings specific to the machine running acdm.
+type NodeConfig struct {
+	Name        string `toml:"name" json:"name"`
+	DataDir     string `toml:"data_dir" json:"data_dir"`
+	ListenLocal string `toml:"listen_local" json:"listen_local"`
+	ListenPeer  string `toml:"listen_peer" json:"listen_peer,omitempty"`
+	CorpusDir   string `toml:"corpus_dir" json:"corpus_dir,omitempty"`
+}
+
+// Config is shared across nodes. Map keys are TOML table names, and ordered
+// lists keep their declared order for judge fallback, routing, and hashing.
+type Config struct {
+	Version  int                      `toml:"version" json:"version"`
+	Nodes    []Node                   `toml:"node" json:"nodes"`
+	Judge    JudgeConfig              `toml:"judge" json:"judge"`
+	Alerts   AlertsConfig             `toml:"alerts" json:"alerts"`
+	Channels map[string]ChannelConfig `toml:"channel" json:"channels"`
+	Classes  map[string]ClassConfig   `toml:"class" json:"classes"`
+	Prereqs  map[string]PrereqConfig  `toml:"prereq" json:"prereqs"`
+	Projects map[string]ProjectConfig `toml:"project" json:"projects"`
+}
+
+// Node declares a peer and pins its public key. A retired node cannot home a
+// channel.
+type Node struct {
+	Name      string `toml:"name" json:"name"`
+	Address   string `toml:"address" json:"address,omitempty"`
+	PublicKey string `toml:"public_key" json:"public_key,omitempty"`
+	Retired   bool   `toml:"retired" json:"retired,omitempty"`
+}
+
+// JudgeConfig sets the global judge fallback order and work limits.
+type JudgeConfig struct {
+	Chain        []JudgeRunner `toml:"chain" json:"chain"`
+	Final        types.Outcome `toml:"final" json:"final"`
+	Concurrency  int           `toml:"concurrency" json:"concurrency"`
+	ShadowPerDay int           `toml:"shadow_per_day" json:"shadow_per_day"`
+}
+
+// JudgeOverride replaces declared settings for one project. A nil Chain
+// inherits the global chain. An explicitly empty Chain skips external judges.
+type JudgeOverride struct {
+	Chain        []JudgeRunner `toml:"chain" json:"chain"`
+	Final        types.Outcome `toml:"final" json:"final,omitempty"`
+	Concurrency  *int          `toml:"concurrency" json:"concurrency,omitempty"`
+	ShadowPerDay *int          `toml:"shadow_per_day" json:"shadow_per_day,omitempty"`
+}
+
+// JudgeRunner executes an external judge. Timeout uses Go duration syntax,
+// such as "30s". Attempts defaults to two on load when omitted.
+type JudgeRunner struct {
+	Argv     []string          `toml:"argv" json:"argv"`
+	Env      map[string]string `toml:"env" json:"env,omitempty"`
+	Timeout  string            `toml:"timeout" json:"timeout,omitempty"`
+	Attempts int               `toml:"attempts" json:"attempts"`
+}
+
+// AlertsConfig defines the fallback chain for conditions that need human
+// attention and the interval between repeated notifications in hours.
+type AlertsConfig struct {
+	Chain   []string `toml:"chain" json:"chain"`
+	RepeatH int      `toml:"repeat_h" json:"repeat_h"`
+}
+
+// ChannelConfig declares a driver, its home, and its caps. AckTimeout uses Go
+// duration syntax. Options are passed through as driver-specific JSON fields.
+type ChannelConfig struct {
+	Home       string         `toml:"home" json:"home"`
+	Driver     string         `toml:"driver" json:"driver"`
+	Argv       []string       `toml:"argv" json:"argv,omitempty"`
+	MaxOpen    int            `toml:"max_open" json:"max_open,omitempty"`
+	MaxPer24H  int            `toml:"max_per_24h" json:"max_per_24h,omitempty"`
+	AckTimeout string         `toml:"ack_timeout" json:"ack_timeout,omitempty"`
+	Options    map[string]any `toml:"options" json:"options,omitempty"`
+}
+
+// ClassConfig defines a reserved class. Enabled defaults to the inherited
+// value or true when the class has no parent.
+type ClassConfig struct {
+	Description string     `toml:"description" json:"description,omitempty"`
+	Detect      []Detector `toml:"detect" json:"detect"`
+	Requires    []string   `toml:"requires" json:"requires"`
+	Enabled     *bool      `toml:"enabled" json:"enabled,omitempty"`
+}
+
+// Detector configures a generic policy detector primitive. Only the fields
+// applicable to its Type are used.
+type Detector struct {
+	Type            string   `toml:"type" json:"type"`
+	Any             []string `toml:"any" json:"any,omitempty"`
+	Exempt          []string `toml:"exempt" json:"exempt,omitempty"`
+	Field           string   `toml:"field" json:"field,omitempty"`
+	TextRegex       string   `toml:"text_regex" json:"text_regex,omitempty"`
+	Kind            string   `toml:"kind" json:"kind,omitempty"`
+	RecurringPerDay *float64 `toml:"recurring_per_day" json:"recurring_per_day,omitempty"`
+	OneTime         *float64 `toml:"one_time" json:"one_time,omitempty"`
+}
+
+// PrereqConfig checks a structured field or its text fallback and carries the
+// message shown to the asker when the requirement is missing.
+type PrereqConfig struct {
+	Field     string `toml:"field" json:"field,omitempty"`
+	TextRegex string `toml:"text_regex" json:"text_regex,omitempty"`
+	Message   string `toml:"message" json:"message,omitempty"`
+}
+
+// ProjectConfig combines a policy pack with project-specific policy, routing,
+// templates, and judge settings.
+type ProjectConfig struct {
+	Extends           string                  `toml:"extends" json:"extends,omitempty"`
+	Mode              string                  `toml:"mode" json:"mode,omitempty"`
+	Prompt            string                  `toml:"prompt" json:"prompt,omitempty"`
+	PacketTemplate    string                  `toml:"packet_template" json:"packet_template,omitempty"`
+	PrecedentsCmd     []string                `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	Precedents        []StaticPrecedent       `toml:"precedent" json:"precedents,omitempty"`
+	Routes            []Route                 `toml:"route" json:"routes"`
+	Classes           map[string]ClassConfig  `toml:"class" json:"classes,omitempty"`
+	Prereqs           map[string]PrereqConfig `toml:"prereq" json:"prereqs,omitempty"`
+	Spend             SpendConfig             `toml:"spend" json:"spend"`
+	BlockingWindowMin int                     `toml:"blocking_window_min" json:"blocking_window_min,omitempty"`
+	Judge             *JudgeOverride          `toml:"judge" json:"judge,omitempty"`
+}
+
+// StaticPrecedent declares a project standing rule alongside the policy.
+type StaticPrecedent struct {
+	ID       string   `toml:"id" json:"id"`
+	Classes  []string `toml:"classes" json:"classes"`
+	RuleText string   `toml:"rule_text" json:"rule_text"`
+}
+
+// SpendConfig overrides the thresholds used by money policy detectors.
+type SpendConfig struct {
+	RecurringPerDay *float64 `toml:"recurring_per_day" json:"recurring_per_day,omitempty"`
+	OneTime         *float64 `toml:"one_time" json:"one_time,omitempty"`
+}
+
+// Route is evaluated in declaration order. Empty Kind or Urgency and nil P0
+// match any value. Nil Judge enables judging.
+type Route struct {
+	Kind    string        `toml:"kind" json:"kind,omitempty"`
+	Urgency types.Urgency `toml:"urgency" json:"urgency,omitempty"`
+	P0      *bool         `toml:"p0" json:"p0,omitempty"`
+	Judge   *bool         `toml:"judge" json:"judge,omitempty"`
+	Chain   []string      `toml:"chain" json:"chain"`
+}
+
+// LoadNode reads node.toml, applies defaults, and expands ~/ paths.
+func LoadNode(path string) (*NodeConfig, error) {
+	cfg := &NodeConfig{DataDir: DefaultDataDir, ListenLocal: DefaultListenLocal}
+	if err := decodeFile(path, cfg); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.Name) == "" {
+		return nil, fmt.Errorf("%s: name is required", path)
+	}
+	var err error
+	cfg.DataDir, err = expandHome(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("%s: data_dir: %w", path, err)
+	}
+	cfg.CorpusDir, err = expandHome(cfg.CorpusDir)
+	if err != nil {
+		return nil, fmt.Errorf("%s: corpus_dir: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func expandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, path[2:]), nil
+}
+
+// LoadConfig reads config.toml and applies fleet-wide defaults. Call Validate
+// with the local name from node.toml before using it for routing.
+func LoadConfig(path string) (*Config, error) {
+	cfg := &Config{
+		Version: 1,
+		Judge: JudgeConfig{
+			Final:        types.OutcomeEscalate,
+			Concurrency:  1,
+			ShadowPerDay: 60,
+		},
+		Alerts: AlertsConfig{RepeatH: 6},
+	}
+	if err := decodeFile(path, cfg); err != nil {
+		return nil, err
+	}
+	applyRunnerDefaults(cfg.Judge.Chain)
+	for _, project := range cfg.Projects {
+		if project.Judge != nil {
+			applyRunnerDefaults(project.Judge.Chain)
+		}
+	}
+	return cfg, nil
+}
+
+func applyRunnerDefaults(chain []JudgeRunner) {
+	for i := range chain {
+		if chain[i].Attempts == 0 {
+			chain[i].Attempts = 2
+		}
+	}
+}
+
+func decodeFile(path string, dst any) error {
+	meta, err := toml.DecodeFile(path, dst)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if keys := meta.Undecoded(); len(keys) > 0 {
+		return fmt.Errorf("%s: unknown TOML key %q", path, keys[0])
+	}
+	return nil
+}
+
+// ConfigHash returns the lowercase SHA-256 of the JSON fleet config. JSON
+// sorts map keys and preserves ordered fallback chains.
+func ConfigHash(cfg *Config) (string, error) {
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encode config: %w", err)
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ResolveMode uses cfgMode when override is nil. For an unreadable override,
+// pass a pointer to an empty string. Unknown values fail safe to shadow.
+func ResolveMode(override *string, cfgMode string) string {
+	if override != nil {
+		cfgMode = *override
+	}
+	switch cfgMode {
+	case ModeOff, ModeShadow, ModeLive:
+		return cfgMode
+	default:
+		return ModeShadow
+	}
+}
