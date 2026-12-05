@@ -45,6 +45,7 @@ type homeChannel struct {
 // HomeDispatch wraps ordinary local drivers with peer delivery admission and
 // durable token handling. Share one dispatch per home, under the store lock.
 type HomeDispatch struct {
+	node     string
 	clock    types.Clock
 	state    HomeStateStore
 	channels map[string]*homeChannel
@@ -54,7 +55,7 @@ func NewHomeDispatch(node string, channels map[string]config.ChannelConfig, driv
 	if clock == nil {
 		clock = types.RealClock{}
 	}
-	home := &HomeDispatch{clock: clock, state: state, channels: make(map[string]*homeChannel)}
+	home := &HomeDispatch{node: node, clock: clock, state: state, channels: make(map[string]*homeChannel)}
 	for name, channel := range channels {
 		if drivers != nil && state != nil && (channel.Home == node || channel.Home == "*") {
 			if local := drivers.LocalDriver(name); local != nil {
@@ -79,19 +80,21 @@ func (h *HomeDispatch) LockLocalDelivery(channel string) func() {
 	return ch.mu.Unlock
 }
 
-// RemoteSendsSince reads the home receipts that have no owner-side row here.
+// RemoteSendsSince reads the home receipts owned by remote peers (those without an owner-side row here).
 func (h *HomeDispatch) RemoteSendsSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
 	receipts, err := h.load(ctx, channel)
 	if err != nil {
 		return 0, err
 	}
-	return countRemoteSends(receipts, since, excludeDeliveryID), nil
+	return countRemoteSends(receipts, h.node, since, excludeDeliveryID), nil
 }
 
-func countRemoteSends(receipts map[string]homeReceipt, since time.Time, excludeDeliveryID string) int {
+func countRemoteSends(receipts map[string]homeReceipt, localNode string, since time.Time, excludeDeliveryID string) int {
 	count := 0
 	for id, receipt := range receipts {
-		if id != excludeDeliveryID && !receipt.Notification && !receipt.Attempted.Before(since) {
+		if id != excludeDeliveryID && !receipt.Notification &&
+			receipt.Owner != "" && receipt.Owner != localNode &&
+			!receipt.Attempted.Before(since) {
 			count++
 		}
 	}
@@ -214,7 +217,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		if err != nil {
 			return empty, err
 		}
-		if sent+countRemoteSends(receipts, since, req.DeliveryID) >= cfg.MaxPer24H {
+		if sent+countRemoteSends(receipts, d.home.node, since, req.DeliveryID) >= cfg.MaxPer24H {
 			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 		}
 	}

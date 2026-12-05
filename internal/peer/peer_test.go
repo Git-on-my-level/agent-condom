@@ -818,3 +818,17 @@ func TestFleetStatusFanout(t *testing.T) {
 		t.Fatal("did not query the live peer")
 	}
 }
+
+func TestCountRemoteSendsExcludesLocalOwner(t *testing.T) {
+	now := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	receipts := map[string]homeReceipt{
+		"local-1":  {Owner: "node-a", Attempted: now.Add(-time.Hour)},
+		"remote-1": {Owner: "node-b", Attempted: now.Add(-time.Hour)},
+		"old-1":    {Owner: "node-b", Attempted: now.Add(-25 * time.Hour)},
+		"notify-1": {Owner: "node-b", Notification: true, Attempted: now.Add(-time.Hour)},
+	}
+	if got := countRemoteSends(receipts, "node-a", since, ""); got != 1 {
+		t.Fatalf("countRemoteSends = %d, want 1 (excluding local owner)", got)
+	}
+}
