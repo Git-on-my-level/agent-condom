@@ -202,16 +202,14 @@ type localDrivers map[string]types.Driver
 func (d localDrivers) LocalDriver(channel string) types.Driver { return d[channel] }
 
 type testDriver struct {
-	mu        sync.Mutex
-	handles   map[string]string
-	bySubject map[string]string
-	open      map[string]bool
-	cap       int
-	token     string
+	mu      sync.Mutex
+	handles map[string]string
+	open    map[string]bool
+	token   string
 }
 
-func newTestDriver(cap int) *testDriver {
-	return &testDriver{cap: cap, handles: map[string]string{}, bySubject: map[string]string{}, open: map[string]bool{}}
+func newTestDriver() *testDriver {
+	return &testDriver{handles: map[string]string{}, open: map[string]bool{}}
 }
 
 func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
@@ -230,32 +228,15 @@ func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	defer d.mu.Unlock()
 	d.token = req.AnswerToken
 	if owner, remote := AuthenticatedPeer(ctx); remote {
-		if owner != "owner" || req.AnswerToken != "" || strings.Contains(req.RenderedPacket, "owner-token") ||
-			req.Options["source"] != "home" {
+		if owner != "owner" || req.AnswerToken == "" || req.AnswerToken == "owner-token" || strings.Contains(req.RenderedPacket, "owner-token") {
 			return types.DeliverResponse{}, fmt.Errorf("%w: invalid local dispatch", types.ErrPermanent)
 		}
-		// A home adapter mints the surface credential locally.
-		token, _, err := store.MintAnswerToken()
-		if err != nil {
-			return types.DeliverResponse{}, err
-		}
-		d.token = token
 	}
-	subject := req.Envelope.Subject
-	handle := d.handles[req.DeliveryID]
-	if handle == "" && subject != nil {
-		handle = d.bySubject[subject.Key]
-	}
+	handle := req.ExistingHandle
 	if handle == "" {
-		if d.cap > 0 && len(d.open) >= d.cap {
-			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
-		}
 		handle = "handle-" + req.DeliveryID
-		d.open[handle] = true
-		if subject != nil {
-			d.bySubject[subject.Key] = handle
-		}
 	}
+	d.open[handle] = true
 	d.handles[req.DeliveryID] = handle
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: handle}, nil
 }
@@ -300,12 +281,15 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 	pins := makePins(t, owner.Node, home.Node)
 	clock := fakeClock()
 	db := openStore(t, owner.Name, clock)
+	homeDB := openStore(t, home.Name, clock)
 	channel := config.ChannelConfig{Home: home.Name, MaxOpen: 1, Options: map[string]any{"source": "home"}}
-	local := newTestDriver(channel.MaxOpen)
+	local := newTestDriver()
+	daily := config.ChannelConfig{Home: home.Name, MaxPer24H: 1}
+	channels := map[string]config.ChannelConfig{"remote": channel, "daily": daily, "moved": {Home: owner.Name}}
+	dispatch := NewHomeDispatch(home.Name, channels, localDrivers{"remote": local, "daily": newTestDriver()}, homeDB, clock)
 	handler := NewServer(ServerOptions{
 		Node: home.Name, Version: "test", ConfigHash: "old", Pins: pins,
-		Channels: map[string]config.ChannelConfig{"remote": channel, "moved": {Home: owner.Name}},
-		Drivers:  localDrivers{"remote": local},
+		Channels: channels, Drivers: dispatch,
 	})
 	var wireTokenSeen atomic.Bool
 	s := startPeer(t, home, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +310,7 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 	driver := NewHTTPPeerDriver(client, "remote", channel, nil)
 
 	req := types.DeliverRequest{
-		DeliveryID: "one", Envelope: types.Envelope{Subject: &types.Subject{Key: "same"}},
+		DeliveryID: "one", EscalationID: "owner-example", Envelope: types.Envelope{Subject: &types.Subject{Key: "same"}},
 		Options: map[string]any{"source": "caller"}, AnswerToken: "owner-token", RenderedPacket: "Proceed? owner-token",
 	}
 	delivered, err := driver.Deliver(ctx, req)
@@ -369,19 +353,28 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 		t.Fatalf("open_count after withdrawal = %+v, %v", count, err)
 	}
 
+	dailyDriver := NewHTTPPeerDriver(client, "daily", daily, nil)
+	for i, want := range []types.DeliveryStatus{types.DeliveryDelivered, types.DeliveryDeferred} {
+		request := types.DeliverRequest{DeliveryID: fmt.Sprint(i), EscalationID: "owner-example"}
+		out, err := dailyDriver.Deliver(ctx, request)
+		if err != nil || out.Status != want {
+			t.Fatalf("daily cap: delivery %d = %+v, %v, want %s", i, out, err, want)
+		}
+	}
+
 	for _, tc := range []struct {
 		id   string
 		want error
 	}{
 		{"permanent", types.ErrPermanent}, {"transient", types.ErrTransient}, {"uncertain", types.ErrUncertain},
 	} {
-		if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: tc.id}); !errors.Is(err, tc.want) {
+		if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: tc.id, EscalationID: "owner-example"}); !errors.Is(err, tc.want) {
 			t.Fatalf("%s mapping got %v, want %v", tc.id, err, tc.want)
 		}
 	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
-	if _, err := driver.Deliver(bounded, types.DeliverRequest{DeliveryID: "timeout"}); !errors.Is(err, types.ErrUncertain) {
+	if _, err := driver.Deliver(bounded, types.DeliverRequest{DeliveryID: "timeout", EscalationID: "owner-example"}); !errors.Is(err, types.ErrUncertain) {
 		t.Fatalf("timeout mapping: %v", err)
 	}
 	peerHTTP := client.peers[home.Name].client
@@ -402,14 +395,24 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 	if _, err := moved.Deliver(ctx, req); !errors.Is(err, types.ErrPermanent) {
 		t.Fatalf("unknown_channel mapping: %v", err)
 	}
-	monitor := NewPeerMonitor(client, "new", nil, clock, db)
+	var publications []types.AlertRecord
+	peerAlerts := NewPeerAlerts(db, func(_ context.Context, alert types.AlertRecord) error {
+		publications = append(publications, alert)
+		return nil
+	})
+	monitor := NewPeerMonitor(client, "new", nil, clock, peerAlerts)
 	if err := monitor.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
 	health := monitor.Health(home.Name)
 	alert, err := db.GetAlert(ctx, AlertConfigSkew+":"+home.Name)
-	if !health.Skew || !health.LastSuccess.Equal(clock.Now()) || err != nil || !alert.Active {
+	if !health.Skew || !health.LastSuccess.Equal(clock.Now()) || err != nil || !alert.Active ||
+		alert.LastAlertAt == nil || len(publications) != 1 || publications[0].Condition != AlertConfigSkew {
 		t.Fatalf("skew = %+v, alert = %+v, %v", health, alert, err)
+	}
+	clock.Advance(20 * time.Second)
+	if monitor.IsDeaf(home.Name, 10*time.Second) {
+		t.Fatal("a successful health probe expired before the next scheduled probe")
 	}
 	aligned := NewPeerMonitor(client, "old", nil, clock, db)
 	if err := aligned.Check(ctx); err != nil {
@@ -488,7 +491,7 @@ func TestDeafPeerAllowsZeroPeerRouting(t *testing.T) {
 	}
 	project.Routes[0].Chain = []string{"remote", "local"}
 
-	local := newTestDriver(0)
+	local := newTestDriver()
 	eval := evaluateFunc(func(_ context.Context, req engine.EvaluationRequest) (types.Judged, error) {
 		switch req.Escalation.Envelope.Question {
 		case "automatic":
@@ -574,23 +577,50 @@ func TestSleepingOwnerAnswerRecovery(t *testing.T) {
 	db := openHome()
 	homeClient := makeClient(t, home, pins, owner.Node)
 	relay := NewAnswerRelay(homeClient, db, nil, clock)
-	answer := types.PendingAnswer{
-		DeliveryID: "one", OwnerNode: owner.Name, EscalationID: "owner-example",
-		Text: "approved", By: "reviewer", Surface: "remote",
+	channel := config.ChannelConfig{Home: home.Name}
+	channels := map[string]config.ChannelConfig{"remote": channel}
+	surface := newTestDriver()
+	drivers := localDrivers{"remote": surface}
+	dispatch := NewHomeDispatch(home.Name, channels, drivers, db, clock)
+	deliveryServer := startPeer(t, home, pins, NewServer(ServerOptions{
+		Node: home.Name, Pins: pins, Channels: channels, Drivers: dispatch,
+	}))
+	home.Address = deliveryServer.URL
+	ownerOutbound := makeClient(t, owner, pins, home.Node)
+	delivery := NewHTTPPeerDriver(ownerOutbound, "remote", channel, nil)
+	if out, err := delivery.Deliver(ctx, types.DeliverRequest{
+		DeliveryID: "one", EscalationID: "owner-example",
+	}); err != nil || out.Status != types.DeliveryDelivered {
+		t.Fatalf("deliver remote decision: %+v, %v", out, err)
 	}
-	message, err := relay.RecordRemoteAnswer(ctx, answer)
+	surface.mu.Lock()
+	token := surface.token
+	surface.mu.Unlock()
+	deliveryServer.Close()
+	// The stored hash must authorize the decision after rebuilding dispatch.
+	dispatch = NewHomeDispatch(home.Name, channels, drivers, db, clock)
+	answer := types.PendingAnswer{Text: "approved", By: "reviewer"}
+	if _, err := dispatch.Resolve(ctx, relay, "owner-example", "wrong-token", answer); !errors.Is(err, store.ErrInvalidToken) {
+		t.Fatalf("invalid local token: %v", err)
+	}
+	message, err := dispatch.Resolve(ctx, relay, "owner-example", token, answer)
 	if err != nil || message != "recorded; owner owner offline — will apply on return" {
 		t.Fatalf("resolve offline = %q, %v", message, err)
 	}
 	answer.Text = "attempt to replace first answer"
-	if _, err := relay.RecordRemoteAnswer(ctx, answer); err != nil {
+	if _, err := dispatch.Resolve(ctx, relay, "owner-example", token, answer); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	db = openHome()
-	relay = NewAnswerRelay(homeClient, db, nil, clock)
+	var publications []types.AlertRecord
+	peerAlerts := NewPeerAlerts(db, func(_ context.Context, alert types.AlertRecord) error {
+		publications = append(publications, alert)
+		return nil
+	})
+	relay = NewAnswerRelay(homeClient, peerAlerts, nil, clock)
 	pending, err := db.ListPendingAnswers(ctx, owner.Name)
 	if err != nil || len(pending) != 1 || pending[0].Text != "approved" || pending[0].ForwardedAt != nil {
 		t.Fatalf("pending after home restart = %+v, %v", pending, err)
@@ -609,8 +639,8 @@ func TestSleepingOwnerAnswerRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	alerts, err = db.DueAlerts(ctx)
-	if err != nil || len(alerts) != 1 || alerts[0].Condition != AlertOwnerOffline {
-		t.Fatalf("30m alert = %+v, %v", alerts, err)
+	if err != nil || len(alerts) != 0 || len(publications) != 1 || publications[0].Condition != AlertOwnerOffline {
+		t.Fatalf("30m alert publications = %+v, due = %+v, %v", publications, alerts, err)
 	}
 
 	homeServer := startPeer(t, home, pins, NewServer(ServerOptions{Node: home.Name, Pins: pins, Pending: db}))
@@ -649,6 +679,7 @@ func TestSleepingOwnerAnswerRecovery(t *testing.T) {
 		t.Fatalf("push after owner restart = %d, %v", pushCalls.Load(), err)
 	}
 	answer.DeliveryID, answer.Surface = "two", "other-surface"
+	answer.OwnerNode, answer.EscalationID = owner.Name, "owner-example"
 	message, err = relay.RecordRemoteAnswer(ctx, answer)
 	if err != nil || message != "not applied: already decided on remote" {
 		t.Fatalf("losing surface = %q, %v", message, err)

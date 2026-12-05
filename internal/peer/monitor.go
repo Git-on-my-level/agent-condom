@@ -24,6 +24,7 @@ type AlertStore interface {
 type HealthState struct {
 	LastSuccess time.Time
 	Skew        bool
+	Failed      bool
 }
 
 type PeerMonitor struct {
@@ -70,7 +71,11 @@ func (m *PeerMonitor) IsDeaf(node string, timeout time.Duration) bool {
 	if timeout <= 0 {
 		timeout = defaultAckTimeout
 	}
-	last := m.Health(node).LastSuccess
+	state := m.Health(node)
+	if !state.Failed {
+		return false
+	}
+	last := state.LastSuccess
 	if last.IsZero() {
 		last = m.started
 	}
@@ -91,6 +96,13 @@ func (m *PeerMonitor) Check(ctx context.Context) error {
 		var health types.PeerHealth
 		if err := m.client.request(query, name, http.MethodGet, "/v1/health", nil, &health); err != nil ||
 			!health.OK || health.Node != name {
+			if ctx.Err() == nil {
+				m.mu.Lock()
+				state := m.health[name]
+				state.Failed = true
+				m.health[name] = state
+				m.mu.Unlock()
+			}
 			return
 		}
 		state := HealthState{LastSuccess: m.clock.Now(), Skew: health.ConfigHash != m.hash}

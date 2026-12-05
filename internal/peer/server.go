@@ -15,10 +15,7 @@ import (
 
 const maxRequestBytes = 1 << 20
 
-// LocalDrivers provides the home-authoritative driver for a channel. It
-// encapsulates local caps, durable delivery identity, and token handling.
-// During Deliver, AuthenticatedPeer identifies the owner to record with the
-// delivery. Channel options come from the local config.
+// LocalDrivers looks up an ordinary local surface driver for NewHomeDispatch.
 type LocalDrivers interface {
 	LocalDriver(channel string) types.Driver
 }
@@ -45,7 +42,7 @@ type ServerOptions struct {
 	Channels   map[string]config.ChannelConfig
 	Projects   map[string]config.ProjectConfig
 	Pins       *Pins
-	Drivers    LocalDrivers
+	Drivers    *HomeDispatch
 	Status     StatusSource
 	Pending    PendingAnswerSource
 	Resolver   DecisionResolver
