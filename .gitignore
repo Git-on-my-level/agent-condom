@@ -1,0 +1,22 @@
+# Binaries & build output
+/acdm
+/build/
+/dist/
+*.exe
+*.test
+*.out
+
+# Local state & secrets
+*.db
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+.env
+node.toml
+config.local.toml
+
+# OS & editor
+.DS_Store
+.idea/
+.vscode/

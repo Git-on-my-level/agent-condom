@@ -1,0 +1,262 @@
+# agent-condom (`acdm`) — Specification v1.0
+
+**A self-hostable human firewall for AI agent fleets.**
+
+When an autonomous agent thinks it needs a human decision, it submits an escalation to the `acdm` node on its own machine. `acdm` decides autonomously by default, bounces incomplete asks back to the agent, escalates only declared reserved classes to pluggable human surfaces under strict concurrency caps, logs every decision to an auditable corpus, and returns the answer to the asker.
+
+- **Repository:** `Git-on-my-level/agent-condom` (public, Apache-2.0)
+- **Binary / CLI:** `acdm` (single static Go binary, pure-Go SQLite, zero cgo)
+- **Non-goals:** No agent-to-agent message bus, no process/session supervision, no tmux or harness hooks, no built-in issue-tracker scraping, no consensus/leader election, no mandatory cloud service, no web UI.
+
+---
+
+## 1. Architectural Invariants
+
+1. **One node per machine.** An escalation is owned by the node that accepted it. Only the owner mutates an escalation's lifecycle state.
+2. **Zero-peer independence (R1).** A node with zero reachable peers still accepts, judges, auto-answers, bounces, delivers on every channel it drives locally, and returns answers.
+3. **Local fallback guaranteed (R2).** Config load fails unless every route chain ends in a channel the local node can drive itself (`home` is this node or `"*"`). A chain may start with channels homed on peers; it may never end on one.
+4. **Local submission only (R3).** Agents submit only to `127.0.0.1` on their own machine (`acdm ask`, `acdm submit`, or `acdm mcp`). There is no cross-node submission fallback list; this prevents split-brain ownership and duplicate asks across nodes.
+5. **Remote channels are just drivers over mTLS (R4).** Multi-machine support uses the exact same 5-verb `Driver` interface over mutual TLS (`httpPeerDriver`), not a replicated event log. Correctness never depends on background log sync.
+6. **Domain-agnostic core (R5).** Core Go code contains zero hardcoded reserved-class names, zero hardcoded issue trackers, and zero hardcoded human-surface prompt rules. All domain policy lives in composable Policy Packs and templates.
+
+---
+
+## 2. Milestones
+
+| Milestone | Scope | Ships |
+| --- | --- | --- |
+| **M1 — Single Node** | `acdm serve`, SQLite store, Policy Pack engine, fallback judge chain, standing precedents, guard matrix, `exec` channel driver contract + built-in `t3` & `anx` drivers, `wait` + `exec` callbacks & retry outbox, caps + circuit breaker + alerts, `acdm mcp`, `acdm eval`, `acdm replay` (leak test), `acdm report`, `acdm doctor`, `contrib/` presets. | Full production replacement for single-host gatekeepers. |
+| **M2 — Multi-Machine Peers** | `acdm init` ed25519 mTLS identity, peer listener (`POST /v1/driver/{channel}/{verb}`, `POST /v1/decide`, `GET /v1/health`, `GET /v1/status`), `httpPeerDriver` wrapping the M1 `Driver` contract, home-side `pending_answers` outbox (for sleeping owners), deaf-peer fast-skip, `acdm status --fleet`, config-hash skew detection. | Native delivery to channels homed on other machines (e.g., T3 on a laptop or second studio host) without relay-thread workarounds. |
+| **M3 — Optional Edge Relay (post-v1)** | Optional single-file Cloudflare Worker / tunnel bridge for off-LAN/webhook producers or standby runners. | Not required for M1 or M2. |
+
+---
+
+## 3. Data Model & Local Storage
+
+`acdm serve` holds an exclusive file lock (`<data_dir>/acdm.lock`) on its data directory. A second instance exits non-zero with `already_running`.
+
+SQLite (pure-Go `modernc.org/sqlite`, WAL mode, `busy_timeout`, `synchronous=FULL`):
+
+| Table | Purpose |
+| --- | --- |
+| `escalations` | Canonical state per escalation owned by this node (`id = <node>-<ulid>`, `idempotency_key`, `project`, `mode`, `envelope_json`, `state`, `judged_json`, `closed_json`, timestamps). |
+| `deliveries` | Per-channel delivery attempts (`delivery_id`, `escalation_id`, `channel`, `chain_index`, `status`, `handle`, `url`, `answer_token_hash`, `attempts`, `next_retry_at`). |
+| `callbacks` | Transactional outbox rows inserted in the same DB transaction as terminal `closed` state (`callback_id`, `escalation_id`, `phase`, `status`, `attempts`, `next_retry_at`, `last_error`). |
+| `pending_answers` | Home-node outbox for remote human answers recorded while the escalation's owner peer is offline (`delivery_id`, `owner_node`, `escalation_id`, `choice`, `text`, `by`, `surface`, `recorded_at`, `forwarded_at`). |
+| `precedents` | Local standing precedents (`id`, `project`, `classes_json`, `rule_text`, `created_by`, `created_at`, `expires_at`, `active`). |
+| `alerts` | Active alert conditions, last alert timestamp, repeat cadence, and triggering object IDs. |
+| `kv` | Host-local mode overrides (`mode:<project>`), shadow evaluation counters, adapter cursors. |
+
+### 3.1 Escalation Envelope (Intake)
+
+Required fields:
+- `idempotency_key` (string, 1–256 chars, unique per `(node, project)`)
+- `project` (string, must match a configured `[project.<name>]` or `"default"`)
+- `question` (string, max 8 KiB)
+
+Optional fields:
+- `kind` (string, default `"decision"`; e.g., `"human_gate"`, `"ui_approval"`)
+- `subject` (`{ "key": "...", "url": "..." }`) — used for cross-escalation surface deduplication and bounce-loop detection
+- `asker` (`{ "id": "...", "kind": "agent|member|cron", "host": "..." }`)
+- `recommendation` (string), `default` (string), `deadline` (RFC3339 UTC)
+- `evidence` (map of structured fields checked by Policy Pack prerequisites: e.g. `cost`, `blast_radius`, `command`, `deny_test`, `renders[]`, `links[]`)
+- `classes_claimed` (string[]) — hints that can only *add* reserved classes, never remove them
+- `p0` (bool) — bypasses bounce and channel `max_open` caps
+- `supersedes` (string) — prior `escalation_id` or `idempotency_key` to withdraw atomically before routing the new head
+- `preferred_handle` (string) — optional surface handle/thread URI (generalizes `CALLBACK:` thread wake)
+- `callback` (`{ "type": "wait" }` or `{ "type": "exec", "preset": "...", "argv": [...], "env": {...}, "notify_routed": false }`)
+
+Limits & Idempotency:
+- Max `question`: 8 KiB; max envelope body: 32 KiB (refused with HTTP `413` at intake).
+- Same `(project, idempotency_key)` + identical canonical body → returns existing escalation and its current state/answer (`200`).
+- Same `(project, idempotency_key)` + different body → refused with HTTP `409 idempotency_conflict`.
+
+### 3.2 Lifecycle States & Transitions
+
+| State | Entered by | Exits to | Max age & exit rule |
+| --- | --- | --- | --- |
+| `received` | Intake (`POST /v1/escalations`) | `judged`, `closed` (`shadowed` / `auto_answered` / `bounced`) | Judge chain attempts × timeout; then `judge.final` + class floor decide. |
+| `routing` | `judged` (`escalate`) | `delivered`, `deferred`, next channel in chain, `closed` (`undeliverable`) | `ack_timeout` per channel (or instant skip if peer known deaf); then next channel. |
+| `deferred` | Channel reports `deferred` (at `max_open` cap) | `delivered` when slot opens, `closed` (`expired` / `withdrawn`) | Breaker alert repeats every `alerts.repeat_h` (default 6h); expiry still applies. |
+| `delivered` | Channel reports `delivered` | `closed` (`resolved` / `withdrawn` / `expired`), `parked` | Expiry: `deadline + 24h`, or `intake + 7d` if no deadline. |
+| `parked` | Human dismissed surface without answering | `closed` (`resolved` / `withdrawn` / `expired`) | Same expiry rule. |
+| `closed` | Terminal transition | — | Terminal. `closed.state` ∈ `auto_answered`, `bounced`, `resolved`, `withdrawn`, `expired`, `undeliverable`, `shadowed`, `answered_elsewhere`. |
+
+Lifecycle invariants:
+- **Mode is fixed at intake:** A `live` escalation finishes even if the project later switches to `shadow` or `off`.
+- **First answer wins:** On the first valid `decide` for an open escalation, the owner transitions to `closed{resolved}`, inserts the callback outbox row in the same transaction, and issues `withdraw` to every other live delivery. Any later answer for a closed escalation is rejected with `"not applied: already decided on <surface>"`.
+- **Withdraw & Supersede:** `acdm withdraw <id>` (or `supersedes` on a new envelope) closes as `withdrawn` (no callback) and withdraws all active deliveries.
+- **Bounce loop protection:** A 3rd bounce for the same `(project, subject.key, asker.id)` within 24h routes to `[alerts]` instead of waking the asker again.
+- **Undeliverable never closes silently:** If every channel in the chain fails, the full packet goes to `[alerts]`. If `[alerts]` also fails, the escalation stays open and retries the alert on subsequent ticks.
+- **Work ordering:** `p0` and `judge = false` kinds first, then earliest `deadline`, then FIFO intake time. `judge.shadow_per_day` (default 60) caps shadow judgments only; live items are always judged.
+
+---
+
+## 4. Policy Packs, Precedents & Judge Engine
+
+### 4.1 Declarative Policy Packs (Zero Hardcoded Domain Classes)
+
+Core Go code implements **generic detector primitives**, not domain-specific classes:
+- `money_threshold`: parses currency amounts + period units (`/hr`, `/day`, `/wk`, `/mo`, `/yr`) against `recurring_per_day` and `one_time` limits.
+- `regex`: `any` match patterns minus `exempt` patterns (both optional).
+- `field_present` / `field_matches`: checks structured `envelope.evidence` first, falling back to regex on `question` + `recommendation` + `default` for free-text adapters.
+- `kind_is`: matches `envelope.kind` (e.g., `ui_approval`).
+
+A **Class** is declarative TOML:
+```toml
+[class.spend]
+description = "Recurring spend over $50/day or one-time spend over $500"
+detect = [
+  { type = "money_threshold", recurring_per_day = 50, one_time = 500 },
+  { type = "regex", any = ['\b(?:purchase|vendor contract|committed[- ]use|paid plan)\b'] },
+]
+requires = ["recommendation", "cost", "blast_radius"]
+```
+
+A **Prerequisite** (`requires`) is also declarative:
+```toml
+[prereq.cost]
+field = "cost"
+text_regex = '\$\s?\d'
+message = "the cost: USD per day for recurring spend, or the one-time amount"
+```
+
+**Built-in embedded Policy Packs** (`extends = "builtin:<name>"`):
+- `builtin:swe-ops`: 5 battle-tested classes (`spend`, `deletion`, `access`, `customer_comms`, `user_visible`) + standard prerequisites (recommendation, no circular rec, no opaque linkless refs, cost + blast_radius for `spend`, command + deny_test for `access`, renders for `user_visible`). Projects can extend, override thresholds, add `exempt` patterns, add custom classes, or disable a class (`enabled = false`).
+- `builtin:homelab`: `sudo_system`, `network_firewall`, `purchase`, `data_loss`.
+- `builtin:minimal`: `destructive`, `credentials`, `spend`.
+
+**Deterministic Floor Rule:** Detectors + `classes_claimed` form a floor. The LLM judge may **add** declared classes, never remove one. Only `kind = "decision"` can bounce; `p0` is never bounced.
+
+### 4.2 Standing Precedents ("Approve + Remember")
+
+To prevent humans from answering the same edge case repeatedly:
+- Precedents live in SQLite (`acdm rule add|list|expire`), static TOML (`[[project.<name>.precedent]]`), or an optional external exec hook (`precedents_cmd`, e.g., reading an external rulings registry).
+- Active precedents matching `(project, classes)` are injected into the judge prompt as authoritative prior human rulings.
+- When the judge relies on a precedent, it cites `precedent_ids: [...]` in its JSON output and on the receipt.
+- `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent in one step.
+- **Safety rail:** A precedent can narrow or exempt an interpretation for the LLM judge, or map to a project-defined exemption, while `p0` and unexempted hard-class detectors remain auditable in receipts.
+
+### 4.3 Judge Fallback Chain & Guard Matrix
+
+`[[judge.chain]]` lists judge runners in priority order (overridable per project). Each entry runs an external command with the rendered prompt on stdin and parses the **last valid JSON object** containing a valid `outcome` from stdout. `{request_file}` in `argv` expands to a per-attempt temp file containing `request` + a unique `request_key`.
+
+If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Hard-blocked classes from the deterministic floor still escalate regardless of `judge.final`.
+
+**Deterministic Guard Matrix** (applied in strict order to raw judge output):
+1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
+2. Deterministic prerequisite missing (and `kind == "decision"` and not `p0`) → `bounce` (appending any judge-identified `missing` items).
+3. At least one reserved class applies and judge returned `auto_answer`, nothing, or `bounce` with empty `missing` → `escalate`.
+4. No reserved class applies and judge returned `escalate`, `bounce` with empty `missing`, or nothing → `auto_answer` (or `judge.final` when no judge succeeded).
+5. `urgency = blocking` when `p0`, `judge = false`, judge said `blocking_now = true`, or (no judge succeeded AND deadline within `blocking_window_min` AND default is a hold); otherwise `async`.
+
+Every receipt stores **both** `judge_raw` (unmodified judge output + `judge_index`) and the post-guard normalized decision so `acdm replay` can verify rule changes deterministically.
+
+---
+
+## 5. Channels, Drivers & Multi-Machine Peer Protocol
+
+### 5.1 Routing & Caps
+
+Each project defines ordered `[[project.<name>.route]]` rules matched top-to-bottom on `kind`, `urgency`, and `p0`. The first match selects an ordered fallback `chain = ["chan_a", "chan_b", ...]`.
+
+Each channel has one `home`:
+- `home = "<node-name>"`: driven exclusively by that node; caps (`max_open`, `max_per_24h`) are exact across the fleet.
+- `home = "*"`: driven locally by whichever node owns the escalation (useful for hosted surfaces like ANX or webhooks); caps are enforced per driving node.
+
+**Cap enforcement (always on the driving node):**
+- `max_open`: measured live via driver `open_count` before every delivery (never a leakable counter). At cap, non-`p0` returns `deferred` and waits in the channel's priority queue; `p0` bypasses the cap.
+- `max_per_24h`: counted from the driving node's own `deliveries` table.
+- **Breaker:** While any escalation is `deferred`, one alert names waiting subjects and repeats every `alerts.repeat_h` until drained.
+- **Subject dedupe:** Before creating a new surface handle, the driving node checks for an active open handle for the same `(channel, subject.key)` and attaches/routes into it instead of opening a duplicate.
+
+### 5.2 Universal 5-Verb Channel Driver Contract
+
+Every channel driver — built-in (`t3`, `anx`), external (`exec`), or remote peer (`httpPeerDriver`) — implements the exact same 5-verb JSON contract:
+
+`argv... <verb>` with JSON on stdin, JSON on stdout. Exit `0` = ok, `10` = transient failure (retry), `11` = permanent failure (advance chain immediately); timeout = `uncertain`.
+
+| Verb | Input | Output |
+| --- | --- | --- |
+| `deliver` | `delivery_id`, `escalation_id`, `envelope`, `judged`, `rendered_packet`, `options`, `answer_token`, `existing_handle` | `{ "status": "delivered" \| "deferred", "handle": "...", "url": "..." }` |
+| `find` | `delivery_id`, `options` | `{ "handle": "..." }` or `{ "handle": null }` |
+| `withdraw` | `handle`, `reason`, `options` | `{ "ok": true }` |
+| `open_count` | `options` | `{ "open": N }` |
+| `poll` *(optional)* | `handles[]`, `options` | `{ "results": { "<handle>": { "state": "open" \| "answered" \| "dismissed", "choice", "text", "by" } } }` |
+
+**Uncertain delivery recovery:** On timeout (`uncertain`), the driver's `find(delivery_id)` is called. If found → `delivered`. If absent → wait 10 minutes and retry once (duplicate preferred over silence). Transient failures retry with backoff up to 5 attempts, then advance the route chain.
+
+**Built-in drivers (generic, zero domain strings):**
+- **`t3`**: Resolves handle in order: `preferred_handle` (if on this host) → open thread owning `envelope.subject.url` (PR) or carrying `(<subject.key>)` → new thread with title from `title_template` (default `[DECIDE] {{.Topic}} ({{.Key}})`). Supports per-kind `provider`/`model` overrides, `sends_per_handle_24h` (default 20), and project-supplied `packet_template` (so domain rules like human-only PR commands live in user templates, never in the `t3` driver).
+- **`anx`**: Files one ask via `anx`, stores the returned `ask_id` as `handle`, polls answered asks **strictly by `ask_id`** (never by title), and withdraws via `anx ask withdraw`.
+- **`exec` (`contrib/` presets)**: Outbound webhook (Slack, Telegram, Discord, custom bots) and any custom surface script.
+
+### 5.3 Multi-Machine Peer Protocol (M2 — `httpPeerDriver`, No Replicated Log)
+
+Instead of replicating full event logs across nodes, **a remote channel is simply `httpPeerDriver` calling the peer's local `Driver` over mutual TLS**:
+
+1. **Identity & Auth:** `acdm init` generates an ed25519 keypair + self-signed TLS cert. Peer listeners (`listen_peer`) require mTLS and accept only public keys pinned in `[[node]]` of `config.toml`.
+2. **Peer Endpoints:**
+   - `GET /v1/health` → `{ node, version, config_hash, channels_homed[], ok }` (polled every 30s; config-hash mismatch raises a skew alert; a peer failing health for `ack_timeout` is marked **deaf** and skipped instantaneously in route chains).
+   - `GET /v1/status` → local stock counts, age of oldest open escalation, dead callbacks, breaker state (`acdm status --fleet` fans out to all peers with a 2s timeout).
+   - `POST /v1/driver/{channel}/{verb}` → executes the exact 5-verb contract on the home node (enforcing `max_open` and `max_per_24h` authoritatively on the home node, minting and storing the `answer_token` locally on the home node, never sending tokens over the wire to askers). Returns `404 unknown_channel` fast if config skewed.
+   - `POST /v1/decide` → home node forwards a human decision back to the owner node.
+3. **Sleeping Owner Safety (`pending_answers`):**
+   - When a human answers on a remote home (`acdm resolve --token ...`) while the escalation's owner peer is offline/asleep, the home saves the answer in its local `pending_answers` SQLite table, replies to the surface `"recorded; owner <node> offline — will apply on return"`, retries `POST /v1/decide` to the owner with backoff, and raises an alert if the owner stays unreachable for 30 minutes.
+   - When the owner wakes, its normal `poll` / startup sync also pulls any pending answers from peers (`GET /v1/pending-answers?owner=<me>`), ensuring zero lost decisions without a replicated log.
+
+---
+
+## 6. Callbacks, Answer Security, CLI & MCP
+
+### 6.1 Callbacks
+
+One terminal callback fires on `auto_answered`, `bounced`, `resolved`, `expired`, or `undeliverable` (plus optional `notify_routed = true` informational callback when routed to a human surface):
+- **`wait`**: No outbox; result served to `acdm ask --wait`, `acdm await <id>`, or idempotent resubmit for 14 days.
+- **`exec`**: Transactional outbox row written atomically with `closed`. JSON on stdin includes `callback_id` (`<esc>:<phase>`) for receiver idempotency. Exit `0` done, `10` transient (backoff `30s, 2m, 10m, 30m, 2h`), other = permanent. After 5 failures or permanent error → `dead` + alert carrying the full decision text; manageable via `acdm callback retry|drop <id>`.
+
+### 6.2 Answer Token
+
+Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `answer_token` per delivery, stores its hash in `deliveries`, and passes the plaintext token only to the surface driver. `acdm resolve` requires `--token` (or `ACDM_ANSWER_TOKEN`). This stops an eager agent on the same machine from approving its own ask (not a hostile same-UID process reading SQLite — documented plainly in `README.md`).
+
+### 6.3 CLI & MCP Surface
+
+| Command / Endpoint | Purpose |
+| --- | --- |
+| `acdm serve` | Run local node daemon (`127.0.0.1:7465`, optional mTLS peer listener). |
+| `acdm ask` / `acdm submit` | Submit escalation; `--wait` long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance). |
+| `acdm await <id>` | Long-poll for terminal decision. |
+| `acdm resolve <id> --token ...` | Surface records human decision (`--choice`, `--text`, `--by`, optional `--remember`). |
+| `acdm withdraw <id>` | Asker cancels open escalation & withdraws all deliveries. |
+| `acdm rule add\|list\|expire` | Manage local standing precedents. |
+| `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
+| `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
+| `acdm report [--date YYYY-MM-DD]` | Daily audit summary & auto-answers projection. |
+| `acdm status [--fleet]` / `acdm doctor` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). |
+| `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
+| `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config. |
+| `acdm mcp` | Stdio MCP server exposing `gatekeeper_ask`, `gatekeeper_status`, `gatekeeper_withdraw`. |
+
+---
+
+## 7. Leak Testing (`acdm replay`) & Verification Suite
+
+### 7.1 First-Class Leak Test (`acdm replay`)
+When `corpus_dir` is enabled, `acdm serve` appends each judged item (`{envelope, judge_raw, decision, classes, urgency, missing}`) once to `<corpus_dir>/YYYY-MM-DD.jsonl`.
+Running `acdm replay --corpus DIR --config candidate.toml`:
+- Replays deterministic policy + guard matrix using stored `judge_raw` (exact, zero LLM cost), or re-runs the candidate judge chain with `--rejudge`.
+- Outputs a 4-quadrant risk matrix:
+  - **LEAKS (critical / exit 2 with `--fail-on-leak`):** previously `escalate`/`bounce` → now `auto_answer`.
+  - **NOISE DELTA:** previously `auto_answer` → now `escalate`.
+  - **BOUNCE DELTA:** previously `escalate` → now `bounce` (or vice versa).
+  - **URGENCY / ROUTE DELTA:** `blocking ↔ async` or target channel changes.
+
+### 7.2 Automated Test Matrix (Single-Process Go Tests, Fake Clock & Drivers)
+
+1. **Policy Pack parity:** Golden fixture suite covering all 43 `swe-ops` cases (money/period parser, internal-ops exemptions, circular recommendations, opaque refs, access command/deny-test, UI renders, `p0` exemptions) + custom non-SWE pack (homelab/finance).
+2. **Guard matrix & judge fallback:** Prose-wrapped JSON, multiple JSON objects, invalid JSON, 2-attempt retry → fallback judge #2 → `judge.final` (`auto_answer` / `escalate` / `bounce`), hard classes still escalate on fallback, live items bypass `shadow_per_day`.
+3. **Precedents:** Active precedent injected into judge prompt & recorded on receipt; expired precedent excluded; `--remember` atomically stores precedent on resolve.
+4. **Intake & lifecycle:** Idempotent resubmit (`200`), body mismatch (`409`), oversized payload (`413`), kill between `closed` and callback send (at-least-once delivery on restart), 5 callback failures → `dead` + alert with answer text, alert failure keeps item open, 3rd bounce → alert chain, expiry at `deadline+24h` and `7d`, `withdraw` & `supersedes` withdraw active handles, answer token enforcement, exclusive lock (`already_running`).
+5. **Caps & uncertain delivery:** `max_open = 5` defers 6th non-`p0` + repeats breaker alert every 6h + delivers when slot opens; `p0` bypasses cap; driver timeout → `uncertain` → `find` hit (no dup) vs `find` miss (10m retry).
+6. **Multi-machine (`httpPeerDriver`):** Zero peers reachable (R1), chain ending on remote home fails config load (R2), remote mTLS delivery + subject dedupe + remote `max_open`, deaf peer skipped without waiting, owner asleep when human resolves → stored in `pending_answers` → alert at 30m → delivered once when owner returns, dual-surface answer → first wins & second withdrawn, config-hash mismatch reported, `unknown_channel` fails fast.
+7. **Leak test (`acdm replay`):** Verified detection of induced policy leak (exit 2) vs clean refactor (exit 0).
