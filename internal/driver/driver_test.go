@@ -316,3 +316,56 @@ func TestPresetsRenderUIReviewTemplate(t *testing.T) {
 		t.Fatalf("render = %q, %v", out, err)
 	}
 }
+
+func TestT3DriverSendLimitSurvivesRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	clock := types.NewFakeClock(time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC))
+	run := func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		switch argv[2] {
+		case "list":
+			return []byte(`[{"threadId":"thr-1","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-1"}]`), nil
+		case "send":
+			return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
+		default:
+			t.Fatalf("unexpected t3 argv %v", argv)
+			return nil, nil
+		}
+	}
+	chCfg := config.ChannelConfig{
+		Driver:  "t3",
+		Options: map[string]any{"project": "demo", "sends_per_handle_24h": 2},
+	}
+	req := types.DeliverRequest{
+		DeliveryID: "d-1",
+		Envelope:   types.Envelope{Question: "Proceed?", Subject: &types.Subject{Key: "TASK-1"}},
+	}
+
+	// Instance 1 consumes both 24h slots.
+	d1, err := NewDriver(chCfg, Dependencies{Runner: run, Clock: clock, StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err := d1.Deliver(context.Background(), req)
+		if err != nil || res.Status != types.DeliveryDelivered {
+			t.Fatalf("send %d: %+v, %v", i+1, res, err)
+		}
+	}
+
+	// Simulate daemon restart: brand-new T3Driver instance using the same StateDir must defer.
+	d2, err := NewDriver(chCfg, Dependencies{Runner: run, Clock: clock, StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := d2.Deliver(context.Background(), req)
+	if err != nil || res.Status != types.DeliveryDeferred {
+		t.Fatalf("expected deferred after restart, got %+v, %v", res, err)
+	}
+
+	// After 24h elapse, slots open again.
+	clock.Advance(24*time.Hour + time.Second)
+	res, err = d2.Deliver(context.Background(), req)
+	if err != nil || res.Status != types.DeliveryDelivered {
+		t.Fatalf("expected delivered after 24h window, got %+v, %v", res, err)
+	}
+}

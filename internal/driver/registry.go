@@ -11,10 +11,12 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-// Dependencies supply process execution and time to built-in drivers.
+// Dependencies supply process execution, durable send accounting, and time to built-in drivers.
 type Dependencies struct {
-	Runner CommandRunner
-	Clock  types.Clock
+	Runner     CommandRunner
+	Clock      types.Clock
+	StateDir   string
+	SendLedger SendLedger
 }
 
 func NewDriver(cfg config.ChannelConfig, deps Dependencies) (types.Driver, error) {
@@ -37,6 +39,11 @@ func NewDriver(cfg config.ChannelConfig, deps Dependencies) (types.Driver, error
 	case "t3":
 		d := NewT3Driver(deps.Runner, deps.Clock, timeout)
 		d.options = maps.Clone(cfg.Options)
+		if deps.SendLedger != nil {
+			d.ledger = deps.SendLedger
+		} else if path := t3LedgerPath(d.options, deps.StateDir); path != "" {
+			d.ledger = newFileSendLedger(path)
+		}
 		return d, nil
 	case "anx":
 		d := NewANXDriver(deps.Runner, timeout)

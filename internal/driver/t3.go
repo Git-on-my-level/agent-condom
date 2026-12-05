@@ -1,11 +1,14 @@
 package driver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,12 +59,97 @@ type t3Detail struct {
 	Messages []struct{ Role, Text string }
 }
 
+// SendLedger persists per-handle T3 send timestamps across daemon restarts.
+type SendLedger interface {
+	CountRecent(ctx context.Context, handle string, since time.Time) (int, error)
+	RecordSend(ctx context.Context, handle string, at time.Time) error
+}
+
+type sendLedgerRow struct {
+	Handle string    `json:"handle"`
+	At     time.Time `json:"at"`
+}
+
+type fileSendLedger struct {
+	path string
+	mu   sync.Mutex
+}
+
+func newFileSendLedger(path string) *fileSendLedger {
+	return &fileSendLedger{path: path}
+}
+
+func t3LedgerPath(options map[string]any, fallbackStateDir string) string {
+	if p := option(options, "ledger_path"); p != "" {
+		return p
+	}
+	dir := option(options, "state_dir")
+	if dir == "" {
+		dir = fallbackStateDir
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "t3-sends.jsonl")
+}
+
+func (l *fileSendLedger) CountRecent(_ context.Context, handle string, since time.Time) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, err := os.Open(l.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	count := 0
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var row sendLedgerRow
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			continue
+		}
+		if row.Handle == handle && row.At.After(since) {
+			count++
+		}
+	}
+	return count, scanner.Err()
+}
+
+func (l *fileSendLedger) RecordSend(_ context.Context, handle string, at time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		return err
+	}
+	body, err := json.Marshal(sendLedgerRow{Handle: handle, At: at.UTC()})
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Write(append(body, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
 // T3Driver delivers packets via the local T3 CLI. Its rolling send limit is
-// shared by callers of this instance. Keep one instance per channel.
+// persisted via SendLedger (or a file ledger when state_dir/ledger_path is configured).
 type T3Driver struct {
 	cmd     command
 	clock   types.Clock
 	options map[string]any
+	ledger  SendLedger
 	mu      sync.Mutex
 	sends   map[string][]time.Time
 }
@@ -149,17 +237,23 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 	}
 	thread := selectThread(threads, packetFields(req))
 	now := d.clock.Now()
-	d.expireSends(now.Add(-24 * time.Hour))
+	cutoff := now.Add(-24 * time.Hour)
+	ledger := d.activeLedger(req.Options)
+	d.expireSends(cutoff)
 	limit := sendLimit(req.Options)
 	if thread.ID != "" {
-		if len(d.sends[thread.ID]) >= limit {
+		used, err := d.countRecent(ctx, ledger, thread.ID, cutoff)
+		if err != nil {
+			return types.DeliverResponse{}, fmt.Errorf("%w: read t3 send ledger: %v", types.ErrTransient, err)
+		}
+		if used >= limit {
 			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 		}
 		var sent t3Thread
 		err = d.call(ctx, req.Options, strings.NewReader(packet), []string{"send", "--json", "--", thread.ID, "-"}, &sent)
 		// A send with an ambiguous outcome consumes a slot until it ages out.
 		if err == nil || errors.Is(err, types.ErrUncertain) {
-			d.sends[thread.ID] = append(d.sends[thread.ID], now)
+			d.recordSend(ctx, ledger, thread.ID, now)
 		}
 		if err != nil {
 			return types.DeliverResponse{}, err
@@ -193,9 +287,35 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 		if thread.ID == "" {
 			return types.DeliverResponse{}, invalidResponse("deliver")
 		}
-		d.sends[thread.ID] = append(d.sends[thread.ID], now)
+		d.recordSend(ctx, ledger, thread.ID, now)
 	}
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: thread.ID, URL: thread.Link}, nil
+}
+
+func (d *T3Driver) activeLedger(options map[string]any) SendLedger {
+	if d.ledger != nil {
+		return d.ledger
+	}
+	if path := t3LedgerPath(options, ""); path != "" {
+		d.ledger = newFileSendLedger(path)
+		return d.ledger
+	}
+	return nil
+}
+
+func (d *T3Driver) countRecent(ctx context.Context, ledger SendLedger, handle string, cutoff time.Time) (int, error) {
+	if ledger != nil {
+		return ledger.CountRecent(ctx, handle, cutoff)
+	}
+	return len(d.sends[handle]), nil
+}
+
+func (d *T3Driver) recordSend(ctx context.Context, ledger SendLedger, handle string, now time.Time) {
+	if ledger != nil {
+		_ = ledger.RecordSend(ctx, handle, now)
+		return
+	}
+	d.sends[handle] = append(d.sends[handle], now)
 }
 
 func sendLimit(options map[string]any) int {
