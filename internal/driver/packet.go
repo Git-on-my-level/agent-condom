@@ -52,10 +52,35 @@ func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func render(name, source string, data packetData) (string, error) {
+// ValidateTemplates checks the configured inline driver templates without
+// requiring an envelope with any particular evidence fields.
+func ValidateTemplates(options map[string]any) error {
+	for _, name := range []string{"packet_template", "title_template"} {
+		if value, exists := options[name]; exists {
+			source, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", name)
+			}
+			if _, err := packetTemplate(name, source); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func packetTemplate(name, source string) (*template.Template, error) {
 	compiled, err := template.New(name).Option("missingkey=error").Parse(source)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid %s", types.ErrPermanent, name)
+		return nil, fmt.Errorf("%w: invalid %s", types.ErrPermanent, name)
+	}
+	return compiled, nil
+}
+
+func render(name, source string, data packetData) (string, error) {
+	compiled, err := packetTemplate(name, source)
+	if err != nil {
+		return "", err
 	}
 	var body bytes.Buffer
 	if err := compiled.Execute(&body, data); err != nil {

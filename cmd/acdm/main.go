@@ -1,32 +1,25 @@
 package main
 
 import (
-	"fmt"
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/Git-on-my-level/agent-condom/internal/app"
+	"github.com/Git-on-my-level/agent-condom/internal/cli"
 )
 
 // Overridden by the release build's linker flags.
 var version = "dev"
 
 func main() {
-	switch {
-	case len(os.Args) == 1:
-		fmt.Println("Usage: acdm [version|help]")
-	case len(os.Args) == 2:
-		switch os.Args[1] {
-		case "version", "--version", "-version":
-			fmt.Printf("acdm %s\n", version)
-		case "help", "--help", "-h":
-			fmt.Println("Usage: acdm [version|help]")
-		default:
-			usageError()
-		}
-	default:
-		usageError()
+	ctx := context.Background()
+	stop := func() {}
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	}
-}
-
-func usageError() {
-	fmt.Fprintln(os.Stderr, "Usage: acdm [version|help]")
-	os.Exit(2)
+	code := cli.Run(ctx, os.Args[1:], cli.Deps{Version: version, Runtime: app.Runtime{}})
+	stop()
+	os.Exit(code)
 }

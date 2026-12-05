@@ -39,6 +39,7 @@ type fakeRouter struct {
 	withdrawn    []string
 	alerts       []engine.AlertNotification
 	deliverErr   map[string]error
+	findErr      map[string]error
 	deferChannel map[string]bool
 	alertErr     error
 	withdrawErr  error
@@ -55,8 +56,8 @@ func (r *fakeRouter) Deliver(_ context.Context, channel string, req engine.Route
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: "handle-" + req.DeliveryID}, nil
 }
 
-func (r *fakeRouter) Find(context.Context, string, types.FindRequest) (types.FindResponse, error) {
-	return types.FindResponse{}, nil
+func (r *fakeRouter) Find(_ context.Context, channel string, _ types.FindRequest) (types.FindResponse, error) {
+	return types.FindResponse{}, r.findErr[channel]
 }
 
 func (r *fakeRouter) Withdraw(_ context.Context, _ string, req types.WithdrawRequest) error {
@@ -113,6 +114,26 @@ func judgment(outcome types.Outcome) evaluator {
 
 func packet(key string) types.Envelope {
 	return types.Envelope{Project: "default", IdempotencyKey: key, Question: "Proceed with the example?"}
+}
+
+func TestPermanentFindFailureAdvancesToLocalFallback(t *testing.T) {
+	options := cfg()
+	options.Projects["default"].Routes[0].Chain = []string{"unavailable", "operator"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.findErr = map[string]error{"unavailable": types.ErrPermanent}
+	item := intake(t, f, packet("interrupted-delivery"))
+	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{
+		DeliveryID: item.ID + ":delivery:0", EscalationID: item.ID, Channel: "unavailable",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.router.delivered) != 1 || f.router.delivered[0].channel != "operator" {
+		t.Fatalf("expected local fallback delivery, got %+v", f.router.delivered)
+	}
 }
 
 func intake(t *testing.T, f fixture, env types.Envelope) types.Escalation {

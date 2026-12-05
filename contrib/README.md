@@ -60,6 +60,15 @@ comment JSON and authentication to the receiving API or use a trusted relay.
 Receivers can deduplicate using the `Idempotency-Key` header, which is set
 to `callback_id`.
 
+To let an envelope select a preset by name, register it in `config.toml`.
+
+```toml
+[callback.webhook]
+argv = ["./contrib/callbacks/webhook-callback.sh"]
+```
+
+The envelope then uses `"callback": {"type": "exec", "preset": "webhook"}`.
+
 ## Built-in options
 
 T3 uses the local CLI. Set `project` to a T3 project ID or path and optionally

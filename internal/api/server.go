@@ -29,14 +29,28 @@ func localAddress(address string) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
 }
 
+// ListenLocal binds only to IPv4 loopback.
+func ListenLocal(address string) (net.Listener, error) {
+	address, err := localAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	return net.Listen("tcp4", address)
+}
+
 // Serve binds only to IPv4 loopback and shuts down when ctx is canceled.
 func Serve(ctx context.Context, address string, service Service) error {
-	address, err := localAddress(address)
+	listener, err := ListenLocal(address)
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp4", address)
-	if err != nil {
+	return ServeListener(ctx, listener, service)
+}
+
+// ServeListener takes ownership of a listener created by ListenLocal.
+func ServeListener(ctx context.Context, listener net.Listener, service Service) error {
+	if _, err := localAddress(listener.Addr().String()); err != nil {
+		_ = listener.Close()
 		return err
 	}
 	server := &http.Server{
@@ -57,7 +71,7 @@ func Serve(ctx context.Context, address string, service Service) error {
 		}
 		stopped <- err
 	})
-	err = server.Serve(listener)
+	err := server.Serve(listener)
 	if !stop() {
 		shutdownErr := <-stopped
 		if errors.Is(err, http.ErrServerClosed) {

@@ -47,6 +47,8 @@ type JudgeOutput struct {
 // Judged preserves the guarded decision alongside the raw judge attempt so
 // replay can recompute the guarded decision.
 type Judged struct {
+	Route           string          `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
+	EvaluatedAt     *time.Time      `json:"evaluated_at,omitempty"`
 	Outcome         Outcome         `json:"outcome"`
 	Urgency         Urgency         `json:"urgency"`
 	Classes         []string        `json:"classes,omitempty"`
@@ -221,12 +223,14 @@ type AlertRecord struct {
 // CorpusEntry is one JSONL record used for reporting and deterministic replay.
 // Decision is the guarded outcome. Answer text is recorded in Judged.Decision.
 type CorpusEntry struct {
-	Envelope Envelope        `json:"envelope"`
-	JudgeRaw json.RawMessage `json:"judge_raw,omitempty"`
-	Decision Outcome         `json:"decision"`
-	Classes  []string        `json:"classes"`
-	Urgency  Urgency         `json:"urgency"`
-	Missing  []string        `json:"missing"`
+	Route       *string         `json:"route,omitempty"` // Nil in receipts without a known route.
+	EvaluatedAt *time.Time      `json:"evaluated_at,omitempty"`
+	Envelope    Envelope        `json:"envelope"`
+	JudgeRaw    json.RawMessage `json:"judge_raw,omitempty"`
+	Decision    Outcome         `json:"decision"`
+	Classes     []string        `json:"classes"`
+	Urgency     Urgency         `json:"urgency"`
+	Missing     []string        `json:"missing"`
 }
 
 // PeerHealth is the response to the peer health endpoint.

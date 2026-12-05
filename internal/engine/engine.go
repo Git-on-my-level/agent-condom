@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -25,6 +26,11 @@ type EvaluationRequest struct {
 // attached. Policy, class matching, and judge fallback belong to the evaluator.
 type JudgeEvaluator interface {
 	Evaluate(context.Context, EvaluationRequest) (types.Judged, error)
+}
+
+// RulesEvaluator preserves deterministic classes on judge-disabled routes.
+type RulesEvaluator interface {
+	EvaluateRules(context.Context, types.Envelope) (types.Judged, error)
 }
 
 type RouteRequest struct {
@@ -51,12 +57,19 @@ type ChannelRouter interface {
 	Alert(context.Context, string, AlertNotification) error
 }
 
+// ChannelPoller is an optional trusted read path for local drivers.
+type ChannelPoller interface {
+	PollAll(context.Context, []types.Delivery) (map[string]types.PollResult, error)
+}
+
 type Options struct {
 	// Config must be immutable for the lifetime of this Engine.
 	Config          *config.Config
 	Clock           types.Clock
 	CallbackPresets map[string]types.CallbackSpec
 	CallbackTimeout time.Duration
+	// AsyncWithdraw leaves remote side effects to the durable worker queue.
+	AsyncWithdraw bool
 }
 
 type Engine struct {
@@ -97,7 +110,7 @@ func (e *Engine) Intake(ctx context.Context, envelope types.Envelope) (store.Int
 		return store.IntakeResult{}, ErrUnknownProject
 	}
 	result, err := e.db.CreateOrGetEscalation(ctx, envelope, project.Mode)
-	if err == nil {
+	if err == nil && !e.opts.AsyncWithdraw {
 		e.tryWithdraw(ctx, result.Withdraw, "superseded")
 	}
 	return result, err
@@ -105,13 +118,17 @@ func (e *Engine) Intake(ctx context.Context, envelope types.Envelope) (store.Int
 
 func (e *Engine) Resolve(ctx context.Context, id string, answer store.Resolution) (types.Escalation, error) {
 	result, err := e.db.ResolveEscalation(ctx, id, answer)
-	if err == nil {
+	if err == nil && !e.opts.AsyncWithdraw {
 		e.tryWithdraw(ctx, result.Withdraw, string(types.ClosedResolved))
 	}
 	return result.Escalation, err
 }
 
 func (e *Engine) Withdraw(ctx context.Context, id string) (types.Escalation, error) {
+	if e.opts.AsyncWithdraw {
+		result, err := e.db.CloseEscalation(ctx, id, types.ClosedInfo{State: types.ClosedWithdrawn})
+		return result.Escalation, err
+	}
 	return e.close(ctx, id, types.ClosedInfo{State: types.ClosedWithdrawn})
 }
 
@@ -154,6 +171,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	return errors.Join(
 		e.recoverWithdrawals(ctx),
 		e.expire(ctx),
+		e.poll(ctx),
 		e.work(ctx),
 		e.runCallbacks(ctx),
 		e.syncBreakerAlerts(ctx),
@@ -223,6 +241,9 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			})
 			return err
 		}
+		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
+			judged.Route = chain[0]
+		}
 		if err := e.db.SaveJudgment(ctx, item.ID, judged); err != nil {
 			return err
 		}
@@ -253,13 +274,7 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 		}
 		return e.route(ctx, item, e.opts.Config.Alerts.Chain, "bounce_loop")
 	case types.OutcomeEscalate:
-		if bypass == nil {
-			bypass = e.matchRoute(item.Envelope, item.Judged.Urgency, false)
-		}
-		if bypass == nil {
-			return e.route(ctx, item, nil, "")
-		}
-		return e.route(ctx, item, bypass.Chain, "")
+		return e.route(ctx, item, e.escalationChain(item.Envelope, *item.Judged), "")
 	default:
 		return fmt.Errorf("unsupported judged outcome %q", item.Judged.Outcome)
 	}
@@ -267,6 +282,10 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 
 func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass bool) (types.Judged, bool, error) {
 	if bypass {
+		if rules, ok := e.evaluator.(RulesEvaluator); ok {
+			judged, err := rules.EvaluateRules(ctx, item.Envelope)
+			return judged, false, err
+		}
 		return types.Judged{
 			Outcome: types.OutcomeEscalate, Urgency: types.UrgencyBlocking,
 			Source: types.SourceRules, Guard: "judge_disabled",
@@ -310,30 +329,33 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 }
 
 func (e *Engine) bypassRoute(envelope types.Envelope) *config.Route {
-	urgency := types.UrgencyAsync
-	if envelope.P0 {
-		urgency = types.UrgencyBlocking
-	}
-	route := e.matchRoute(envelope, urgency, true)
-	if route != nil && route.Judge != nil && !*route.Judge {
-		return route
-	}
-	return nil
+	return router.BypassRoute(e.opts.Config.Projects[envelope.Project].Routes, envelope)
 }
 
-func (e *Engine) matchRoute(envelope types.Envelope, urgency types.Urgency, preliminary bool) *config.Route {
-	routes := e.opts.Config.Projects[envelope.Project].Routes
-	for _, route := range routes {
-		if route.Kind != "" && route.Kind != envelope.EffectiveKind() || route.P0 != nil && *route.P0 != envelope.P0 {
+func (e *Engine) escalationChain(envelope types.Envelope, judged types.Judged) []string {
+	return router.EscalationChain(e.opts.Config.Projects[envelope.Project].Routes, envelope, judged)
+}
+
+func (e *Engine) poll(ctx context.Context) error {
+	poller, ok := e.router.(ChannelPoller)
+	if !ok {
+		return nil
+	}
+	active, err := e.db.ActiveDeliveries(ctx)
+	if err != nil || len(active) == 0 {
+		return err
+	}
+	results, err := poller.PollAll(ctx, active)
+	for _, d := range active {
+		poll, exists := results[d.DeliveryID]
+		if !exists {
 			continue
 		}
-		matchedUrgency := urgency
-		if preliminary && route.Judge != nil && !*route.Judge {
-			matchedUrgency = types.UrgencyBlocking
+		transition, applyErr := e.db.ApplyPoll(ctx, d, poll)
+		if applyErr == nil {
+			e.tryWithdraw(ctx, transition.Withdraw, string(types.ClosedResolved))
 		}
-		if route.Urgency == "" || route.Urgency == matchedUrgency {
-			return &route
-		}
+		err = errors.Join(err, ignoreClosed(applyErr))
 	}
-	return nil
+	return err
 }
