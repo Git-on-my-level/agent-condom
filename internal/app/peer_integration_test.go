@@ -65,6 +65,13 @@ chain = ["alerts"]
 home = "node-b"
 driver = "exec"
 argv = [%q, "-test.run=^TestChannelFixture$", "--", %q, "remote"]
+max_per_24h = 1
+ack_timeout = "2s"
+[channel.capped]
+home = "node-b"
+driver = "exec"
+argv = [%q, "-test.run=^TestChannelFixture$", "--", %q, "capped"]
+max_per_24h = 1
 ack_timeout = "2s"
 [channel.thread]
 home = "node-b"
@@ -88,9 +95,13 @@ kind = "thread"
 judge = false
 chain = ["thread", "local"]
 [[project.default.route]]
+kind = "capped"
+judge = false
+chain = ["capped", "local"]
+[[project.default.route]]
 judge = false
 chain = ["remote", "local"]
-`, owner.address, owner.pin, home.address, home.pin, os.Args[0], home.dir, os.Args[0], owner.dir, os.Args[0], root)
+`, owner.address, owner.pin, home.address, home.pin, os.Args[0], home.dir, os.Args[0], home.dir, os.Args[0], owner.dir, os.Args[0], root)
 	write(t, fleetPath, fleet)
 	stopHome := home.start(fleetPath)
 	stopOwner := owner.start(fleetPath)
@@ -149,6 +160,23 @@ chain = ["remote", "local"]
 		t.Fatalf("online receipt = %+v", receipt)
 	}
 	assertClosed(live, liveCallback, "remote", "approved online")
+
+	// Deliveries on a homed channel spend the same daily budget in either
+	// order, regardless of which node owns the escalation.
+	localAfterPeer, _, err := home.client.Submit(ctx, envelope("local-after-peer", "Review the next request"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.wait(localAfterPeer.ID, types.StateDeferred)
+	localFirst := envelope("local-first", "Review the first request on a capped channel")
+	localFirst.Kind = "capped"
+	localItem, _, err := home.client.Submit(ctx, localFirst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.wait(localItem.ID, types.StateDelivered)
+	peerAfterLocal, _ := submit("peer-after-local", "capped")
+	owner.wait(peerAfterLocal.ID, types.StateDeferred)
 
 	asleep, asleepCallback := submit("asleep", "thread")
 	owner.wait(asleep.ID, types.StateDelivered)

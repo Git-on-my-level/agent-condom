@@ -88,6 +88,10 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 		req.Options, req.Notice, req.Notification = nil, notice, notification
 		return d.Deliver(ctx, req)
 	}
+	if gate, ok := r.local.(interface{ LockLocalDelivery(string) func() }); ok {
+		unlock := gate.LockLocalDelivery(channel)
+		defer unlock()
+	}
 	req.Options = r.deliveryOptions(ch, req.Envelope.Project)
 	// Notifications have no answer token, and must be able to report a
 	// breaker even when the notification channel is itself at capacity.

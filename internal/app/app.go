@@ -87,7 +87,11 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 			}
 		}
 	}
-	channels := channelRouter{router.NewLocal(node.Name, cfg, drivers, db, clock)}
+	var admission router.LocalStore = db
+	if home != nil {
+		admission = homeAdmission{Store: db, HomeDispatch: home}
+	}
+	channels := channelRouter{router.NewLocal(node.Name, cfg, drivers, admission, clock)}
 	worker, err = engine.New(db, evaluation, channels, engine.Options{
 		Config: cfg, Clock: clock, CallbackPresets: cfg.Callbacks, AsyncWithdraw: true,
 	})

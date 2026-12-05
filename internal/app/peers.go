@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -10,12 +11,27 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/peer"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
 type localDrivers map[string]types.Driver
 
 func (d localDrivers) LocalDriver(channel string) types.Driver { return d[channel] }
+
+type homeAdmission struct {
+	*store.Store
+	*peer.HomeDispatch
+}
+
+func (a homeAdmission) SentSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
+	local, err := a.Store.SentSince(ctx, channel, since, excludeDeliveryID)
+	if err != nil {
+		return 0, err
+	}
+	remote, err := a.RemoteSendsSince(ctx, channel, since, excludeDeliveryID)
+	return local + remote, err
+}
 
 type peerNetwork struct {
 	client   *peer.Client

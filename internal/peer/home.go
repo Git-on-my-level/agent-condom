@@ -23,6 +23,7 @@ import (
 type HomeStateStore interface {
 	GetKV(context.Context, string) (string, error)
 	SetKV(ctx context.Context, key, value string) error
+	SentSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error)
 }
 
 type homeReceipt struct {
@@ -38,6 +39,7 @@ type homeReceipt struct {
 type homeChannel struct {
 	driver types.Driver
 	config config.ChannelConfig
+	mu     sync.Mutex
 }
 
 // HomeDispatch wraps ordinary local drivers with peer delivery admission and
@@ -45,19 +47,18 @@ type homeChannel struct {
 type HomeDispatch struct {
 	clock    types.Clock
 	state    HomeStateStore
-	channels map[string]homeChannel
-	mu       sync.Mutex
+	channels map[string]*homeChannel
 }
 
 func NewHomeDispatch(node string, channels map[string]config.ChannelConfig, drivers LocalDrivers, state HomeStateStore, clock types.Clock) *HomeDispatch {
 	if clock == nil {
 		clock = types.RealClock{}
 	}
-	home := &HomeDispatch{clock: clock, state: state, channels: make(map[string]homeChannel)}
+	home := &HomeDispatch{clock: clock, state: state, channels: make(map[string]*homeChannel)}
 	for name, channel := range channels {
 		if drivers != nil && state != nil && (channel.Home == node || channel.Home == "*") {
 			if local := drivers.LocalDriver(name); local != nil {
-				home.channels[name] = homeChannel{driver: local, config: channel}
+				home.channels[name] = &homeChannel{driver: local, config: channel}
 			}
 		}
 	}
@@ -69,6 +70,32 @@ func (h *HomeDispatch) LocalDriver(channel string) types.Driver {
 		return &homeDriver{home: h, name: channel, channel: ch}
 	}
 	return nil
+}
+
+// LockLocalDelivery serializes local admission and delivery with peer delivery.
+func (h *HomeDispatch) LockLocalDelivery(channel string) func() {
+	ch := h.channels[channel]
+	ch.mu.Lock()
+	return ch.mu.Unlock
+}
+
+// RemoteSendsSince reads the home receipts that have no owner-side row here.
+func (h *HomeDispatch) RemoteSendsSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
+	receipts, err := h.load(ctx, channel)
+	if err != nil {
+		return 0, err
+	}
+	return countRemoteSends(receipts, since, excludeDeliveryID), nil
+}
+
+func countRemoteSends(receipts map[string]homeReceipt, since time.Time, excludeDeliveryID string) int {
+	count := 0
+	for id, receipt := range receipts {
+		if id != excludeDeliveryID && !receipt.Notification && !receipt.Attempted.Before(since) {
+			count++
+		}
+	}
+	return count
 }
 
 func (h *HomeDispatch) load(ctx context.Context, channel string) (map[string]homeReceipt, error) {
@@ -119,7 +146,7 @@ func (h *HomeDispatch) Resolve(ctx context.Context, relay *AnswerRelay, escalati
 type homeDriver struct {
 	home    *HomeDispatch
 	name    string
-	channel homeChannel
+	channel *homeChannel
 }
 
 func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
@@ -128,8 +155,8 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	if !ok || req.DeliveryID == "" || req.EscalationID == "" {
 		return empty, types.ErrPermanent
 	}
-	d.home.mu.Lock()
-	defer d.home.mu.Unlock()
+	d.channel.mu.Lock()
+	defer d.channel.mu.Unlock()
 
 	receipts, err := d.home.load(ctx, d.name)
 	if err != nil {
@@ -164,11 +191,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	}
 	req.ExistingHandle = ""
 	var newest time.Time
-	sent := 0
-	for id, receipt := range receipts {
-		if id != req.DeliveryID && !receipt.Notification && receipt.Attempted.After(now.Add(-24*time.Hour)) {
-			sent++
-		}
+	for _, receipt := range receipts {
 		if !req.Notification && !receipt.Notification && subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
 			receipt.Result.Status == types.DeliveryDelivered && receipt.Attempted.After(newest) {
 			req.ExistingHandle = receipt.Result.Handle
@@ -185,8 +208,15 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		}
 	}
 	cfg := d.channel.config
-	if !req.Notification && cfg.MaxPer24H > 0 && sent >= cfg.MaxPer24H {
-		return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+	if !req.Notification && cfg.MaxPer24H > 0 {
+		since := now.Add(-24 * time.Hour)
+		sent, err := d.home.state.SentSince(ctx, d.name, since, req.DeliveryID)
+		if err != nil {
+			return empty, err
+		}
+		if sent+countRemoteSends(receipts, since, req.DeliveryID) >= cfg.MaxPer24H {
+			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+		}
 	}
 	if !req.Notification && cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: req.Options})
@@ -253,8 +283,8 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 }
 
 func (d *homeDriver) Find(ctx context.Context, req types.FindRequest) (types.FindResponse, error) {
-	d.home.mu.Lock()
-	defer d.home.mu.Unlock()
+	d.channel.mu.Lock()
+	defer d.channel.mu.Unlock()
 	receipts, err := d.home.load(ctx, d.name)
 	if err != nil {
 		return types.FindResponse{}, err
@@ -285,8 +315,8 @@ func (d *homeDriver) find(ctx context.Context, id string, options map[string]any
 
 func (d *homeDriver) Withdraw(ctx context.Context, req types.WithdrawRequest) error {
 	owner, _ := AuthenticatedPeer(ctx)
-	d.home.mu.Lock()
-	defer d.home.mu.Unlock()
+	d.channel.mu.Lock()
+	defer d.channel.mu.Unlock()
 	receipts, err := d.home.load(ctx, d.name)
 	if err != nil {
 		return err
