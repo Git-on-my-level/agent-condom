@@ -1,0 +1,325 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+type IntakeResult struct {
+	Escalation types.Escalation
+	Created    bool
+	Withdraw   []types.Delivery
+}
+
+type Transition struct {
+	Escalation types.Escalation
+	Withdraw   []types.Delivery
+}
+
+const escalationColumns = `id, idempotency_key, project, mode, envelope_json, state,
+	judged_json, closed_json, created_at, updated_at`
+
+func scanEscalation(row scanner) (types.Escalation, error) {
+	var e types.Escalation
+	var envelope, judged, closed []byte
+	var created, updated scannedTime
+	err := row.Scan(&e.ID, &e.IdempotencyKey, &e.Project, &e.Mode, &envelope, &e.State,
+		&judged, &closed, &created, &updated)
+	if err != nil {
+		return e, err
+	}
+	e.CreatedAt, e.UpdatedAt = created.time(), updated.time()
+	if err := json.Unmarshal(envelope, &e.Envelope); err != nil {
+		return e, err
+	}
+	if judged != nil {
+		if err := json.Unmarshal(judged, &e.Judged); err != nil {
+			return e, err
+		}
+	}
+	if closed != nil {
+		err = json.Unmarshal(closed, &e.Closed)
+	}
+	return e, err
+}
+
+func (s *Store) GetEscalation(ctx context.Context, id string) (types.Escalation, error) {
+	return scanEscalation(s.db.QueryRowContext(ctx, "SELECT "+escalationColumns+" FROM escalations WHERE id=?", id))
+}
+
+// CreateOrGetEscalation captures the mode override and supersedes the old head
+// in the same transaction as intake. Retries only read the existing receipt.
+func (s *Store) CreateOrGetEscalation(ctx context.Context, envelope types.Envelope, configuredMode string) (IntakeResult, error) {
+	if err := envelope.Validate(); err != nil {
+		return IntakeResult{}, err
+	}
+	hash, err := envelope.CanonicalHash()
+	if err != nil {
+		return IntakeResult{}, err
+	}
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		return IntakeResult{}, err
+	}
+
+	var result IntakeResult
+	err = transact(ctx, s.db, func(tx *sql.Tx) error {
+		var id, existingHash string
+		err := tx.QueryRowContext(ctx, `SELECT id, canonical_hash FROM escalations
+			WHERE project=? AND idempotency_key=?`, envelope.Project, envelope.IdempotencyKey).Scan(&id, &existingHash)
+		switch {
+		case err == nil:
+			if existingHash != hash {
+				return ErrIdempotencyConflict
+			}
+			result.Escalation, err = getEscalation(ctx, tx, id)
+			return err
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+
+		var override *string
+		var value string
+		err = tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key=?", "mode:"+envelope.Project).Scan(&value)
+		if !errors.Is(err, sql.ErrNoRows) {
+			// A failed scan leaves an empty override, which resolves to shadow.
+			override = &value
+		}
+		now := s.clock.Now().UTC()
+		id = types.NewEscalationID(s.node, now)
+		var subject, asker string
+		if envelope.Subject != nil {
+			subject = envelope.Subject.Key
+		}
+		if envelope.Asker != nil {
+			asker = envelope.Asker.ID
+		}
+		expiry := now.Add(7 * 24 * time.Hour)
+		if envelope.Deadline != nil {
+			expiry = envelope.Deadline.Add(24 * time.Hour)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO escalations
+			(id,idempotency_key,project,mode,envelope_json,canonical_hash,state,created_at,updated_at,
+			subject_key,asker_id,deadline,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, envelope.IdempotencyKey, envelope.Project, config.ResolveMode(override, configuredMode),
+			body, hash, types.StateReceived, stamp(now), stamp(now), subject, asker,
+			nullableStamp(envelope.Deadline), stamp(expiry))
+		if err != nil {
+			return err
+		}
+		result.Escalation, err = getEscalation(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		result.Created = true
+		if envelope.Supersedes == "" {
+			return nil
+		}
+		old, err := scanEscalation(tx.QueryRowContext(ctx, "SELECT "+escalationColumns+`
+			FROM escalations WHERE project=? AND id<>? AND (id=? OR idempotency_key=?)
+			ORDER BY id=? DESC LIMIT 1`,
+			envelope.Project, id, envelope.Supersedes, envelope.Supersedes, envelope.Supersedes))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && old.Closed != nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		closed, err := closeTx(ctx, tx, old, types.ClosedInfo{
+			State: types.ClosedWithdrawn, Reason: "superseded by " + id, ClosedAt: now,
+		}, nil)
+		result.Withdraw = closed.Withdraw
+		return err
+	})
+	if err != nil {
+		return IntakeResult{}, err
+	}
+	return result, nil
+}
+
+func getEscalation(ctx context.Context, tx *sql.Tx, id string) (types.Escalation, error) {
+	return scanEscalation(tx.QueryRowContext(ctx, "SELECT "+escalationColumns+" FROM escalations WHERE id=?", id))
+}
+
+func (s *Store) WorkQueue(ctx context.Context) ([]types.Escalation, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+escalationColumns+` FROM escalations
+		WHERE state IN ('received','routing','deferred')
+		ORDER BY deadline IS NULL, deadline, created_at, rowid`)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanEscalation)
+}
+
+func (s *Store) Expired(ctx context.Context) ([]types.Escalation, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+escalationColumns+` FROM escalations
+		WHERE state<>'closed' AND expires_at<=? ORDER BY expires_at, rowid`, stamp(s.clock.Now()))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanEscalation)
+}
+
+func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged) error {
+	body, err := json.Marshal(judged)
+	if err != nil {
+		return err
+	}
+	now := stamp(s.clock.Now())
+	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
+		SET judged_json=?, judged_at=?, updated_at=? WHERE id=? AND state='received' AND judged_json IS NULL`,
+		body, now, now, id))
+}
+
+func (s *Store) StartRouting(ctx context.Context, id string) error {
+	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations SET state='routing', updated_at=?
+		WHERE id=? AND state='received'`, stamp(s.clock.Now()), id))
+}
+
+// RecentBounces counts only actual bounces. Routed loop alerts do not wake the
+// asker and do not extend the bounce window.
+func (s *Store) RecentBounces(ctx context.Context, e types.Envelope) (int, error) {
+	if e.Asker == nil || e.Asker.ID == "" || e.Subject == nil || e.Subject.Key == "" {
+		return 0, nil
+	}
+	now := s.clock.Now()
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM escalations
+		WHERE project=? AND subject_key=? AND asker_id=? AND closed_at>? AND closed_at<=?
+		AND json_extract(closed_json,'$.state')='bounced'`,
+		e.Project, e.Subject.Key, e.Asker.ID, stamp(now.Add(-24*time.Hour)), stamp(now)).Scan(&n)
+	return n, err
+}
+
+// CloseEscalation handles non-human terminals. Human answers must use
+// ResolveEscalation so token validation and the first-answer check are atomic.
+func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.ClosedInfo) (Transition, error) {
+	switch closed.State {
+	case types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedWithdrawn, types.ClosedExpired,
+		types.ClosedUndeliverable, types.ClosedShadowed, types.ClosedAnsweredElsewhere:
+	default:
+		return Transition{}, fmt.Errorf("invalid close state %q", closed.State)
+	}
+	var result Transition
+	err := transact(ctx, s.db, func(tx *sql.Tx) error {
+		e, err := getEscalation(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		closed.ClosedAt = s.clock.Now().UTC()
+		result, err = closeTx(ctx, tx, e, closed, nil)
+		return err
+	})
+	if err != nil {
+		return Transition{}, err
+	}
+	return result, nil
+}
+
+type Resolution struct {
+	DeliveryID   string // Optional when the token alone identifies the delivery.
+	Token        string
+	Choice       string
+	Text         string
+	By           string
+	Remember     string
+	RememberDays int // Zero uses 90 days.
+}
+
+func (s *Store) ResolveEscalation(ctx context.Context, id string, answer Resolution) (Transition, error) {
+	if answer.Token == "" {
+		return Transition{}, ErrInvalidToken
+	}
+	var result Transition
+	err := transact(ctx, s.db, func(tx *sql.Tx) error {
+		e, err := getEscalation(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		d, err := verifyToken(ctx, tx, id, answer.DeliveryID, answer.Token)
+		if err != nil {
+			return err
+		}
+		if e.Closed != nil {
+			return &AlreadyClosedError{Closed: *e.Closed}
+		}
+		switch d.Status {
+		case types.DeliveryPending, types.DeliveryUncertain, types.DeliveryDelivered, types.DeliveryDismissed:
+		default:
+			return ErrInvalidToken
+		}
+		if strings.TrimSpace(answer.Choice) == "" && strings.TrimSpace(answer.Text) == "" {
+			return errors.New("answer choice or text is required")
+		}
+		now := s.clock.Now().UTC()
+		closed := types.ClosedInfo{
+			State: types.ClosedResolved, Choice: answer.Choice, Text: answer.Text, By: answer.By,
+			Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
+		}
+		var precedent *types.Precedent
+		if rule := strings.TrimSpace(answer.Remember); rule != "" {
+			days := answer.RememberDays
+			if days < 0 {
+				return errors.New("remember days must be positive")
+			}
+			if days == 0 {
+				days = 90
+			}
+			expires := now.AddDate(0, 0, days)
+			if expires.Year() > 9999 || !expires.After(now) {
+				return errors.New("remember expiry is out of range")
+			}
+			precedent = &types.Precedent{
+				ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
+				CreatedAt: now, ExpiresAt: &expires, Active: true,
+			}
+			if e.Judged != nil {
+				precedent.Classes = e.Judged.Classes
+			}
+		}
+		result, err = closeTx(ctx, tx, e, closed, precedent)
+		return err
+	})
+	if err != nil {
+		return Transition{}, err
+	}
+	return result, nil
+}
+
+func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.ClosedInfo, precedent *types.Precedent) (Transition, error) {
+	if e.Closed != nil {
+		return Transition{}, &AlreadyClosedError{Closed: *e.Closed}
+	}
+	body, err := json.Marshal(closed)
+	if err != nil {
+		return Transition{}, err
+	}
+	at := stamp(closed.ClosedAt)
+	_, err = tx.ExecContext(ctx, `UPDATE escalations SET state='closed',closed_json=?,closed_at=?,updated_at=? WHERE id=?`,
+		body, at, at, e.ID)
+	if err != nil {
+		return Transition{}, err
+	}
+	e.State, e.Closed, e.UpdatedAt = types.StateClosed, &closed, closed.ClosedAt
+	switch closed.State {
+	case types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedResolved, types.ClosedExpired, types.ClosedUndeliverable:
+		if err := enqueueCallback(ctx, tx, e, types.CallbackPhaseClosed, nil, closed.ClosedAt); err != nil {
+			return Transition{}, err
+		}
+	}
+	if precedent != nil {
+		if err := insertPrecedent(ctx, tx, *precedent); err != nil {
+			return Transition{}, err
+		}
+	}
+	withdraw, err := listWithdrawals(ctx, tx, e.ID)
+	return Transition{Escalation: e, Withdraw: withdraw}, err
+}

@@ -1,0 +1,174 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+const deliveryColumns = `delivery_id,escalation_id,channel,chain_index,status,handle,url,
+	answer_token_hash,attempts,next_retry_at,created_at,updated_at`
+
+func scanDelivery(row scanner) (types.Delivery, error) {
+	var d types.Delivery
+	var retry, created, updated scannedTime
+	err := row.Scan(&d.DeliveryID, &d.EscalationID, &d.Channel, &d.ChainIndex, &d.Status,
+		&d.Handle, &d.URL, &d.AnswerTokenHash, &d.Attempts, &retry, &created, &updated)
+	d.NextRetryAt, d.CreatedAt, d.UpdatedAt = retry.value, created.time(), updated.time()
+	return d, err
+}
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func queryDeliveries(ctx context.Context, db queryer, where string, args ...any) ([]types.Delivery, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanDelivery)
+}
+
+func (s *Store) GetDelivery(ctx context.Context, id string) (types.Delivery, error) {
+	return scanDelivery(s.db.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE delivery_id=?", id))
+}
+
+func (s *Store) ListDeliveries(ctx context.Context, id string) ([]types.Delivery, error) {
+	return queryDeliveries(ctx, s.db, "WHERE escalation_id=? ORDER BY chain_index, rowid", id)
+}
+
+func listWithdrawals(ctx context.Context, db queryer, id string) ([]types.Delivery, error) {
+	where := `WHERE status IN ('delivered','pending','uncertain')
+		AND EXISTS (SELECT 1 FROM escalations e WHERE e.id=deliveries.escalation_id
+			AND e.state='closed' AND coalesce(json_extract(e.closed_json,'$.delivery_id'),'')<>deliveries.delivery_id)`
+	if id != "" {
+		return queryDeliveries(ctx, db, where+" AND escalation_id=? ORDER BY rowid", id)
+	}
+	return queryDeliveries(ctx, db, where+" ORDER BY rowid")
+}
+
+// PendingWithdrawals is durable cleanup work. Pending or uncertain attempts
+// without a handle must be reconciled with the driver before marking withdrawn.
+func (s *Store) PendingWithdrawals(ctx context.Context) ([]types.Delivery, error) {
+	return listWithdrawals(ctx, s.db, "")
+}
+
+// MintAnswerToken produces 32 random bytes encoded as base64url, and a hash
+// of that exact wire value. Only the hash belongs in SQLite.
+func MintAnswerToken() (token, hash string, err error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", err
+	}
+	token = base64.RawURLEncoding.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(sum[:]), nil
+}
+
+// BeginDelivery durably registers a delivery attempt before contacting a
+// driver and returns its plaintext token for that one call.
+func (s *Store) BeginDelivery(ctx context.Context, d types.Delivery) (string, error) {
+	token, hash, err := MintAnswerToken()
+	if err != nil {
+		return "", err
+	}
+	now := stamp(s.clock.Now())
+	err = requireRow(s.db.ExecContext(ctx, `INSERT INTO deliveries
+		(`+deliveryColumns+`) SELECT ?,?,?,?,'pending','','',?,1,NULL,?,?
+		WHERE EXISTS (SELECT 1 FROM escalations WHERE id=? AND state<>'closed')
+		ON CONFLICT(delivery_id) DO UPDATE SET status='pending', answer_token_hash=excluded.answer_token_hash,
+			attempts=deliveries.attempts+1, next_retry_at=NULL, updated_at=excluded.updated_at
+		WHERE deliveries.escalation_id=excluded.escalation_id AND deliveries.channel=excluded.channel
+			AND deliveries.chain_index=excluded.chain_index
+			AND (deliveries.status IN ('deferred','uncertain','failed') OR
+				(deliveries.status='pending' AND deliveries.next_retry_at IS NOT NULL))`,
+		d.DeliveryID, d.EscalationID, d.Channel, d.ChainIndex, hash, now, now, d.EscalationID))
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func verifyToken(ctx context.Context, tx *sql.Tx, escalationID, deliveryID, token string) (types.Delivery, error) {
+	if token == "" {
+		return types.Delivery{}, ErrInvalidToken
+	}
+	where, args := "WHERE escalation_id=?", []any{escalationID}
+	if deliveryID != "" {
+		where += " AND delivery_id=?"
+		args = append(args, deliveryID)
+	}
+	deliveries, err := queryDeliveries(ctx, tx, where, args...)
+	if err != nil {
+		return types.Delivery{}, err
+	}
+	sum := sha256.Sum256([]byte(token))
+	candidate := hex.EncodeToString(sum[:])
+	for _, d := range deliveries {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(d.AnswerTokenHash)) == 1 {
+			return d, nil
+		}
+	}
+	return types.Delivery{}, ErrInvalidToken
+}
+
+// RecordDelivery saves a driver's result, even if closure raced the delivery.
+// In that case the handle is retained for withdrawal and the parent stays
+// closed. The routed receipt captures the delivery before later changes.
+func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
+	return transact(ctx, s.db, func(tx *sql.Tx) error {
+		now := s.clock.Now().UTC()
+		var storedID string
+		err := tx.QueryRowContext(ctx, `UPDATE deliveries SET status=?,handle=?,url=?,next_retry_at=?,updated_at=?
+			WHERE delivery_id=? AND escalation_id=? RETURNING escalation_id`,
+			d.Status, d.Handle, d.URL, nullableStamp(d.NextRetryAt), stamp(now), d.DeliveryID, d.EscalationID).Scan(&storedID)
+		if err != nil {
+			return err
+		}
+		e, err := getEscalation(ctx, tx, storedID)
+		if err != nil || e.State == types.StateClosed {
+			return err
+		}
+		switch d.Status {
+		case types.DeliveryDelivered:
+			e.State = types.StateDelivered
+		case types.DeliveryDeferred:
+			e.State = types.StateDeferred
+		case types.DeliveryDismissed:
+			e.State = types.StateParked
+		default:
+			return nil
+		}
+		e.UpdatedAt = now
+		if _, err := tx.ExecContext(ctx, "UPDATE escalations SET state=?,updated_at=? WHERE id=?", e.State, stamp(now), e.ID); err != nil {
+			return err
+		}
+		if d.Status == types.DeliveryDelivered && e.Envelope.Callback != nil && e.Envelope.Callback.NotifyRouted {
+			d, err := scanDelivery(tx.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE delivery_id=?", d.DeliveryID))
+			if err != nil {
+				return err
+			}
+			return enqueueCallback(ctx, tx, e, types.CallbackPhaseRouted, &d, now)
+		}
+		return nil
+	})
+}
+
+func (s *Store) MarkDeliveryWithdrawn(ctx context.Context, id string) error {
+	return requireRow(s.db.ExecContext(ctx, `UPDATE deliveries SET status='withdrawn',next_retry_at=NULL,updated_at=?
+		WHERE delivery_id=?`, stamp(s.clock.Now()), id))
+}
+
+// DeleteDelivery removes an inactive attempt. Active attempts are retained so
+// answer verification and cleanup can still use their identity.
+func (s *Store) DeleteDelivery(ctx context.Context, id string) error {
+	return requireRow(s.db.ExecContext(ctx, `DELETE FROM deliveries WHERE delivery_id=?
+		AND status IN ('failed','withdrawn')`, id))
+}
