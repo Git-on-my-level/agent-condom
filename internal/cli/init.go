@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/peer"
 )
 
 var nodeName = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
@@ -67,7 +67,7 @@ func (c command) init(args []string) (int, error) {
 		return 0, err
 	}
 	node := fmt.Sprintf("name = %q\nlisten_local = %q\n", *name, config.DefaultListenLocal)
-	fleet := fmt.Sprintf(starterConfig, *name, hex.EncodeToString(public))
+	fleet := fmt.Sprintf(starterConfig, *name, peer.EncodePublicKey(public))
 
 	files := []initFile{
 		{keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})},

@@ -194,6 +194,8 @@ type PendingAnswer struct {
 	Text         string     `json:"text,omitempty"`
 	By           string     `json:"by,omitempty"`
 	Surface      string     `json:"surface,omitempty"`
+	Remember     string     `json:"remember,omitempty"`
+	RememberDays int        `json:"remember_days,omitempty"`
 	RecordedAt   time.Time  `json:"recorded_at"`
 	ForwardedAt  *time.Time `json:"forwarded_at,omitempty"`
 }

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -28,11 +29,38 @@ func EncodePublicKey(key ed25519.PublicKey) string {
 
 func ParsePublicKey(pin string) (ed25519.PublicKey, error) {
 	encoded, ok := strings.CutPrefix(pin, keyPrefix)
+	if !ok {
+		// Initial versions of acdm init wrote unprefixed hexadecimal pins.
+		key, err := hex.DecodeString(pin)
+		if err == nil && len(key) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(key), nil
+		}
+	}
 	key, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if !ok || err != nil || len(key) != ed25519.PublicKeySize {
 		return nil, errors.New("expected ed25519:<base64> public key")
 	}
 	return ed25519.PublicKey(key), nil
+}
+
+// LoadIdentity loads the files written by acdm init without modifying them.
+func LoadIdentity(dir string) (tls.Certificate, error) {
+	key := filepath.Join(dir, "node.key")
+	info, err := os.Lstat(key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return tls.Certificate{}, errors.New("node.key must be a regular file with mode 0600")
+	}
+	identity, err := tls.LoadX509KeyPair(filepath.Join(dir, "node.crt"), key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if _, ok := identity.PrivateKey.(ed25519.PrivateKey); !ok {
+		return tls.Certificate{}, errors.New("node.key must be ed25519")
+	}
+	return identity, nil
 }
 
 // LoadOrCreateIdentity keeps the original key across restarts. If interrupted

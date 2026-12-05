@@ -9,6 +9,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/api"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/peer"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -19,6 +20,8 @@ type service struct {
 	cfg    *config.Config
 	clock  types.Clock
 	node   string
+	home   *peer.HomeDispatch
+	relay  *peer.AnswerRelay
 }
 
 func (s service) Submit(ctx context.Context, env types.Envelope) (types.Escalation, bool, error) {
@@ -36,16 +39,39 @@ func (s service) Withdraw(ctx context.Context, id string) error {
 	return apiError(err)
 }
 
-func (s service) Decide(ctx context.Context, req api.DecideRequest) (types.Escalation, error) {
+func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideResult, error) {
 	// Bound the date arithmetic before the store computes a calendar expiry.
 	if req.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
-		return types.Escalation{}, fmt.Errorf("%w: remember expiry is out of range", api.ErrInvalid)
+		return api.DecideResult{}, fmt.Errorf("%w: remember expiry is out of range", api.ErrInvalid)
 	}
 	result, err := s.engine.Resolve(ctx, req.ID, store.Resolution{
 		DeliveryID: req.DeliveryID, Token: req.Token, Choice: req.Choice, Text: req.Text, By: req.By,
 		Remember: req.Remember, RememberDays: req.RememberDays,
 	})
-	return result, apiError(err)
+	if err == nil {
+		return api.DecideResult{Escalation: &result}, nil
+	}
+	if s.home == nil || (!errors.Is(err, store.ErrInvalidToken) && !errors.Is(err, store.ErrNotFound)) {
+		return api.DecideResult{}, apiError(err)
+	}
+	message, err := s.home.Resolve(ctx, s.relay, req.ID, req.Token, types.PendingAnswer{
+		DeliveryID: req.DeliveryID, Choice: req.Choice, Text: req.Text, By: req.By,
+		Remember: req.Remember, RememberDays: req.RememberDays,
+	})
+	return api.DecideResult{Message: message}, apiError(err)
+}
+
+func (s service) ResolvePeerAnswer(ctx context.Context, home string, answer types.PendingAnswer) error {
+	channel, ok := s.cfg.Channels[answer.Surface]
+	if !ok || isLocal(channel, s.node) || channel.Home != home || answer.OwnerNode != s.node ||
+		answer.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
+		return types.ErrPermanent
+	}
+	err := s.db.ResolvePeerAnswer(ctx, answer)
+	if errors.Is(err, store.ErrInvalidToken) {
+		return types.ErrPermanent
+	}
+	return err
 }
 
 func (s service) ListRules(ctx context.Context) ([]types.Precedent, error) {

@@ -238,13 +238,38 @@ func (s *Store) ResolveEscalation(ctx context.Context, id string, answer Resolut
 	if answer.Token == "" {
 		return Transition{}, ErrInvalidToken
 	}
+	return s.resolveEscalation(ctx, id, answer, func(tx *sql.Tx) (types.Delivery, error) {
+		return verifyToken(ctx, tx, id, answer.DeliveryID, answer.Token)
+	})
+}
+
+// ResolvePeerAnswer applies a decision from an authenticated home. The caller
+// checks the home against the configured surface before entering the transaction.
+func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswer) error {
+	_, err := s.resolveEscalation(ctx, answer.EscalationID, Resolution{
+		Choice: answer.Choice, Text: answer.Text, By: answer.By,
+		Remember: answer.Remember, RememberDays: answer.RememberDays,
+	}, func(tx *sql.Tx) (types.Delivery, error) {
+		d, err := scanDelivery(tx.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE delivery_id=?", answer.DeliveryID))
+		if err != nil {
+			return d, err
+		}
+		if d.EscalationID != answer.EscalationID || d.Channel != answer.Surface {
+			return d, ErrInvalidToken
+		}
+		return d, nil
+	})
+	return err
+}
+
+func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolution, authorize func(*sql.Tx) (types.Delivery, error)) (Transition, error) {
 	var result Transition
 	err := transact(ctx, s.db, func(tx *sql.Tx) error {
 		e, err := getEscalation(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		d, err := verifyToken(ctx, tx, id, answer.DeliveryID, answer.Token)
+		d, err := authorize(tx)
 		if err != nil {
 			return err
 		}

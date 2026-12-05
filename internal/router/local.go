@@ -83,6 +83,15 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 	if d == nil {
 		return types.DeliverResponse{}, unavailable(channel)
 	}
+	if ch.Home != "" && ch.Home != "*" && ch.Home != r.node {
+		// The proxy's home owns admission, rendering, and handle selection.
+		req.Options, req.Notice, req.Notification = nil, notice, notification
+		return d.Deliver(ctx, req)
+	}
+	if gate, ok := r.local.(interface{ LockLocalDelivery(string) func() }); ok {
+		unlock := gate.LockLocalDelivery(channel)
+		defer unlock()
+	}
 	req.Options = r.deliveryOptions(ch, req.Envelope.Project)
 	// Notifications have no answer token, and must be able to report a
 	// breaker even when the notification channel is itself at capacity.
@@ -126,6 +135,12 @@ func (r *Router) Find(ctx context.Context, channel string, req types.FindRequest
 	return types.FindResponse{}, unavailable(channel)
 }
 
+// Deaf reports whether the selected peer driver has timed out of health checks.
+func (r *Router) Deaf(channel string) bool {
+	driver, ok := r.drivers[channel].(interface{ Deaf() bool })
+	return ok && driver.Deaf()
+}
+
 func (r *Router) Withdraw(ctx context.Context, channel string, req types.WithdrawRequest) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -141,5 +156,5 @@ func (r *Router) Withdraw(ctx context.Context, channel string, req types.Withdra
 }
 
 func unavailable(channel string) error {
-	return fmt.Errorf("%w: channel %q has no local driver", types.ErrPermanent, channel)
+	return fmt.Errorf("%w: channel %q has no driver", types.ErrPermanent, channel)
 }

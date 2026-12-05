@@ -9,7 +9,7 @@ Autonomous agents either spam humans with trivial approvals or silently take irr
 - **Escalates only reserved classes** to pluggable human surfaces (T3 Code, ANX, Slack/Telegram/bots via `exec`/webhook) with live concurrency caps and circuit breakers.
 - **Gets quieter over time** via standing precedents (`acdm rule` / `acdm resolve --remember`).
 - **Ships a built-in leak test (`acdm replay`)** to verify policy changes or cheaper judge models against real history with 0% false auto-answers.
-- **Self-hosted:** a single static Go binary (`acdm`) and pure-Go SQLite. Remote channels over mTLS are planned for M2.
+- **Self-hosted:** a single static Go binary (`acdm`) and pure-Go SQLite, with pinned mTLS for remote channels.
 
 ## Run a local node
 
@@ -23,6 +23,21 @@ To record judgments for replay, set `corpus_dir` in `node.toml` to a
 directory used only by this node. Replay compares the first channel in
 the selected policy route. Delivery fallback is tracked separately in
 the node's SQLite state.
+
+## Connect peer nodes
+
+Run `acdm init` with a unique name on each node. Keep its `node.key` and
+`node.crt` beside its `node.toml`. Set `listen_peer` in `node.toml` to
+enable inbound peer requests. In the shared `config.toml`, list each
+node's name, reachable `address`, and generated `public_key` in a
+`[[node]]` entry. Set a remote channel's `home` to the node that runs
+its driver. End each route and alert chain with a local channel, such as
+one with `home = "*"`.
+
+Use `acdm status --fleet` to check reachability and queue counts, and
+`acdm doctor` to check that reachable peers agree on the fleet config.
+Run `acdm resolve` on the channel's home using the token in the packet.
+The home stores the decision and retries forwarding it if the owner is offline.
 
 ## Architecture
 

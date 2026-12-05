@@ -31,7 +31,18 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			continue
 		}
 		if d.NextRetryAt != nil && e.opts.Clock.Now().Before(*d.NextRetryAt) {
-			return nil
+			// A pending retry follows a known transient failure. Once the
+			// home is deaf, advance without waiting for its retry deadline.
+			// Uncertain deliveries still need reconciliation.
+			health, ok := e.router.(interface{ Deaf(string) bool })
+			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) {
+				return nil
+			}
+			d.Status, d.NextRetryAt = types.DeliveryFailed, nil
+			if err := e.db.RecordDelivery(ctx, d); err != nil {
+				return err
+			}
+			continue
 		}
 		status, err := e.attemptDelivery(ctx, item, d, condition)
 		if err != nil || status != types.DeliveryFailed {
@@ -164,6 +175,11 @@ func (e *Engine) notify(ctx context.Context, alert AlertNotification) error {
 		all = errors.Join(all, err)
 	}
 	return errors.Join(fmt.Errorf("%s alert could not be delivered", alert.Condition), all)
+}
+
+// Notify publishes an alert through the configured fallback chain.
+func (e *Engine) Notify(ctx context.Context, alert AlertNotification) error {
+	return e.notify(ctx, alert)
 }
 
 func (e *Engine) tryWithdraw(ctx context.Context, list []types.Delivery, reason string) {

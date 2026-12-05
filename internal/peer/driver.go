@@ -10,9 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
@@ -154,8 +157,12 @@ func ackTimeout(cfg config.ChannelConfig) time.Duration {
 
 var _ types.Driver = (*HTTPPeerDriver)(nil)
 
+func (d *HTTPPeerDriver) Deaf() bool {
+	return d.monitor != nil && d.monitor.IsDeaf(d.node, d.timeout)
+}
+
 func (d *HTTPPeerDriver) Deliver(ctx context.Context, req types.DeliverRequest) (out types.DeliverResponse, err error) {
-	if d.monitor != nil && d.monitor.IsDeaf(d.node, d.timeout) {
+	if d.Deaf() {
 		return out, fmt.Errorf("%w: peer %q is deaf", types.ErrPermanent, d.node)
 	}
 	if req.AnswerToken != "" {
@@ -193,6 +200,9 @@ func (d *HTTPPeerDriver) OpenCount(ctx context.Context, req types.OpenCountReque
 }
 
 func (d *HTTPPeerDriver) Poll(ctx context.Context, req types.PollRequest) (out types.PollResponse, err error) {
+	if d.Deaf() {
+		return out, nil
+	}
 	err = d.call(ctx, "poll", req, &out)
 	return
 }
@@ -200,6 +210,12 @@ func (d *HTTPPeerDriver) Poll(ctx context.Context, req types.PollRequest) (out t
 func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
+	var connected atomic.Bool
+	if verb == "deliver" {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		})
+	}
 	channel := url.PathEscape(d.channel)
 	if channel == "." || channel == ".." {
 		channel = strings.ReplaceAll(channel, ".", "%2e")
@@ -219,7 +235,9 @@ func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) er
 	}
 	var network net.Error
 	var invalid *invalidResponseError
-	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() || errors.As(err, &invalid) {
+	// A lost connection after TLS setup can hide an accepted delivery.
+	lostResponse := connected.Load() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET))
+	if lostResponse || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() || errors.As(err, &invalid) {
 		return fmt.Errorf("%w: %w", types.ErrUncertain, err)
 	}
 	return fmt.Errorf("%w: %w", types.ErrTransient, err)

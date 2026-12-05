@@ -20,7 +20,7 @@ type Service interface {
 	// Decide verifies the token against an eligible delivery for this escalation
 	// and applies the first answer and optional precedent atomically. Return
 	// ErrForbidden for a credential mismatch, including an unknown delivery.
-	Decide(context.Context, DecideRequest) (types.Escalation, error)
+	Decide(context.Context, DecideRequest) (DecideResult, error)
 	ListRules(context.Context) ([]types.Precedent, error)
 	AddRule(context.Context, AddRuleRequest) (types.Precedent, error)
 	ExpireRule(context.Context, string) error
@@ -49,6 +49,13 @@ type DecideRequest struct {
 	By           string `json:"by,omitempty"`
 	Remember     string `json:"remember,omitempty"`
 	RememberDays int    `json:"remember_days,omitempty"` // Zero uses the service default.
+}
+
+// DecideResult contains the local escalation or a receipt from its remote home.
+// Local decisions retain the existing top-level escalation fields.
+type DecideResult struct {
+	*types.Escalation
+	Message string `json:"message,omitempty"`
 }
 
 type AddRuleRequest struct {

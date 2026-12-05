@@ -53,14 +53,20 @@ func ServeListener(ctx context.Context, listener net.Listener, service Service) 
 		_ = listener.Close()
 		return err
 	}
-	server := &http.Server{
-		Handler:           NewHandler(service),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      40 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-	}
+	return ServeHTTP(ctx, listener, &http.Server{
+		Handler:      NewHandler(service),
+		WriteTimeout: 40 * time.Second,
+	})
+}
+
+// ServeHTTP serves on an already bound listener and drains requests at shutdown.
+// A TLSConfig selects TLS with certificates supplied by that configuration.
+func ServeHTTP(ctx context.Context, listener net.Listener, server *http.Server) error {
+	defer listener.Close()
+	server.ReadHeaderTimeout = 5 * time.Second
+	server.ReadTimeout = 10 * time.Second
+	server.IdleTimeout = 60 * time.Second
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	stopped := make(chan error, 1)
 	stop := context.AfterFunc(ctx, func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -71,7 +77,12 @@ func ServeListener(ctx context.Context, listener net.Listener, service Service) 
 		}
 		stopped <- err
 	})
-	err := server.Serve(listener)
+	var err error
+	if server.TLSConfig != nil {
+		err = server.ServeTLS(listener, "", "")
+	} else {
+		err = server.Serve(listener)
+	}
 	if !stop() {
 		shutdownErr := <-stopped
 		if errors.Is(err, http.ErrServerClosed) {
