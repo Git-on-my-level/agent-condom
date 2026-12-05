@@ -1,0 +1,332 @@
+package peer
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+// HomeStateStore holds local surface receipts in the existing SQLite KV
+// store. Remote receipts have no foreign escalation row on the home node.
+type HomeStateStore interface {
+	GetKV(context.Context, string) (string, error)
+	SetKV(ctx context.Context, key, value string) error
+}
+
+type homeReceipt struct {
+	Owner      string
+	Escalation string
+	Subject    string
+	TokenHash  string
+	Attempted  time.Time
+	Result     types.DeliverResponse
+}
+
+type homeChannel struct {
+	driver types.Driver
+	config config.ChannelConfig
+}
+
+// HomeDispatch wraps ordinary local drivers with peer delivery admission and
+// durable token handling. Share one dispatch per home, under the store lock.
+type HomeDispatch struct {
+	clock    types.Clock
+	state    HomeStateStore
+	channels map[string]homeChannel
+	mu       sync.Mutex
+}
+
+func NewHomeDispatch(node string, channels map[string]config.ChannelConfig, drivers LocalDrivers, state HomeStateStore, clock types.Clock) *HomeDispatch {
+	if clock == nil {
+		clock = types.RealClock{}
+	}
+	home := &HomeDispatch{clock: clock, state: state, channels: make(map[string]homeChannel)}
+	for name, channel := range channels {
+		if drivers != nil && state != nil && (channel.Home == node || channel.Home == "*") {
+			if local := drivers.LocalDriver(name); local != nil {
+				home.channels[name] = homeChannel{driver: local, config: channel}
+			}
+		}
+	}
+	return home
+}
+
+func (h *HomeDispatch) LocalDriver(channel string) types.Driver {
+	if ch, ok := h.channels[channel]; ok {
+		return &homeDriver{home: h, name: channel, channel: ch}
+	}
+	return nil
+}
+
+func (h *HomeDispatch) load(ctx context.Context, channel string) (map[string]homeReceipt, error) {
+	receipts := make(map[string]homeReceipt)
+	raw, err := h.state.GetKV(ctx, "peer-deliveries:"+channel)
+	if errors.Is(err, store.ErrNotFound) {
+		return receipts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = json.Unmarshal([]byte(raw), &receipts)
+	return receipts, err
+}
+
+func (h *HomeDispatch) save(ctx context.Context, channel string, receipts map[string]homeReceipt) error {
+	raw, err := json.Marshal(receipts)
+	if err != nil {
+		return err
+	}
+	return h.state.SetKV(ctx, "peer-deliveries:"+channel, string(raw))
+}
+
+// Resolve verifies the home-issued token and queues the remote answer using
+// the authenticated owner recorded at delivery time.
+func (h *HomeDispatch) Resolve(ctx context.Context, relay *AnswerRelay, escalationID, token string, answer types.PendingAnswer) (string, error) {
+	if token == "" || escalationID == "" {
+		return "", store.ErrInvalidToken
+	}
+	digest := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(digest[:])
+	for channel := range h.channels {
+		receipts, err := h.load(ctx, channel)
+		if err != nil {
+			return "", err
+		}
+		for id, receipt := range receipts {
+			if receipt.Escalation == escalationID && subtle.ConstantTimeCompare([]byte(hash), []byte(receipt.TokenHash)) == 1 {
+				answer.DeliveryID, answer.OwnerNode, answer.EscalationID, answer.Surface = id, receipt.Owner, escalationID, channel
+				return relay.RecordRemoteAnswer(ctx, answer)
+			}
+		}
+	}
+	return "", store.ErrInvalidToken
+}
+
+type homeDriver struct {
+	home    *HomeDispatch
+	name    string
+	channel homeChannel
+}
+
+func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
+	var empty types.DeliverResponse
+	owner, ok := AuthenticatedPeer(ctx)
+	if !ok || req.DeliveryID == "" || req.EscalationID == "" {
+		return empty, types.ErrPermanent
+	}
+	d.home.mu.Lock()
+	defer d.home.mu.Unlock()
+
+	receipts, err := d.home.load(ctx, d.name)
+	if err != nil {
+		return empty, err
+	}
+	prior, exists := receipts[req.DeliveryID]
+	if exists {
+		if prior.Owner != owner || prior.Escalation != req.EscalationID {
+			return empty, types.ErrPermanent
+		}
+		switch prior.Result.Status {
+		case types.DeliveryDelivered:
+			return prior.Result, nil
+		case types.DeliveryWithdrawn:
+			return empty, types.ErrPermanent
+		}
+		recovered, err := d.find(ctx, req.DeliveryID, req.Options, receipts)
+		if err != nil {
+			return empty, err
+		}
+		if recovered.Handle != nil {
+			return receipts[req.DeliveryID].Result, nil
+		}
+		if d.home.clock.Now().Sub(prior.Attempted) < 10*time.Minute {
+			return empty, types.ErrUncertain
+		}
+	}
+	now := d.home.clock.Now()
+	var subject string
+	if req.Envelope.Subject != nil {
+		subject = req.Envelope.Subject.Key
+	}
+	req.ExistingHandle = ""
+	var newest time.Time
+	sent := 0
+	for id, receipt := range receipts {
+		if id != req.DeliveryID && receipt.Attempted.After(now.Add(-24*time.Hour)) {
+			sent++
+		}
+		if subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
+			receipt.Result.Status == types.DeliveryDelivered && receipt.Attempted.After(newest) {
+			req.ExistingHandle = receipt.Result.Handle
+			newest = receipt.Attempted
+		}
+	}
+	if req.ExistingHandle != "" {
+		poll, err := d.channel.driver.Poll(ctx, types.PollRequest{Handles: []string{req.ExistingHandle}, Options: req.Options})
+		if err == nil {
+			state := poll.Results[req.ExistingHandle].State
+			if state == types.PollAnswered || state == types.PollDismissed {
+				req.ExistingHandle = ""
+			}
+		}
+	}
+	cfg := d.channel.config
+	if cfg.MaxPer24H > 0 && sent >= cfg.MaxPer24H {
+		return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+	}
+	if cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
+		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: req.Options})
+		if err != nil {
+			return empty, err
+		}
+		if count.Open >= cfg.MaxOpen {
+			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+		}
+	}
+	token, hash, err := store.MintAnswerToken()
+	if err != nil {
+		return empty, err
+	}
+	req.AnswerToken = token
+	req.Envelope.PreferredHandle = ""
+	if cfg.Driver == "exec" || cfg.Driver == "t3" {
+		packet, err := driver.RenderPacket(req)
+		if err != nil {
+			return empty, err
+		}
+		req.RenderedPacket = packet
+	}
+	if cfg.Driver == "t3" {
+		// Only the recorded same-owner handle may select a thread. T3
+		// otherwise falls back to matching a subject URL or thread title.
+		req.Envelope.Subject = nil
+		options := make(map[string]any, len(req.Options)+1)
+		maps.Copy(options, req.Options)
+		options["packet_template"] = ""
+		req.Options = options
+	}
+	receipt := homeReceipt{Owner: owner, Escalation: req.EscalationID, Subject: subject, TokenHash: hash, Attempted: now}
+	receipts[req.DeliveryID] = receipt
+	if err := d.home.save(ctx, d.name, receipts); err != nil {
+		return empty, err
+	}
+	out, err := d.channel.driver.Deliver(ctx, req)
+	switch {
+	case errors.Is(err, types.ErrUncertain), ctx.Err() != nil:
+		return empty, errors.Join(types.ErrUncertain, err, ctx.Err())
+	case err != nil, out.Status == types.DeliveryDeferred:
+		if exists {
+			receipts[req.DeliveryID] = prior
+		} else {
+			delete(receipts, req.DeliveryID)
+		}
+	case out.Status == types.DeliveryDelivered && out.Handle != "":
+		receipt.Result = out
+		receipts[req.DeliveryID] = receipt
+	default:
+		return empty, types.ErrUncertain
+	}
+	if saveErr := d.home.save(ctx, d.name, receipts); saveErr != nil {
+		return empty, fmt.Errorf("%w: %w", types.ErrUncertain, saveErr)
+	}
+	return out, err
+}
+
+func (d *homeDriver) Find(ctx context.Context, req types.FindRequest) (types.FindResponse, error) {
+	d.home.mu.Lock()
+	defer d.home.mu.Unlock()
+	receipts, err := d.home.load(ctx, d.name)
+	if err != nil {
+		return types.FindResponse{}, err
+	}
+	return d.find(ctx, req.DeliveryID, req.Options, receipts)
+}
+
+func (d *homeDriver) find(ctx context.Context, id string, options map[string]any, receipts map[string]homeReceipt) (types.FindResponse, error) {
+	owner, _ := AuthenticatedPeer(ctx)
+	receipt, ok := receipts[id]
+	if !ok || receipt.Owner != owner {
+		return types.FindResponse{}, nil
+	}
+	if receipt.Result.Status == types.DeliveryDelivered {
+		return types.FindResponse{Handle: &receipt.Result.Handle}, nil
+	}
+	if receipt.Result.Status == types.DeliveryWithdrawn {
+		return types.FindResponse{}, nil
+	}
+	out, err := d.channel.driver.Find(ctx, types.FindRequest{DeliveryID: id, Options: options})
+	if err != nil || out.Handle == nil || *out.Handle == "" {
+		return out, err
+	}
+	receipt.Result = types.DeliverResponse{Status: types.DeliveryDelivered, Handle: *out.Handle}
+	receipts[id] = receipt
+	return out, d.home.save(ctx, d.name, receipts)
+}
+
+func (d *homeDriver) Withdraw(ctx context.Context, req types.WithdrawRequest) error {
+	owner, _ := AuthenticatedPeer(ctx)
+	d.home.mu.Lock()
+	defer d.home.mu.Unlock()
+	receipts, err := d.home.load(ctx, d.name)
+	if err != nil {
+		return err
+	}
+	allowed := false
+	for id, receipt := range receipts {
+		if receipt.Owner == owner && req.Handle != "" && receipt.Result.Handle == req.Handle &&
+			receipt.Result.Status == types.DeliveryDelivered {
+			allowed = true
+			receipt.Result.Status = types.DeliveryWithdrawn
+			receipt.TokenHash = ""
+			receipts[id] = receipt
+		}
+	}
+	if !allowed {
+		return nil
+	}
+	if err := d.channel.driver.Withdraw(ctx, req); err != nil {
+		return err
+	}
+	return d.home.save(ctx, d.name, receipts)
+}
+
+func (d *homeDriver) OpenCount(ctx context.Context, req types.OpenCountRequest) (types.OpenCountResponse, error) {
+	return d.channel.driver.OpenCount(ctx, req)
+}
+
+func (d *homeDriver) Poll(ctx context.Context, req types.PollRequest) (types.PollResponse, error) {
+	owner, _ := AuthenticatedPeer(ctx)
+	receipts, err := d.home.load(ctx, d.name)
+	if err != nil {
+		return types.PollResponse{}, err
+	}
+	owned := make(map[string]bool)
+	for _, receipt := range receipts {
+		if receipt.Owner == owner && receipt.Result.Status == types.DeliveryDelivered {
+			owned[receipt.Result.Handle] = true
+		}
+	}
+	handles := make([]string, 0, len(req.Handles))
+	for _, handle := range req.Handles {
+		if owned[handle] {
+			handles = append(handles, handle)
+		}
+	}
+	if len(handles) == 0 {
+		return types.PollResponse{Results: make(map[string]types.PollResult)}, nil
+	}
+	req.Handles = handles
+	return d.channel.driver.Poll(ctx, req)
+}
