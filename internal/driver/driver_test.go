@@ -240,8 +240,9 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 				}
 			}
 			for i, arg := range args {
-				if arg == "--details" && !hasMarker(args[i+1], "delivery-item") {
-					t.Errorf("missing delivery marker: %v", args)
+				if arg == "--details" && (!hasMarker(args[i+1], "delivery-item") ||
+					!strings.Contains(args[i+1], "Evidence for Same title")) {
+					t.Errorf("missing templated details or delivery marker: %v", args)
 				}
 			}
 			if args[len(args)-1] != "Same title" {
@@ -268,13 +269,15 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 			return nil, nil
 		}
 	}
-	d, err := NewDriver(config.ChannelConfig{Driver: "anx", Options: map[string]any{"workspace": "sample", "identity": "router"}}, Dependencies{Runner: run})
+	d, err := NewDriver(config.ChannelConfig{Driver: "anx", Options: map[string]any{
+		"workspace": "sample", "identity": "router", "packet_template": "Evidence for {{.Envelope.Question}}",
+	}}, Dependencies{Runner: run})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	delivered, err := d.Deliver(ctx, types.DeliverRequest{
-		DeliveryID: "delivery-item",
+		DeliveryID: "delivery-item", ExistingHandle: "event:ask-a",
 		Envelope: types.Envelope{Question: "Same title", Recommendation: "Proceed",
 			Subject:  &types.Subject{URL: "https://example.com/review"},
 			Evidence: map[string]any{"impact": "Affects one workflow.", "alternatives": []string{"Hold"}},

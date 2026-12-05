@@ -157,6 +157,9 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 		slices.Sort(handles)
 		out, err := d.Poll(ctx, types.PollRequest{Handles: handles, Options: r.cfg.Channels[channel].Options})
 		if err != nil {
+			if r.cfg.Channels[channel].Driver == "exec" && errors.Is(err, types.ErrPermanent) {
+				continue // Poll is optional for external drivers.
+			}
 			failures = append(failures, fmt.Errorf("poll %s: %w", channel, err))
 			continue
 		}

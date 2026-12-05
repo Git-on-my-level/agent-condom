@@ -103,12 +103,7 @@ func (matrix *Matrix) read(ctx context.Context, path string, evaluator Evaluator
 		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
 		}
-		// The shared corpus contract predates channel tracking. Existing
-		// receipts still support outcome and urgency comparisons.
-		var baseline struct {
-			types.CorpusEntry
-			Route *string `json:"route"`
-		}
+		var baseline types.CorpusEntry
 		if err := json.Unmarshal(scanner.Bytes(), &baseline); err != nil {
 			return fmt.Errorf("%s:%d: %w", path, line, err)
 		}
@@ -118,7 +113,7 @@ func (matrix *Matrix) read(ctx context.Context, path string, evaluator Evaluator
 		if err := baseline.Envelope.Validate(); err != nil {
 			return fmt.Errorf("%s:%d: invalid envelope: %w", path, line, err)
 		}
-		judged, route, err := evaluator.Evaluate(ctx, baseline.CorpusEntry, rejudge)
+		judged, route, err := evaluator.Evaluate(ctx, baseline, rejudge)
 		if err != nil {
 			return fmt.Errorf("%s:%d: %w", path, line, err)
 		}

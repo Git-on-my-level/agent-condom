@@ -204,7 +204,7 @@ func (c command) nodeCommand(ctx context.Context, name string, args []string) (i
 		}
 		return 0, c.Runtime.Serve(ctx, node, cfg)
 	}
-	checks := executableChecks(cfg)
+	checks := executableChecks(cfg, node.Name)
 	if _, err := api.NewClient(node.ListenLocal); err != nil {
 		checks = append(checks, Check{Name: "listen_local", Detail: err.Error()})
 	}
@@ -230,7 +230,7 @@ func (c command) nodeCommand(ctx context.Context, name string, args []string) (i
 	return 0, nil
 }
 
-func executableChecks(cfg *config.Config) []Check {
+func executableChecks(cfg *config.Config, localNode string) []Check {
 	checks := []Check{{Name: "config", Detail: "validated local route fallback", OK: true}}
 	check := func(name string, argv []string) {
 		if len(argv) == 0 {
@@ -248,9 +248,18 @@ func executableChecks(cfg *config.Config) []Check {
 		check(fmt.Sprintf("judge.chain[%d]", i), runner.Argv)
 	}
 	for name, channel := range cfg.Channels {
-		if channel.Driver == "exec" {
-			check("channel."+name, channel.Argv)
+		if channel.Home != "*" && channel.Home != localNode {
+			continue
 		}
+		switch channel.Driver {
+		case "exec":
+			check("channel."+name, channel.Argv)
+		case "t3", "anx":
+			check("channel."+name, []string{channel.Driver})
+		}
+	}
+	for name, callback := range cfg.Callbacks {
+		check("callback."+name, callback.Argv)
 	}
 	for name, project := range cfg.Projects {
 		if len(project.PrecedentsCmd) > 0 {
