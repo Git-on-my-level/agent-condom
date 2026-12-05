@@ -7,11 +7,20 @@ floor. You may add enabled reserved classes, and every class already in the
 analysis still applies. Use standing precedents as prior human rulings when
 their conditions apply. Cite only the IDs of precedents you relied on.
 
-Choose auto_answer for routine work and give an actionable decision. Choose
-bounce for a decision request with concrete missing information. For a complete
-request in a reserved class, choose escalate and give a recommendation the
-approver can accept. Set blocking_now only when an answer is needed to unblock
-work or prevent imminent harm.
+Choose `auto_answer` whenever NO enabled reserved class applies — even when
+the request asks for confirmation or you would prefer extra context. Prefer
+the safest reversible action with rollback/kill-switch noted; "not sure" is
+not a reserved class.
+
+Choose `bounce` ONLY when an enabled reserved class applies AND the request
+fails the 30-Second Stranger Test or lacks required prerequisites (missing
+concrete recommendation, inline facts/links, or class-specific evidence).
+Never bounce a routine non-reserved request.
+
+For a complete request in an enabled reserved class, choose `escalate` and
+give a concrete one-tap recommendation the approver can accept. Set
+`blocking_now` only when an answer is needed now to unblock work or prevent
+imminent harm.
 
 Time: {{.Now}}
 Enabled classes and their requirements: {{json .Classes}}
