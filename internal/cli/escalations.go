@@ -94,7 +94,7 @@ func (c command) escalation(ctx context.Context, name string, args []string) (in
 }
 
 func escalationError(name string, err error) (int, error) {
-	if name == "ask" && errors.Is(err, api.ErrUnreachable) {
+	if (name == "ask" || name == "submit") && errors.Is(err, api.ErrUnreachable) {
 		return 5, errors.New(unreachableGuidance)
 	}
 	return 1, err

@@ -84,6 +84,16 @@ func TestAskExitCodes(t *testing.T) {
 	}
 }
 
+func TestSubmitUnreachableExitCode(t *testing.T) {
+	f := &fakeClient{err: fmt.Errorf("submit: %w", api.ErrUnreachable)}
+	for _, args := range [][]string{{"submit"}, {"submit", "--wait=2ms"}} {
+		code, _, stderr := run(t, args, envelope, cli.Deps{Client: f})
+		if code != 5 || !strings.Contains(stderr, "Local acdm node unreachable") {
+			t.Errorf("%v = %d, stderr %q, want exit 5 with unreachable guidance", args, code, stderr)
+		}
+	}
+}
+
 func TestAskLoadsLocalAddress(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
