@@ -369,3 +369,37 @@ func TestT3DriverSendLimitSurvivesRestart(t *testing.T) {
 		t.Fatalf("expected delivered after 24h window, got %+v, %v", res, err)
 	}
 }
+
+type failingLedger struct {
+	err error
+}
+
+func (f failingLedger) CountRecent(context.Context, string, time.Time) (int, error) { return 0, nil }
+func (f failingLedger) RecordSend(context.Context, string, time.Time) error         { return f.err }
+
+func TestT3DriverLedgerWriteFailureIsVisible(t *testing.T) {
+	sendCalled := false
+	run := func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		switch argv[2] {
+		case "list":
+			return []byte(`[{"threadId":"thr-1","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-1"}]`), nil
+		case "send":
+			sendCalled = true
+			return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
+		default:
+			return nil, nil
+		}
+	}
+	chCfg := config.ChannelConfig{Driver: "t3", Options: map[string]any{"project": "demo", "sends_per_handle_24h": 2}}
+	d, err := NewDriver(chCfg, Dependencies{Runner: run, SendLedger: failingLedger{err: errors.New("disk full")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Deliver(context.Background(), types.DeliverRequest{
+		DeliveryID: "d-1",
+		Envelope:   types.Envelope{Question: "Proceed?", Subject: &types.Subject{Key: "TASK-1"}},
+	})
+	if !errors.Is(err, types.ErrTransient) || sendCalled {
+		t.Fatalf("expected ErrTransient without calling t3 send, got err=%v sendCalled=%v", err, sendCalled)
+	}
+}

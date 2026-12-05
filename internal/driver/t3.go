@@ -249,12 +249,13 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 		if used >= limit {
 			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 		}
+		// Reserve the durable slot before invoking t3 send so an unwritable ledger
+		// can never allow unrecorded sends past sends_per_handle_24h.
+		if err := d.recordSend(ctx, ledger, thread.ID, now, false); err != nil {
+			return types.DeliverResponse{}, fmt.Errorf("%w: write t3 send ledger: %v", types.ErrTransient, err)
+		}
 		var sent t3Thread
 		err = d.call(ctx, req.Options, strings.NewReader(packet), []string{"send", "--json", "--", thread.ID, "-"}, &sent)
-		// A send with an ambiguous outcome consumes a slot until it ages out.
-		if err == nil || errors.Is(err, types.ErrUncertain) {
-			d.recordSend(ctx, ledger, thread.ID, now)
-		}
 		if err != nil {
 			return types.DeliverResponse{}, err
 		}
@@ -287,7 +288,11 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 		if thread.ID == "" {
 			return types.DeliverResponse{}, invalidResponse("deliver")
 		}
-		d.recordSend(ctx, ledger, thread.ID, now)
+		if err := d.recordSend(ctx, ledger, thread.ID, now, true); err != nil {
+			// The thread was already started; surface the ledger write failure as uncertain
+			// while retaining the in-memory send slot so the 24h cap still holds.
+			return types.DeliverResponse{}, fmt.Errorf("%w: write t3 send ledger after start: %v", types.ErrUncertain, err)
+		}
 	}
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: thread.ID, URL: thread.Link}, nil
 }
@@ -304,18 +309,33 @@ func (d *T3Driver) activeLedger(options map[string]any) SendLedger {
 }
 
 func (d *T3Driver) countRecent(ctx context.Context, ledger SendLedger, handle string, cutoff time.Time) (int, error) {
-	if ledger != nil {
-		return ledger.CountRecent(ctx, handle, cutoff)
+	mem := len(d.sends[handle])
+	if ledger == nil {
+		return mem, nil
 	}
-	return len(d.sends[handle]), nil
+	persisted, err := ledger.CountRecent(ctx, handle, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	if mem > persisted {
+		return mem, nil
+	}
+	return persisted, nil
 }
 
-func (d *T3Driver) recordSend(ctx context.Context, ledger SendLedger, handle string, now time.Time) {
-	if ledger != nil {
-		_ = ledger.RecordSend(ctx, handle, now)
-		return
+func (d *T3Driver) recordSend(ctx context.Context, ledger SendLedger, handle string, now time.Time, alreadySent bool) error {
+	if alreadySent {
+		d.sends[handle] = append(d.sends[handle], now)
 	}
-	d.sends[handle] = append(d.sends[handle], now)
+	if ledger != nil {
+		if err := ledger.RecordSend(ctx, handle, now); err != nil {
+			return err
+		}
+	}
+	if !alreadySent {
+		d.sends[handle] = append(d.sends[handle], now)
+	}
+	return nil
 }
 
 func sendLimit(options map[string]any) int {
