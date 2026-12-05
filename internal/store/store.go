@@ -229,6 +229,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
 	attempts INTEGER NOT NULL, next_retry_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS deliveries_escalation ON deliveries(escalation_id, chain_index);
+CREATE TABLE IF NOT EXISTS delivery_sends (
+	delivery_id TEXT PRIMARY KEY REFERENCES deliveries(delivery_id) ON DELETE CASCADE,
+	started_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS callbacks (
 	callback_id TEXT PRIMARY KEY, escalation_id TEXT NOT NULL REFERENCES escalations(id),
 	phase TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,

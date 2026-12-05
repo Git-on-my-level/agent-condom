@@ -23,12 +23,7 @@ const recoveryDelay = 10 * time.Minute
 
 // MatchRoute returns the first matching rule. A nil chain indicates no match.
 func MatchRoute(rules []config.Route, envelope types.Envelope, urgency types.Urgency) (chain []string, skipJudge bool) {
-	for _, rule := range rules {
-		if rule.Kind != "" && rule.Kind != envelope.EffectiveKind() ||
-			rule.Urgency != "" && rule.Urgency != urgency ||
-			rule.P0 != nil && *rule.P0 != envelope.P0 {
-			continue
-		}
+	if rule := match(rules, envelope, urgency, false); rule != nil {
 		return slices.Clone(rule.Chain), rule.Judge != nil && !*rule.Judge
 	}
 	return nil, false
@@ -52,12 +47,16 @@ type Work struct {
 // replace the checkpoint and commit before returning. The saved delivery's
 // AnswerTokenHash is required to validate a later resolution.
 type Store interface {
+	AdmissionStore
 	Save(ctx context.Context, work Work) error
 	// Ready returns the latest checkpoint per open routing escalation:
 	// deferred, failed, or a due pending or uncertain checkpoint. Include
 	// deferred rows during cooldown for breaker reporting and failed rows
 	// so a restart can resume fallback or the undeliverable alert.
 	Ready(ctx context.Context, now time.Time) ([]Work, error)
+}
+
+type AdmissionStore interface {
 	// ActiveHandle returns a delivered handle for an active escalation
 	// matching channel and subjectKey, or the empty string if none matches.
 	ActiveHandle(ctx context.Context, channel, subjectKey string) (string, error)
@@ -88,22 +87,24 @@ type Result struct {
 }
 
 type Router struct {
-	node    string
-	cfg     *config.Config
-	drivers map[string]types.Driver
-	store   Store
-	peers   PeerHealth
-	clock   types.Clock
-	alert   AlertFunc
-	mu      sync.Mutex
-	alerted map[string]time.Time
+	node      string
+	cfg       *config.Config
+	drivers   map[string]types.Driver
+	store     Store
+	admission AdmissionStore
+	local     LocalStore
+	peers     PeerHealth
+	clock     types.Clock
+	alert     AlertFunc
+	mu        sync.Mutex
+	alerted   map[string]time.Time
 }
 
 func New(node string, cfg *config.Config, drivers map[string]types.Driver, store Store, peers PeerHealth, clock types.Clock, alert AlertFunc) *Router {
 	if clock == nil {
 		clock = types.RealClock{}
 	}
-	return &Router{node: node, cfg: cfg, drivers: maps.Clone(drivers), store: store, peers: peers,
+	return &Router{node: node, cfg: cfg, drivers: maps.Clone(drivers), store: store, admission: store, peers: peers,
 		clock: clock, alert: alert, alerted: make(map[string]time.Time)}
 }
 
@@ -180,39 +181,21 @@ func (r *Router) advance(ctx context.Context, work *Work, ch config.ChannelConfi
 	var existing string
 	if !remote {
 		var err error
-		existing, err = r.activeHandle(ctx, work, ch, d)
+		var deferred bool
+		existing, deferred, err = r.admit(ctx, work.Escalation.Envelope, *del, ch, d)
 		if err != nil {
-			return err
+			var readErr admissionStoreError
+			if errors.As(err, &readErr) {
+				return readErr.error
+			}
+			return r.retry(ctx, work, err, true)
 		}
-		if ch.MaxOpen > 0 && !work.Escalation.Envelope.P0 {
-			count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: ch.Options})
-			if err != nil {
-				return r.retry(ctx, work, err, true)
-			}
-			if count.Open >= ch.MaxOpen && existing == "" {
-				return r.deferDelivery(ctx, work)
-			}
-		}
-		if ch.MaxPer24H > 0 {
-			sent, err := r.store.SentSince(ctx, del.Channel, r.clock.Now().Add(-24*time.Hour), del.DeliveryID)
-			if err != nil {
-				return err
-			}
-			if sent >= ch.MaxPer24H {
-				return r.deferDelivery(ctx, work)
-			}
+		if deferred {
+			return r.deferDelivery(ctx, work)
 		}
 	}
 
-	options := maps.Clone(ch.Options)
-	if project := r.cfg.Projects[work.Escalation.Envelope.Project]; project.PacketTemplate != "" {
-		if options == nil {
-			options = make(map[string]any)
-		}
-		if _, override := options["packet_template"]; !override {
-			options["packet_template"] = project.PacketTemplate
-		}
-	}
+	options := r.deliveryOptions(ch, work.Escalation.Envelope.Project)
 	priorHash := del.AnswerTokenHash
 	priorMiss := work.RecoveryMissAt
 	var token string
@@ -276,12 +259,13 @@ func answerToken() (plaintext, hash string) {
 	return plaintext, hex.EncodeToString(digest[:])
 }
 
-func (r *Router) activeHandle(ctx context.Context, work *Work, ch config.ChannelConfig, d types.Driver) (string, error) {
-	key := subjectKey(work.Escalation.Envelope)
-	if key == "" {
+func (r *Router) activeHandle(ctx context.Context, envelope types.Envelope, channel string, ch config.ChannelConfig, d types.Driver) (string, error) {
+	key := subjectKey(envelope)
+	// An ANX ask cannot accept a second question.
+	if key == "" || ch.Driver == "anx" {
 		return "", nil
 	}
-	handle, err := r.store.ActiveHandle(ctx, work.Delivery.Channel, key)
+	handle, err := r.admission.ActiveHandle(ctx, channel, key)
 	if err != nil || handle == "" {
 		return handle, err
 	}

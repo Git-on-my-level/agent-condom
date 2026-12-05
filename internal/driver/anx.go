@@ -77,10 +77,8 @@ type reviewLink struct {
 }
 
 func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
-	if req.ExistingHandle != "" {
-		return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: req.ExistingHandle}, nil
-	}
-	options := mergeOptions(d.options, req.Options)
+	req.Options = mergeOptions(d.options, req.Options)
+	options := req.Options
 	data := packetFields(req)
 	situation := req.Envelope.Question
 	if value := option(req.Envelope.Evidence, "situation"); value != "" {
@@ -102,7 +100,14 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		why = "See the request for context on this decision."
 	}
 	details := strings.TrimSpace(req.RenderedPacket)
-	if req.DeliveryID != "" {
+	if details == "" && option(options, "packet_template") != "" {
+		var err error
+		details, err = RenderPacket(req)
+		if err != nil {
+			return types.DeliverResponse{}, err
+		}
+	}
+	if req.DeliveryID != "" && !hasMarker(details, req.DeliveryID) {
 		details = strings.TrimSpace(details + "\n\n" + deliveryMarker(req.DeliveryID))
 	}
 	title := []rune(strings.Join(strings.Fields(data.Topic), " "))
@@ -114,7 +119,7 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		"--details", details,
 		// Title equality does not identify a delivery. The details marker
 		// and exact ask ID are the identities used by the router.
-		"--again",
+		"--again", "--why-different", "This escalation has its own delivery ID.",
 	}
 	alternatives := evidenceValues[string](req.Envelope.Evidence, "alternatives")
 	seen := map[string]bool{recommend: true, "": true}

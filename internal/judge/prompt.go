@@ -27,17 +27,9 @@ type PromptData struct {
 // RenderPrompt renders the default or project template. Only active,
 // applicable precedents are exposed to the template.
 func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent) (string, error) {
-	if prompt == "" {
-		prompt = packs.DefaultJudgePrompt()
-	}
-	tmpl, err := template.New("judge").Funcs(template.FuncMap{
-		"json": func(value any) (string, error) {
-			data, err := json.Marshal(value)
-			return string(data), err
-		},
-	}).Option("missingkey=error").Parse(prompt)
+	tmpl, err := promptTemplate(prompt)
 	if err != nil {
-		return "", fmt.Errorf("parse judge prompt: %w", err)
+		return "", err
 	}
 	data := PromptData{
 		Now:        now.UTC(),
@@ -52,6 +44,28 @@ func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.P
 		return "", fmt.Errorf("render judge prompt: %w", err)
 	}
 	return out.String(), nil
+}
+
+// ValidatePrompt checks the configured prompt and its template functions.
+func ValidatePrompt(prompt string) error {
+	_, err := promptTemplate(prompt)
+	return err
+}
+
+func promptTemplate(prompt string) (*template.Template, error) {
+	if prompt == "" {
+		prompt = packs.DefaultJudgePrompt()
+	}
+	tmpl, err := template.New("judge").Funcs(template.FuncMap{
+		"json": func(value any) (string, error) {
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
+	}).Option("missingkey=error").Parse(prompt)
+	if err != nil {
+		return nil, fmt.Errorf("parse judge prompt: %w", err)
+	}
+	return tmpl, nil
 }
 
 // Callback and routing details are used after judgment and can contain

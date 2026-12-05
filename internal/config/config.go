@@ -35,14 +35,15 @@ type NodeConfig struct {
 // Config is shared across nodes. Map keys are TOML table names, and ordered
 // lists keep their declared order for judge fallback, routing, and hashing.
 type Config struct {
-	Version  int                      `toml:"version" json:"version"`
-	Nodes    []Node                   `toml:"node" json:"nodes"`
-	Judge    JudgeConfig              `toml:"judge" json:"judge"`
-	Alerts   AlertsConfig             `toml:"alerts" json:"alerts"`
-	Channels map[string]ChannelConfig `toml:"channel" json:"channels"`
-	Classes  map[string]ClassConfig   `toml:"class" json:"classes"`
-	Prereqs  map[string]PrereqConfig  `toml:"prereq" json:"prereqs"`
-	Projects map[string]ProjectConfig `toml:"project" json:"projects"`
+	Version   int                           `toml:"version" json:"version"`
+	Nodes     []Node                        `toml:"node" json:"nodes"`
+	Judge     JudgeConfig                   `toml:"judge" json:"judge"`
+	Alerts    AlertsConfig                  `toml:"alerts" json:"alerts"`
+	Callbacks map[string]types.CallbackSpec `toml:"callback" json:"callbacks,omitempty"`
+	Channels  map[string]ChannelConfig      `toml:"channel" json:"channels"`
+	Classes   map[string]ClassConfig        `toml:"class" json:"classes"`
+	Prereqs   map[string]PrereqConfig       `toml:"prereq" json:"prereqs"`
+	Projects  map[string]ProjectConfig      `toml:"project" json:"projects"`
 }
 
 // Node declares a peer and pins its public key. A retired node cannot home a

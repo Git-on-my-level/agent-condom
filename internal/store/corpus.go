@@ -51,10 +51,14 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 		return err
 	}
 	j := e.Judged
-	line, err := json.Marshal(types.CorpusEntry{
+	entry := types.CorpusEntry{
 		Envelope: e.Envelope, JudgeRaw: j.JudgeRaw, Decision: j.Outcome, Classes: j.Classes,
-		Urgency: j.Urgency, Missing: j.Missing,
-	})
+		Urgency: j.Urgency, Missing: j.Missing, EvaluatedAt: j.EvaluatedAt,
+	}
+	if j.Route != "" {
+		entry.Route = &j.Route
+	}
+	line, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}

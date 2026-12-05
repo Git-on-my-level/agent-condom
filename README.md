@@ -9,9 +9,20 @@ Autonomous agents either spam humans with trivial approvals or silently take irr
 - **Escalates only reserved classes** to pluggable human surfaces (T3 Code, ANX, Slack/Telegram/bots via `exec`/webhook) with live concurrency caps and circuit breakers.
 - **Gets quieter over time** via standing precedents (`acdm rule` / `acdm resolve --remember`).
 - **Ships a built-in leak test (`acdm replay`)** to verify policy changes or cheaper judge models against real history with 0% false auto-answers.
-- **Zero-cloud & multi-machine ready:** single static Go binary (`acdm`), pure-Go SQLite, and remote channels over mTLS using the exact same 5-verb driver interface (no replicated log, no split-brain).
+- **Self-hosted:** a single static Go binary (`acdm`) and pure-Go SQLite. Remote channels over mTLS are planned for M2.
 
-> **Status:** Design & specification finalized ([SPEC.md](SPEC.md)); v1 implementation starting now.
+## Run a local node
+
+Run `make build` and then `acdm init --name node` in the directory where
+you plan to run the daemon. Set the starter channel's `argv` in
+`config.toml`, then run `acdm serve` and check it with `acdm doctor`.
+The starter project uses shadow mode. Run `acdm mode default live` to
+enable delivery after checking your configuration.
+
+To record judgments for replay, set `corpus_dir` in `node.toml` to a
+directory used only by this node. Replay compares the first channel in
+the selected policy route. Delivery fallback is tracked separately in
+the node's SQLite state.
 
 ## Architecture
 

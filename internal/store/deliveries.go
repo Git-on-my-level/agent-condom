@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -42,6 +43,40 @@ func (s *Store) GetDelivery(ctx context.Context, id string) (types.Delivery, err
 
 func (s *Store) ListDeliveries(ctx context.Context, id string) ([]types.Delivery, error) {
 	return queryDeliveries(ctx, s.db, "WHERE escalation_id=? ORDER BY chain_index, rowid", id)
+}
+
+func (s *Store) ActiveDeliveries(ctx context.Context) ([]types.Delivery, error) {
+	return queryDeliveries(ctx, s.db, `WHERE status='delivered' AND handle<>''
+		AND EXISTS (SELECT 1 FROM escalations e WHERE e.id=deliveries.escalation_id AND e.state<>'closed')
+		ORDER BY rowid`)
+}
+
+func (s *Store) ActiveHandle(ctx context.Context, channel, subjectKey string) (string, error) {
+	var handle string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce((SELECT d.handle FROM deliveries d
+		JOIN escalations e ON e.id=d.escalation_id
+		WHERE d.channel=? AND e.subject_key=? AND e.state<>'closed' AND d.status='delivered' AND d.handle<>''
+		ORDER BY d.rowid DESC LIMIT 1), '')`, channel, subjectKey).Scan(&handle)
+	return handle, err
+}
+
+func (s *Store) HandleInUse(ctx context.Context, channel, handle string) (bool, error) {
+	var inUse bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deliveries d
+		JOIN escalations e ON e.id=d.escalation_id
+		WHERE d.channel=? AND d.handle=? AND d.status='delivered' AND e.state<>'closed')`,
+		channel, handle).Scan(&inUse)
+	return inUse, err
+}
+
+func (s *Store) SentSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM deliveries d
+		LEFT JOIN delivery_sends s ON s.delivery_id=d.delivery_id
+		WHERE d.channel=? AND d.delivery_id<>? AND coalesce(s.started_at,d.created_at)>=?
+		AND (d.status IN ('pending','uncertain','delivered','dismissed') OR d.handle<>'')`,
+		channel, excludeDeliveryID, stamp(since)).Scan(&count)
+	return count, err
 }
 
 func listWithdrawals(ctx context.Context, db queryer, id string) ([]types.Delivery, error) {
@@ -101,7 +136,8 @@ func (s *Store) BeginDelivery(ctx context.Context, d types.Delivery) (string, er
 		return "", err
 	}
 	now := stamp(s.clock.Now())
-	err = requireRow(s.db.ExecContext(ctx, `INSERT INTO deliveries
+	err = transact(ctx, s.db, func(tx *sql.Tx) error {
+		err := requireRow(tx.ExecContext(ctx, `INSERT INTO deliveries
 		(`+deliveryColumns+`) SELECT ?,?,?,?,'pending','','',?,1,NULL,?,?
 		WHERE EXISTS (SELECT 1 FROM escalations WHERE id=? AND state<>'closed')
 		ON CONFLICT(delivery_id) DO UPDATE SET status='pending', answer_token_hash=excluded.answer_token_hash,
@@ -110,7 +146,14 @@ func (s *Store) BeginDelivery(ctx context.Context, d types.Delivery) (string, er
 			AND deliveries.chain_index=excluded.chain_index
 			AND (deliveries.status IN ('deferred','uncertain','failed') OR
 				(deliveries.status='pending' AND deliveries.next_retry_at IS NOT NULL))`,
-		d.DeliveryID, d.EscalationID, d.Channel, d.ChainIndex, hash, now, now, d.EscalationID))
+			d.DeliveryID, d.EscalationID, d.Channel, d.ChainIndex, hash, now, now, d.EscalationID))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO delivery_sends(delivery_id,started_at) VALUES (?,?)
+			ON CONFLICT(delivery_id) DO UPDATE SET started_at=excluded.started_at`, d.DeliveryID, now)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
