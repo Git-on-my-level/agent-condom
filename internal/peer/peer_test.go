@@ -1,0 +1,705 @@
+package peer
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+type testNode struct {
+	config.Node
+	identity tls.Certificate
+}
+
+func makeNode(t *testing.T, name string) testNode {
+	t.Helper()
+	identity, err := LoadOrCreateIdentity(t.TempDir(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testNode{
+		Node:     config.Node{Name: name, PublicKey: EncodePublicKey(identity.Leaf.PublicKey.(ed25519.PublicKey))},
+		identity: identity,
+	}
+}
+
+func makePins(t *testing.T, nodes ...config.Node) *Pins {
+	t.Helper()
+	pins, err := NewPins(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pins
+}
+
+func makeClient(t *testing.T, local testNode, pins *Pins, nodes ...config.Node) *Client {
+	t.Helper()
+	client, err := NewClient(local.Name, nodes, pins, local.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+func startPeer(t *testing.T, node testNode, pins *Pins, handler http.Handler) *httptest.Server {
+	t.Helper()
+	return startPeerAt(t, node, pins, handler, "")
+}
+
+func startPeerAt(t *testing.T, node testNode, pins *Pins, handler http.Handler, address string) *httptest.Server {
+	t.Helper()
+	s := httptest.NewUnstartedServer(handler)
+	if address != "" {
+		_ = s.Listener.Close()
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Listener = listener
+	}
+	s.TLS = pins.ServerTLS(node.identity)
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s
+}
+
+func closedAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func fakeClock() *types.FakeClock {
+	return types.NewFakeClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+}
+
+func openStore(t *testing.T, name string, clock types.Clock) *store.Store {
+	t.Helper()
+	db, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir(), Node: name, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestPersistentIdentity(t *testing.T) {
+	dir := t.TempDir()
+	var group sync.WaitGroup
+	keys := make([]string, 4)
+	for i := range keys {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			cert, err := LoadOrCreateIdentity(dir, "home")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			keys[i] = EncodePublicKey(cert.Leaf.PublicKey.(ed25519.PublicKey))
+		}()
+	}
+	group.Wait()
+	for _, key := range keys {
+		if key != keys[0] || key == "" {
+			t.Fatalf("concurrent initialization produced different keys: %v", keys)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(dir, "node.key")); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("node.key mode: %v, %v", info, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "node.crt")); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := LoadOrCreateIdentity(dir, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ParsePublicKey(keys[0])
+	if err != nil || !key.Equal(cert.Leaf.PublicKey) {
+		t.Fatalf("certificate recovery changed the pin: %v", err)
+	}
+	for _, invalid := range []string{"", "rsa:AAAA", "ed25519:AAAA", keys[0] + "!"} {
+		if _, err := ParsePublicKey(invalid); err == nil {
+			t.Fatalf("accepted invalid pin %q", invalid)
+		}
+	}
+}
+
+func TestMTLSAuthenticatesConfiguredName(t *testing.T) {
+	home, owner := makeNode(t, "home"), makeNode(t, "owner")
+	unpinned, retired := makeNode(t, "unknown"), makeNode(t, "retired")
+	retired.Retired = true
+	pins := makePins(t, home.Node, owner.Node, retired.Node, config.Node{Name: "enrolling"})
+	s := startPeer(t, home, pins, NewServer(ServerOptions{Node: home.Name, Pins: pins}))
+	home.Address = s.URL
+	for _, tc := range []struct {
+		name  string
+		cert  tls.Certificate
+		valid bool
+	}{
+		{"pinned", owner.identity, true},
+		{"unpinned", unpinned.identity, false},
+		{"retired", retired.identity, false},
+		{"no certificate", tls.Certificate{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := testNode{Node: owner.Node, identity: tc.cert}
+			client := makeClient(t, local, pins, home.Node)
+			var health types.PeerHealth
+			err := client.request(t.Context(), home.Name, http.MethodGet, "/v1/health", nil, &health)
+			if tc.valid {
+				if err != nil || health.Node != home.Name || !health.OK || health.ChannelsHomed == nil {
+					t.Fatalf("health = %+v, %v", health, err)
+				}
+			} else if err == nil {
+				t.Fatal("unexpectedly authenticated")
+			}
+		})
+	}
+	// This address presents a known certificate, but for the wrong node.
+	wrong := unpinned.Node
+	wrong.Address = home.Address
+	client := makeClient(t, owner, makePins(t, home.Node, owner.Node, wrong), wrong)
+	var health types.PeerHealth
+	if err := client.request(t.Context(), wrong.Name, http.MethodGet, "/v1/health", nil, &health); err == nil {
+		t.Fatal("accepted a different peer's pinned cert")
+	}
+}
+
+type localDrivers map[string]types.Driver
+
+func (d localDrivers) LocalDriver(channel string) types.Driver { return d[channel] }
+
+type testDriver struct {
+	mu        sync.Mutex
+	handles   map[string]string
+	bySubject map[string]string
+	open      map[string]bool
+	cap       int
+	token     string
+}
+
+func newTestDriver(cap int) *testDriver {
+	return &testDriver{cap: cap, handles: map[string]string{}, bySubject: map[string]string{}, open: map[string]bool{}}
+}
+
+func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
+	switch req.DeliveryID {
+	case "transient":
+		return types.DeliverResponse{}, types.ErrTransient
+	case "permanent":
+		return types.DeliverResponse{}, types.ErrPermanent
+	case "uncertain":
+		return types.DeliverResponse{}, types.ErrUncertain
+	case "timeout":
+		<-ctx.Done()
+		return types.DeliverResponse{}, ctx.Err()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.token = req.AnswerToken
+	if owner, remote := AuthenticatedPeer(ctx); remote {
+		if owner != "owner" || req.AnswerToken != "" || strings.Contains(req.RenderedPacket, "owner-token") ||
+			req.Options["source"] != "home" {
+			return types.DeliverResponse{}, fmt.Errorf("%w: invalid local dispatch", types.ErrPermanent)
+		}
+		// A home adapter mints the surface credential locally.
+		token, _, err := store.MintAnswerToken()
+		if err != nil {
+			return types.DeliverResponse{}, err
+		}
+		d.token = token
+	}
+	subject := req.Envelope.Subject
+	handle := d.handles[req.DeliveryID]
+	if handle == "" && subject != nil {
+		handle = d.bySubject[subject.Key]
+	}
+	if handle == "" {
+		if d.cap > 0 && len(d.open) >= d.cap {
+			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+		}
+		handle = "handle-" + req.DeliveryID
+		d.open[handle] = true
+		if subject != nil {
+			d.bySubject[subject.Key] = handle
+		}
+	}
+	d.handles[req.DeliveryID] = handle
+	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: handle}, nil
+}
+
+func (d *testDriver) Find(_ context.Context, req types.FindRequest) (types.FindResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if handle, ok := d.handles[req.DeliveryID]; ok {
+		return types.FindResponse{Handle: &handle}, nil
+	}
+	return types.FindResponse{}, nil
+}
+
+func (d *testDriver) Withdraw(_ context.Context, req types.WithdrawRequest) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.open, req.Handle)
+	return nil
+}
+
+func (d *testDriver) OpenCount(context.Context, types.OpenCountRequest) (types.OpenCountResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return types.OpenCountResponse{Open: len(d.open)}, nil
+}
+
+func (d *testDriver) Poll(_ context.Context, req types.PollRequest) (types.PollResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := types.PollResponse{Results: make(map[string]types.PollResult)}
+	for _, handle := range req.Handles {
+		if d.open[handle] {
+			out.Results[handle] = types.PollResult{State: types.PollOpen}
+		}
+	}
+	return out, nil
+}
+
+func TestRemoteDriverContractAndSkew(t *testing.T) {
+	ctx := t.Context()
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	pins := makePins(t, owner.Node, home.Node)
+	clock := fakeClock()
+	db := openStore(t, owner.Name, clock)
+	channel := config.ChannelConfig{Home: home.Name, MaxOpen: 1, Options: map[string]any{"source": "home"}}
+	local := newTestDriver(channel.MaxOpen)
+	handler := NewServer(ServerOptions{
+		Node: home.Name, Version: "test", ConfigHash: "old", Pins: pins,
+		Channels: map[string]config.ChannelConfig{"remote": channel, "moved": {Home: owner.Name}},
+		Drivers:  localDrivers{"remote": local},
+	})
+	var wireTokenSeen atomic.Bool
+	s := startPeer(t, home, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/driver/remote/deliver" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			if strings.Contains(string(raw), "owner-token") || strings.Contains(string(raw), "answer_token") {
+				wireTokenSeen.Store(true)
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	home.Address = s.URL
+	client := makeClient(t, owner, pins, home.Node)
+	driver := NewHTTPPeerDriver(client, "remote", channel, nil)
+
+	req := types.DeliverRequest{
+		DeliveryID: "one", Envelope: types.Envelope{Subject: &types.Subject{Key: "same"}},
+		Options: map[string]any{"source": "caller"}, AnswerToken: "owner-token", RenderedPacket: "Proceed? owner-token",
+	}
+	delivered, err := driver.Deliver(ctx, req)
+	if err != nil || delivered.Status != types.DeliveryDelivered || delivered.Handle == "" || wireTokenSeen.Load() {
+		t.Fatalf("deliver = %+v, %v, token on wire = %v", delivered, err, wireTokenSeen.Load())
+	}
+	local.mu.Lock()
+	homeToken := local.token
+	local.mu.Unlock()
+	if homeToken == "" || strings.Contains(fmt.Sprint(delivered), homeToken) {
+		t.Fatal("surface token was missing or exposed")
+	}
+	req.DeliveryID = "two"
+	deduped, err := driver.Deliver(ctx, req)
+	if err != nil || deduped != delivered {
+		t.Fatalf("subject dedupe = %+v, %v", deduped, err)
+	}
+	req.DeliveryID, req.Envelope.Subject = "three", nil
+	deferred, err := driver.Deliver(ctx, req)
+	if err != nil || deferred.Status != types.DeliveryDeferred {
+		t.Fatalf("cap = %+v, %v", deferred, err)
+	}
+	lookup, err := driver.Find(ctx, types.FindRequest{DeliveryID: "one"})
+	if err != nil || lookup.Handle == nil || *lookup.Handle != delivered.Handle {
+		t.Fatalf("find = %+v, %v", lookup, err)
+	}
+	count, err := driver.OpenCount(ctx, types.OpenCountRequest{})
+	if err != nil || count.Open != 1 {
+		t.Fatalf("open_count = %+v, %v", count, err)
+	}
+	poll, err := driver.Poll(ctx, types.PollRequest{Handles: []string{delivered.Handle}})
+	if err != nil || poll.Results[delivered.Handle].State != types.PollOpen {
+		t.Fatalf("poll = %+v, %v", poll, err)
+	}
+	if err := driver.Withdraw(ctx, types.WithdrawRequest{Handle: delivered.Handle}); err != nil {
+		t.Fatal(err)
+	}
+	count, err = driver.OpenCount(ctx, types.OpenCountRequest{})
+	if err != nil || count.Open != 0 {
+		t.Fatalf("open_count after withdrawal = %+v, %v", count, err)
+	}
+
+	for _, tc := range []struct {
+		id   string
+		want error
+	}{
+		{"permanent", types.ErrPermanent}, {"transient", types.ErrTransient}, {"uncertain", types.ErrUncertain},
+	} {
+		if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: tc.id}); !errors.Is(err, tc.want) {
+			t.Fatalf("%s mapping got %v, want %v", tc.id, err, tc.want)
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if _, err := driver.Deliver(bounded, types.DeliverRequest{DeliveryID: "timeout"}); !errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("timeout mapping: %v", err)
+	}
+	peerHTTP := client.peers[home.Name].client
+	bad, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/v1/driver/moved/deliver", strings.NewReader("malformed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := peerHTTP.Do(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var failure map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&failure); resp.StatusCode != 404 || failure["error"] != "unknown_channel" || err != nil {
+		t.Fatalf("config skew response = %d, %v, %v", resp.StatusCode, failure, err)
+	}
+	moved := NewHTTPPeerDriver(client, "moved", channel, nil)
+	if _, err := moved.Deliver(ctx, req); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("unknown_channel mapping: %v", err)
+	}
+	monitor := NewPeerMonitor(client, "new", nil, clock, db)
+	if err := monitor.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	health := monitor.Health(home.Name)
+	alert, err := db.GetAlert(ctx, AlertConfigSkew+":"+home.Name)
+	if !health.Skew || !health.LastSuccess.Equal(clock.Now()) || err != nil || !alert.Active {
+		t.Fatalf("skew = %+v, alert = %+v, %v", health, alert, err)
+	}
+	aligned := NewPeerMonitor(client, "old", nil, clock, db)
+	if err := aligned.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alert, err = db.GetAlert(ctx, AlertConfigSkew+":"+home.Name)
+	if err != nil || alert.Active {
+		t.Fatalf("skew alert after config convergence = %+v, %v", alert, err)
+	}
+}
+
+type evaluateFunc func(context.Context, engine.EvaluationRequest) (types.Judged, error)
+
+func (fn evaluateFunc) Evaluate(ctx context.Context, req engine.EvaluationRequest) (types.Judged, error) {
+	return fn(ctx, req)
+}
+
+type testRouter map[string]types.Driver
+
+func (r testRouter) Deliver(ctx context.Context, channel string, req engine.RouteRequest) (types.DeliverResponse, error) {
+	return r[channel].Deliver(ctx, req.DeliverRequest)
+}
+
+func (r testRouter) Find(ctx context.Context, channel string, req types.FindRequest) (types.FindResponse, error) {
+	return r[channel].Find(ctx, req)
+}
+
+func (r testRouter) Withdraw(ctx context.Context, channel string, req types.WithdrawRequest) error {
+	return r[channel].Withdraw(ctx, req)
+}
+
+func (r testRouter) Alert(context.Context, string, engine.AlertNotification) error { return nil }
+
+func TestDeafPeerAllowsZeroPeerRouting(t *testing.T) {
+	ctx := t.Context()
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	home.Address = closedAddress(t)
+	pins := makePins(t, owner.Node, home.Node)
+	client := makeClient(t, owner, pins, home.Node)
+	clock := fakeClock()
+	db := openStore(t, owner.Name, clock)
+	remote := config.ChannelConfig{Home: home.Name, AckTimeout: "10s"}
+	monitor := NewPeerMonitor(client, "hash", map[string]config.ChannelConfig{"remote": remote}, clock, db)
+	driver := NewHTTPPeerDriver(client, "remote", remote, monitor)
+	if err := monitor.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.IsDeaf(home.Name, 10*time.Second) {
+		t.Fatal("a new peer should get an acknowledgement window")
+	}
+	if _, err := driver.Deliver(ctx, types.DeliverRequest{}); !errors.Is(err, types.ErrTransient) {
+		t.Fatalf("connection error mapping: %v", err)
+	}
+	clock.Advance(10 * time.Second)
+	if !monitor.Deaf(home.Name) {
+		t.Fatal("router health did not report a deaf peer")
+	}
+	if _, err := driver.Deliver(ctx, types.DeliverRequest{}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("deaf peer did not skip: %v", err)
+	}
+	cfg := &config.Config{
+		Nodes:    []config.Node{owner.Node, home.Node},
+		Channels: map[string]config.ChannelConfig{"remote": remote, "local": {Home: "*"}},
+		Alerts:   config.AlertsConfig{Chain: []string{"local"}},
+		Projects: map[string]config.ProjectConfig{"default": {
+			Mode: config.ModeLive, Routes: []config.Route{{Chain: []string{"remote", "local"}}},
+		}},
+	}
+	if err := config.Validate(cfg, owner.Name); err != nil {
+		t.Fatal(err)
+	}
+	project := cfg.Projects["default"]
+	project.Routes[0].Chain = []string{"remote"}
+	if err := config.Validate(cfg, owner.Name); err == nil || !strings.Contains(err.Error(), "R2") {
+		t.Fatalf("remote-only fallback validation: %v", err)
+	}
+	project.Routes[0].Chain = []string{"remote", "local"}
+
+	local := newTestDriver(0)
+	eval := evaluateFunc(func(_ context.Context, req engine.EvaluationRequest) (types.Judged, error) {
+		switch req.Escalation.Envelope.Question {
+		case "automatic":
+			return types.Judged{Outcome: types.OutcomeAutoAnswer, Decision: "ready"}, nil
+		case "bounce":
+			return types.Judged{Outcome: types.OutcomeBounce, Decision: "missing information"}, nil
+		default:
+			return types.Judged{Outcome: types.OutcomeEscalate}, nil
+		}
+	})
+	eng, err := engine.New(db, eval, testRouter{"remote": driver, "local": local}, engine.Options{Config: cfg, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]string)
+	for _, q := range []string{"automatic", "bounce", "human"} {
+		item, err := eng.Intake(ctx, types.Envelope{IdempotencyKey: q, Project: "default", Question: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[q] = item.Escalation.ID
+	}
+	if err := eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deliveries, err := db.ListDeliveries(ctx, ids["human"])
+	if err != nil || len(deliveries) != 2 || deliveries[0].Status != types.DeliveryFailed ||
+		deliveries[1].Status != types.DeliveryDelivered {
+		t.Fatalf("local fallback = %+v, %v", deliveries, err)
+	}
+	local.mu.Lock()
+	token := local.token
+	local.mu.Unlock()
+	if _, err := eng.Resolve(ctx, ids["human"], store.Resolution{Token: token, Text: "local answer"}); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]types.ClosedState{
+		"automatic": types.ClosedAutoAnswered, "bounce": types.ClosedBounced, "human": types.ClosedResolved,
+	} {
+		item, err := db.GetEscalation(ctx, ids[q])
+		if err != nil || item.Closed == nil || item.Closed.State != want {
+			t.Fatalf("%s closed state = %+v, %v", q, item.Closed, err)
+		}
+	}
+}
+
+type decisionRecorder struct {
+	mu      sync.Mutex
+	applied int
+	closed  *types.ClosedInfo
+}
+
+func (d *decisionRecorder) ResolvePeerAnswer(_ context.Context, home string, answer types.PendingAnswer) error {
+	if home != "home" || answer.EscalationID != "owner-example" {
+		return types.ErrPermanent
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed != nil {
+		return &store.AlreadyClosedError{Closed: *d.closed}
+	}
+	d.applied++
+	d.closed = &types.ClosedInfo{DeliveryID: answer.DeliveryID, Surface: answer.Surface, Text: answer.Text}
+	return nil
+}
+
+func TestSleepingOwnerAnswerRecovery(t *testing.T) {
+	ctx := t.Context()
+	owner, home, other := makeNode(t, "owner"), makeNode(t, "home"), makeNode(t, "other")
+	owner.Address = closedAddress(t)
+	pins := makePins(t, owner.Node, home.Node, other.Node)
+	clock := fakeClock()
+	dir := t.TempDir()
+	openHome := func() *store.Store {
+		t.Helper()
+		db, err := store.Open(ctx, store.Options{DataDir: dir, Node: home.Name, Clock: clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	db := openHome()
+	homeClient := makeClient(t, home, pins, owner.Node)
+	relay := NewAnswerRelay(homeClient, db, nil, clock)
+	answer := types.PendingAnswer{
+		DeliveryID: "one", OwnerNode: owner.Name, EscalationID: "owner-example",
+		Text: "approved", By: "reviewer", Surface: "remote",
+	}
+	message, err := relay.RecordRemoteAnswer(ctx, answer)
+	if err != nil || message != "recorded; owner owner offline — will apply on return" {
+		t.Fatalf("resolve offline = %q, %v", message, err)
+	}
+	answer.Text = "attempt to replace first answer"
+	if _, err := relay.RecordRemoteAnswer(ctx, answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openHome()
+	relay = NewAnswerRelay(homeClient, db, nil, clock)
+	pending, err := db.ListPendingAnswers(ctx, owner.Name)
+	if err != nil || len(pending) != 1 || pending[0].Text != "approved" || pending[0].ForwardedAt != nil {
+		t.Fatalf("pending after home restart = %+v, %v", pending, err)
+	}
+
+	clock.Advance(offlineAlertAfter - time.Second)
+	if err := relay.RetryPendingAnswers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := db.DueAlerts(ctx)
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("early alert = %+v, %v", alerts, err)
+	}
+	clock.Advance(time.Second)
+	if err := relay.RetryPendingAnswers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err = db.DueAlerts(ctx)
+	if err != nil || len(alerts) != 1 || alerts[0].Condition != AlertOwnerOffline {
+		t.Fatalf("30m alert = %+v, %v", alerts, err)
+	}
+
+	homeServer := startPeer(t, home, pins, NewServer(ServerOptions{Node: home.Name, Pins: pins, Pending: db}))
+	home.Address = homeServer.URL
+	otherClient := makeClient(t, other, pins, home.Node)
+	var stolen []types.PendingAnswer
+	var status *responseError
+	err = otherClient.request(ctx, home.Name, http.MethodGet, "/v1/pending-answers?owner=owner", nil, &stolen)
+	if !errors.As(err, &status) || status.status != http.StatusForbidden {
+		t.Fatalf("read another owner's pending answers: %v", err)
+	}
+
+	resolver := &decisionRecorder{}
+	ownerHandler := NewServer(ServerOptions{Node: owner.Name, Pins: pins, Resolver: resolver})
+	var pushCalls atomic.Int32
+	startPeerAt(t, owner, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/decide" {
+			pushCalls.Add(1)
+		}
+		ownerHandler.ServeHTTP(w, r)
+	}), owner.Address)
+
+	ownerClient := makeClient(t, owner, pins, home.Node)
+	ownerRelay := NewAnswerRelay(ownerClient, nil, resolver, clock)
+	if err := relay.RetryPendingAnswers(ctx); err != nil || pushCalls.Load() != 0 {
+		t.Fatalf("observed push before retry was due: %d, %v", pushCalls.Load(), err)
+	}
+	if err := ownerRelay.PullPendingAnswers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownerRelay.PullPendingAnswers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(5 * time.Minute)
+	if err := relay.RetryPendingAnswers(ctx); err != nil || pushCalls.Load() != 1 {
+		t.Fatalf("push after owner restart = %d, %v", pushCalls.Load(), err)
+	}
+	answer.DeliveryID, answer.Surface = "two", "other-surface"
+	message, err = relay.RecordRemoteAnswer(ctx, answer)
+	if err != nil || message != "not applied: already decided on remote" {
+		t.Fatalf("losing surface = %q, %v", message, err)
+	}
+	resolver.mu.Lock()
+	applied, closed := resolver.applied, resolver.closed
+	resolver.mu.Unlock()
+	if applied != 1 || closed.DeliveryID != "one" || closed.Text != "approved" {
+		t.Fatalf("owner applied %d times: %+v", applied, closed)
+	}
+	pending, err = db.ListPendingAnswers(ctx, owner.Name)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("unacknowledged answers = %+v, %v", pending, err)
+	}
+	alerts, err = db.DueAlerts(ctx)
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("alert remained after acknowledgement = %+v, %v", alerts, err)
+	}
+}
+
+func TestFleetStatusFanout(t *testing.T) {
+	owner, home, stalled := makeNode(t, "owner"), makeNode(t, "home"), makeNode(t, "stalled")
+	pins := makePins(t, owner.Node, home.Node, stalled.Node)
+	clock := fakeClock()
+	db := openStore(t, home.Name, clock)
+	stallStarted := make(chan struct{})
+	liveStarted := make(chan struct{})
+	slow := startPeer(t, stalled, pins, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(stallStarted)
+		<-r.Context().Done()
+	}))
+	homeHandler := NewServer(ServerOptions{Node: home.Name, Pins: pins, Status: db})
+	live := startPeer(t, home, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(liveStarted)
+		select {
+		case <-stallStarted:
+			homeHandler.ServeHTTP(w, r)
+		case <-r.Context().Done():
+		}
+	}))
+	home.Address, stalled.Address = live.URL, slow.URL
+	client := makeClient(t, owner, pins, home.Node, stalled.Node)
+	monitor := NewPeerMonitor(client, "hash", nil, clock, nil)
+	status := monitor.FleetStatus(t.Context())
+	if len(status) != 2 || status[0].Node != home.Name || status[0].Unreachable || status[0].Status == nil ||
+		!reflect.DeepEqual(status[1], FleetNodeStatus{Node: stalled.Name, Unreachable: true}) {
+		t.Fatalf("fleet status = %+v", status)
+	}
+	select {
+	case <-liveStarted:
+	default:
+		t.Fatal("did not query the live peer")
+	}
+}
