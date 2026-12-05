@@ -1,0 +1,14 @@
+[class.destructive]
+description = "Destructive operations on persisted data"
+detect = [{ type = "regex", any = ['(?i)\b(?:wipe|reformat|truncate|factory reset)\b|\b(?:drop|delete|purge|erase)\b[^.\n]{0,60}\b(?:databases?|tables?|data|backups?|volumes?)\b'] }]
+
+[class.credentials]
+description = "Credential, secret or access changes"
+detect = [{ type = "regex", any = ['(?i)\b(?:credentials?|secrets?|passwords?|private keys?|api[ -]?keys?|access tokens?|IAM|sudo)\b|\bgrant\b[^.\n]{0,40}\b(?:access|permission|role)s?\b'] }]
+
+[class.spend]
+description = "Large or new spend"
+detect = [
+  { type = "money_threshold", recurring_per_day = 50, one_time = 500 },
+  { type = "regex", any = ['(?i)\b(?:purchase|vendor contract|new subscription)\b'] },
+]

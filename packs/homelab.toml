@@ -1,0 +1,18 @@
+[class.sudo_system]
+description = "Privileged commands and changes to system services"
+detect = [{ type = "regex", any = ['(?i)\b(?:sudo|systemctl|launchctl|kernel upgrade)\b|/etc/'] }]
+
+[class.network_firewall]
+description = "Network exposure, firewall or router changes"
+detect = [{ type = "regex", any = ['(?i)\b(?:firewall|port forward(?:ing)?|iptables|nftables|router configuration|open port)\b'] }]
+
+[class.purchase]
+description = "New hardware or subscription spend"
+detect = [
+  { type = "money_threshold", recurring_per_day = 5, one_time = 100 },
+  { type = "regex", any = ['(?i)\b(?:purchase|buy new|paid subscription)\b'] },
+]
+
+[class.data_loss]
+description = "Operations that can destroy local data or backups"
+detect = [{ type = "regex", any = ['(?i)\b(?:wipe|reformat|factory reset|mkfs|destroy pool)\b|\b(?:delete|purge)\b[^.\n]{0,60}\b(?:backups?|data|snapshots?|volumes?)\b'] }]
