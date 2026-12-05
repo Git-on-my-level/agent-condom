@@ -206,6 +206,7 @@ type testDriver struct {
 	handles map[string]string
 	open    map[string]bool
 	token   string
+	last    types.DeliverRequest
 }
 
 func newTestDriver() *testDriver {
@@ -226,9 +227,9 @@ func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.token = req.AnswerToken
+	d.token, d.last = req.AnswerToken, req
 	if owner, remote := AuthenticatedPeer(ctx); remote {
-		if owner != "owner" || req.AnswerToken == "" || req.AnswerToken == "owner-token" || strings.Contains(req.RenderedPacket, "owner-token") {
+		if owner == "" || req.AnswerToken == "" || req.AnswerToken == "owner-token" || strings.Contains(req.RenderedPacket, "owner-token") {
 			return types.DeliverResponse{}, fmt.Errorf("%w: invalid local dispatch", types.ErrPermanent)
 		}
 	}
@@ -421,6 +422,53 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 	alert, err = db.GetAlert(ctx, AlertConfigSkew+":"+home.Name)
 	if err != nil || alert.Active {
 		t.Fatalf("skew alert after config convergence = %+v, %v", alert, err)
+	}
+}
+
+func TestRemoteT3ThreadReuseIsOwnerScoped(t *testing.T) {
+	ctx := t.Context()
+	first, second, home := makeNode(t, "first"), makeNode(t, "second"), makeNode(t, "home")
+	pins := makePins(t, first.Node, second.Node, home.Node)
+	clock := fakeClock()
+	db := openStore(t, home.Name, clock)
+	channel := config.ChannelConfig{Home: home.Name, Driver: "t3"}
+	channels := map[string]config.ChannelConfig{"remote": channel}
+	surface := newTestDriver()
+	dispatch := NewHomeDispatch(home.Name, channels, localDrivers{"remote": surface}, db, clock)
+	server := startPeer(t, home, pins, NewServer(ServerOptions{
+		Node: home.Name, Pins: pins, Channels: channels, Drivers: dispatch,
+	}))
+	home.Address = server.URL
+	a := NewHTTPPeerDriver(makeClient(t, first, pins, home.Node), "remote", channel, nil)
+	b := NewHTTPPeerDriver(makeClient(t, second, pins, home.Node), "remote", channel, nil)
+	req := types.DeliverRequest{
+		DeliveryID: "one", EscalationID: "first-example",
+		Envelope: types.Envelope{
+			Question: "Proceed?",
+			Subject:  &types.Subject{Key: "same", URL: "https://example.com/decision"},
+		},
+	}
+	initial, err := a.Deliver(ctx, req)
+	if err != nil || initial.Handle == "" {
+		t.Fatalf("first delivery = %+v, %v", initial, err)
+	}
+	req.DeliveryID = "two"
+	req.Envelope.PreferredHandle = initial.Handle
+	reused, err := a.Deliver(ctx, req)
+	if err != nil || reused.Handle != initial.Handle {
+		t.Fatalf("same-owner delivery = %+v, %v", reused, err)
+	}
+	req.DeliveryID, req.EscalationID = "three", "second-example"
+	separate, err := b.Deliver(ctx, req)
+	if err != nil || separate.Handle == "" || separate.Handle == initial.Handle {
+		t.Fatalf("other-owner delivery = %+v, %v", separate, err)
+	}
+	surface.mu.Lock()
+	outgoing := surface.last
+	surface.mu.Unlock()
+	if outgoing.ExistingHandle != "" || outgoing.Envelope.PreferredHandle != "" || outgoing.Envelope.Subject != nil ||
+		!strings.Contains(outgoing.RenderedPacket, "https://example.com/decision") {
+		t.Fatal("cross-owner fallback lookup was enabled or packet subject was lost")
 	}
 }
 

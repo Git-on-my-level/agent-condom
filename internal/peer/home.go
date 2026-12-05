@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -199,12 +200,22 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		return empty, err
 	}
 	req.AnswerToken = token
-	if cfg.Driver == "exec" {
+	req.Envelope.PreferredHandle = ""
+	if cfg.Driver == "exec" || cfg.Driver == "t3" {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return empty, err
 		}
 		req.RenderedPacket = packet
+	}
+	if cfg.Driver == "t3" {
+		// Only the recorded same-owner handle may select a thread. T3
+		// otherwise falls back to matching a subject URL or thread title.
+		req.Envelope.Subject = nil
+		options := make(map[string]any, len(req.Options)+1)
+		maps.Copy(options, req.Options)
+		options["packet_template"] = ""
+		req.Options = options
 	}
 	receipt := homeReceipt{Owner: owner, Escalation: req.EscalationID, Subject: subject, TokenHash: hash, Attempted: now}
 	receipts[req.DeliveryID] = receipt
