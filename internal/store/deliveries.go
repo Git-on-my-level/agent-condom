@@ -54,6 +54,27 @@ func listWithdrawals(ctx context.Context, db queryer, id string) ([]types.Delive
 	return queryDeliveries(ctx, db, where+" ORDER BY rowid")
 }
 
+func (s *Store) ListDeferredByChannel(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT d.channel, d.escalation_id
+		FROM deliveries d
+		JOIN escalations e ON e.id = d.escalation_id
+		WHERE d.status = 'deferred' AND e.state = 'deferred'
+		ORDER BY d.channel, d.rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var ch, escID string
+		if err := rows.Scan(&ch, &escID); err != nil {
+			return nil, err
+		}
+		out[ch] = append(out[ch], escID)
+	}
+	return out, rows.Err()
+}
+
 // PendingWithdrawals is durable cleanup work. Pending or uncertain attempts
 // without a handle must be reconciled with the driver before marking withdrawn.
 func (s *Store) PendingWithdrawals(ctx context.Context) ([]types.Delivery, error) {
@@ -126,9 +147,9 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 	return transact(ctx, s.db, func(tx *sql.Tx) error {
 		now := s.clock.Now().UTC()
 		var storedID string
-		err := tx.QueryRowContext(ctx, `UPDATE deliveries SET status=?,handle=?,url=?,next_retry_at=?,updated_at=?
+		err := tx.QueryRowContext(ctx, `UPDATE deliveries SET status=?,handle=?,url=?,attempts=?,next_retry_at=?,updated_at=?
 			WHERE delivery_id=? AND escalation_id=? RETURNING escalation_id`,
-			d.Status, d.Handle, d.URL, nullableStamp(d.NextRetryAt), stamp(now), d.DeliveryID, d.EscalationID).Scan(&storedID)
+			d.Status, d.Handle, d.URL, d.Attempts, nullableStamp(d.NextRetryAt), stamp(now), d.DeliveryID, d.EscalationID).Scan(&storedID)
 		if err != nil {
 			return err
 		}

@@ -156,6 +156,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 		e.expire(ctx),
 		e.work(ctx),
 		e.runCallbacks(ctx),
+		e.syncBreakerAlerts(ctx),
 		e.runAlerts(ctx),
 		e.db.AppendCorpus(ctx),
 	)

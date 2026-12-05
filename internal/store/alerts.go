@@ -8,7 +8,10 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-const AlertDeadCallback = "dead_callback"
+const (
+	AlertDeadCallback = "dead_callback"
+	AlertBreaker      = "breaker"
+)
 
 const alertColumns = "id,condition,active,last_alert_at,repeat_h,object_ids_json"
 

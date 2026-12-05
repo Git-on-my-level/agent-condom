@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os/exec"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/store"
@@ -95,6 +96,41 @@ func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload
 	return false, fmt.Errorf("start callback: %w", err)
 }
 
+func (e *Engine) syncBreakerAlerts(ctx context.Context) error {
+	deferred, err := e.db.ListDeferredByChannel(ctx)
+	if err != nil {
+		return err
+	}
+	existing, err := e.db.ListAlerts(ctx)
+	if err != nil {
+		return err
+	}
+	var all error
+	repeatH := e.opts.Config.Alerts.RepeatH
+	channels := make([]string, 0, len(deferred))
+	for ch := range deferred {
+		channels = append(channels, ch)
+	}
+	sort.Strings(channels)
+	for _, ch := range channels {
+		all = errors.Join(all, e.db.OpenAlert(ctx, types.AlertRecord{
+			ID:        "breaker:" + ch,
+			Condition: store.AlertBreaker,
+			RepeatH:   repeatH,
+			ObjectIDs: deferred[ch],
+		}))
+	}
+	for _, a := range existing {
+		if a.Active && a.Condition == store.AlertBreaker {
+			ch := strings.TrimPrefix(a.ID, "breaker:")
+			if len(deferred[ch]) == 0 {
+				all = errors.Join(all, e.db.ClearAlert(ctx, a.ID))
+			}
+		}
+	}
+	return all
+}
+
 func (e *Engine) runAlerts(ctx context.Context) error {
 	due, err := e.db.DueAlerts(ctx)
 	if err != nil {
@@ -102,6 +138,46 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 	}
 	var all error
 	for _, a := range due {
+		if a.Condition == store.AlertBreaker {
+			if len(a.ObjectIDs) == 0 {
+				continue
+			}
+			ch := strings.TrimPrefix(a.ID, "breaker:")
+			subjects := make([]string, 0, len(a.ObjectIDs))
+			var sample types.Escalation
+			for i, escID := range a.ObjectIDs {
+				item, err := e.db.GetEscalation(ctx, escID)
+				if err != nil {
+					subjects = append(subjects, escID)
+					continue
+				}
+				if i == 0 {
+					sample = item
+				}
+				if item.Envelope.Subject != nil && item.Envelope.Subject.Key != "" {
+					subjects = append(subjects, item.Envelope.Subject.Key)
+				} else {
+					subjects = append(subjects, escID)
+				}
+			}
+			alert := AlertNotification{
+				ID:        a.ID,
+				Condition: a.Condition,
+				Packet:    sample,
+				Error:     fmt.Sprintf("channel %s at capacity; waiting (%d): %s", ch, len(a.ObjectIDs), strings.Join(subjects, ", ")),
+			}
+			if a.LastAlertAt != nil {
+				alert.ID += ":" + a.LastAlertAt.Format(time.RFC3339Nano)
+			}
+			if err := e.notify(ctx, alert); err != nil {
+				all = errors.Join(all, err)
+				continue
+			}
+			if err := e.db.MarkAlertSent(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
+				all = errors.Join(all, err)
+			}
+			continue
+		}
 		if a.Condition != store.AlertDeadCallback || len(a.ObjectIDs) == 0 {
 			continue
 		}

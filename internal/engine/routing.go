@@ -99,6 +99,10 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 	case result.Status == types.DeliveryDelivered && result.Handle != "":
 		d.Status, d.Handle, d.URL = types.DeliveryDelivered, result.Handle, result.URL
 	case result.Status == types.DeliveryDeferred:
+		// Waiting at channel capacity is not a delivery failure; preserve the failure/uncertain budget.
+		if d.Attempts > 0 {
+			d.Attempts--
+		}
 		d.Status = types.DeliveryDeferred
 	default:
 		d.Status = types.DeliveryFailed

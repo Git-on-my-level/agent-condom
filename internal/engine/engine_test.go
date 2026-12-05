@@ -35,18 +35,22 @@ type deliveryCall struct {
 }
 
 type fakeRouter struct {
-	delivered   []deliveryCall
-	withdrawn   []string
-	alerts      []engine.AlertNotification
-	deliverErr  map[string]error
-	alertErr    error
-	withdrawErr error
+	delivered    []deliveryCall
+	withdrawn    []string
+	alerts       []engine.AlertNotification
+	deliverErr   map[string]error
+	deferChannel map[string]bool
+	alertErr     error
+	withdrawErr  error
 }
 
 func (r *fakeRouter) Deliver(_ context.Context, channel string, req engine.RouteRequest) (types.DeliverResponse, error) {
 	r.delivered = append(r.delivered, deliveryCall{channel, req})
 	if err := r.deliverErr[channel]; err != nil {
 		return types.DeliverResponse{}, err
+	}
+	if r.deferChannel[channel] {
+		return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 	}
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: "handle-" + req.DeliveryID}, nil
 }
@@ -610,5 +614,56 @@ func TestRoutedReceiptAndPermanentCallbackFailure(t *testing.T) {
 	tick(t, f)
 	if len(f.router.alerts) != 2 || f.router.alerts[0].ID != f.router.alerts[1].ID {
 		t.Fatalf("dead alert was not retried: %+v", f.router.alerts)
+	}
+}
+
+func TestDeferredPreservesFailureBudgetAndBreakerAlert(t *testing.T) {
+	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	f.router.deferChannel = map[string]bool{"operator": true}
+	env := packet("deferred-budget")
+	env.Subject = &types.Subject{Key: "ISSUE-99"}
+	item := intake(t, f, env)
+
+	// Six consecutive capacity deferrals must open one breaker alert, not repeat early,
+	// and keep delivery failure attempts at 0.
+	for i := 0; i < 6; i++ {
+		tick(t, f)
+	}
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryDeferred || d.Attempts != 0 {
+		t.Fatalf("deferred delivery should not burn failure budget: %+v, %v", d, err)
+	}
+	if len(f.router.alerts) != 1 || f.router.alerts[0].Condition != store.AlertBreaker || !strings.Contains(f.router.alerts[0].Error, "ISSUE-99") {
+		t.Fatalf("expected one breaker alert naming subject: %+v", f.router.alerts)
+	}
+
+	// Repeats after repeat_h (6h).
+	f.clock.Advance(6 * time.Hour)
+	tick(t, f)
+	if len(f.router.alerts) != 2 {
+		t.Fatalf("expected breaker alert repeat after 6h, got %d", len(f.router.alerts))
+	}
+
+	// After 6+ deferrals, a first ErrTransient still gets scheduled for retry (not immediately failed).
+	f.router.deferChannel["operator"] = false
+	f.router.deliverErr = map[string]error{"operator": types.ErrTransient}
+	tick(t, f)
+	d, err = f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryPending || d.Attempts != 1 || d.NextRetryAt == nil {
+		t.Fatalf("first transient failure after deferrals should retry: %+v, %v", d, err)
+	}
+
+	// Once delivered, the breaker alert clears and does not repeat.
+	f.router.deliverErr = nil
+	f.clock.Advance(time.Minute)
+	tick(t, f)
+	a, err := f.db.GetAlert(t.Context(), "breaker:operator")
+	if err != nil || a.Active {
+		t.Fatalf("expected breaker alert cleared after drain: %+v, %v", a, err)
+	}
+	f.clock.Advance(12 * time.Hour)
+	tick(t, f)
+	if len(f.router.alerts) != 2 {
+		t.Fatalf("cleared breaker alert should not repeat, got %d", len(f.router.alerts))
 	}
 }
