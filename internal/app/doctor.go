@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/judge"
+	"github.com/Git-on-my-level/agent-condom/internal/peer"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -45,6 +47,35 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 		err = errors.New("node reported unhealthy")
 	}
 	add("/healthz", "node reachable", err)
+	network, err := openPeerNetwork(node, cfg)
+	if err != nil {
+		add("peer.identity", "", err)
+	}
+	if network != nil {
+		defer network.client.CloseIdleConnections()
+		add("peer.identity", "loaded peer identity and configured pins", nil)
+		monitor := peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, r.clock(), nil)
+		if err := monitor.Check(ctx); err != nil {
+			return nil, err
+		}
+		for _, remote := range cfg.Nodes {
+			if remote.Name == node.Name || remote.Retired {
+				continue
+			}
+			state := monitor.Health(remote.Name)
+			name := "peer." + remote.Name
+			switch {
+			case state.Failed:
+				add(name+".health", "", errors.New("peer unreachable"))
+			case state.Skew:
+				add(name+".health", "peer reachable", nil)
+				add(name+".config_hash", "", errors.New("config hash differs"))
+			default:
+				add(name+".health", "peer reachable", nil)
+				add(name+".config_hash", "config hash matches", nil)
+			}
+		}
+	}
 	slices.SortFunc(checks, func(a, b cli.Check) int { return strings.Compare(a.Name, b.Name) })
 	return checks, nil
 }
@@ -68,14 +99,24 @@ func (r Runtime) FleetStatus(ctx context.Context, node *config.NodeConfig, cfg *
 	if err != nil {
 		return nil, err
 	}
-	results := []cli.FleetNode{{Status: status}}
-	for _, peer := range cfg.Nodes {
-		if peer.Name != node.Name && !peer.Retired {
+	results := []cli.FleetNode{{Status: status, Health: &types.PeerHealth{Node: status.Node, OK: true}}}
+	network, err := openPeerNetwork(node, cfg)
+	if err != nil || network == nil {
+		return results, err
+	}
+	defer network.client.CloseIdleConnections()
+	monitor := peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, r.clock(), nil)
+	for _, remote := range monitor.FleetStatus(ctx) {
+		if remote.Unreachable {
 			results = append(results, cli.FleetNode{
-				Status: types.PeerStatus{Node: peer.Name},
-				Error:  "peer status requires multi-node support",
+				Status: types.PeerStatus{Node: remote.Node},
+				Error:  fmt.Sprintf("peer %s unreachable", remote.Node),
 			})
+			continue
 		}
+		results = append(results, cli.FleetNode{
+			Status: *remote.Status, Health: remote.Health, ConfigSkew: remote.ConfigSkew,
+		})
 	}
 	return results, nil
 }

@@ -1,4 +1,4 @@
-// Package app assembles the single-node daemon and offline evaluators.
+// Package app assembles the daemon and offline evaluators.
 package app
 
 import (
@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
@@ -13,14 +16,17 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/peer"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
 type Runtime struct {
-	Clock        types.Clock
-	TickInterval time.Duration
+	Clock            types.Clock
+	TickInterval     time.Duration
+	PeerTickInterval time.Duration
+	Version          string
 }
 
 func (r Runtime) clock() types.Clock {
@@ -47,7 +53,14 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
-	drivers := make(map[string]types.Driver)
+	network, err := openPeerNetwork(node, cfg)
+	if err != nil {
+		return err
+	}
+	if network != nil {
+		defer network.client.CloseIdleConnections()
+	}
+	drivers := make(localDrivers)
 	for name, channel := range cfg.Channels {
 		if !isLocal(channel, node.Name) {
 			continue
@@ -58,12 +71,32 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		}
 		drivers[name] = d
 	}
+	var home *peer.HomeDispatch
+	var monitor *peer.PeerMonitor
+	var worker *engine.Engine
+	var alerts *peer.PeerAlerts
+	if network != nil {
+		home = peer.NewHomeDispatch(node.Name, cfg.Channels, drivers, db, clock)
+		alerts = peer.NewPeerAlerts(db, func(ctx context.Context, alert types.AlertRecord) error {
+			return worker.Notify(ctx, peerNotification(alert))
+		})
+		monitor = peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, clock, alerts)
+		for name, channel := range cfg.Channels {
+			if !isLocal(channel, node.Name) {
+				drivers[name] = peer.NewHTTPPeerDriver(network.client, name, channel, monitor)
+			}
+		}
+	}
 	channels := channelRouter{router.NewLocal(node.Name, cfg, drivers, db, clock)}
-	worker, err := engine.New(db, evaluation, channels, engine.Options{
+	worker, err = engine.New(db, evaluation, channels, engine.Options{
 		Config: cfg, Clock: clock, CallbackPresets: cfg.Callbacks, AsyncWithdraw: true,
 	})
 	if err != nil {
 		return err
+	}
+	svc := service{db: db, engine: worker, cfg: cfg, clock: clock, node: node.Name, home: home}
+	if network != nil {
+		svc.relay = peer.NewAnswerRelay(network.client, alerts, svc, clock)
 	}
 
 	interval := r.TickInterval
@@ -77,21 +110,61 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	if err != nil {
 		return err
 	}
+	var peerListener net.Listener
+	if node.ListenPeer != "" {
+		peerListener, err = net.Listen("tcp", node.ListenPeer)
+		if err != nil {
+			return errors.Join(fmt.Errorf("listen_peer: %w", err), listener.Close())
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- worker.Run(ctx, interval, func(err error) {
-			if ctx.Err() == nil {
-				log.Printf("acdm tick: %v", err)
-			}
-		})
-	}()
-	err = api.ServeListener(ctx, listener, service{db: db, engine: worker, cfg: cfg, clock: clock, node: node.Name})
-	cancel()
-	if workerErr := <-done; !errors.Is(workerErr, context.Canceled) && !errors.Is(workerErr, context.DeadlineExceeded) {
-		err = errors.Join(err, workerErr)
+	report := func(err error) {
+		if ctx.Err() == nil {
+			log.Printf("acdm: %v", err)
+		}
 	}
+	var workers sync.WaitGroup
+	startWorker := func(run func()) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			run()
+		}()
+	}
+	startWorker(func() {
+		_ = worker.Run(ctx, interval, report)
+	})
+	if network != nil {
+		startWorker(func() { monitor.Run(ctx, r.PeerTickInterval, report) })
+		startWorker(func() { svc.relay.Run(ctx, r.PeerTickInterval, report) })
+	}
+	done := make(chan error, 2)
+	go func() {
+		done <- api.ServeListener(ctx, listener, svc)
+	}()
+	if peerListener != nil {
+		version := r.Version
+		if version == "" {
+			version = "dev"
+		}
+		go func() {
+			done <- api.ServeHTTP(ctx, peerListener, &http.Server{
+				TLSConfig: network.pins.ServerTLS(network.identity),
+				Handler: peer.NewServer(peer.ServerOptions{
+					Node: node.Name, Version: version, ConfigHash: network.hash,
+					Channels: cfg.Channels, Projects: cfg.Projects, Pins: network.pins,
+					Drivers: home, Status: db, Pending: db, Resolver: svc,
+				}),
+			})
+		}()
+	}
+	err = <-done
+	cancel()
+	if peerListener != nil {
+		err = errors.Join(err, <-done)
+	}
+	workers.Wait()
 	return err
 }
 

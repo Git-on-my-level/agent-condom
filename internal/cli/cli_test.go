@@ -39,9 +39,9 @@ func (f *fakeClient) Get(ctx context.Context, _ string, _ time.Duration) (types.
 	return types.Escalation{}, ctx.Err()
 }
 
-func (f *fakeClient) Decide(_ context.Context, req api.DecideRequest) (types.Escalation, error) {
+func (f *fakeClient) Decide(_ context.Context, req api.DecideRequest) (api.DecideResult, error) {
 	f.decision = req
-	return f.current, f.err
+	return api.DecideResult{Escalation: &f.current}, f.err
 }
 
 func run(t *testing.T, args []string, input string, deps cli.Deps) (int, string, string) {

@@ -63,19 +63,20 @@ func (s *service) Get(_ context.Context, id string) (types.Escalation, error) {
 	return s.current, nil
 }
 
-func (s *service) Decide(_ context.Context, req api.DecideRequest) (types.Escalation, error) {
+func (s *service) Decide(_ context.Context, req api.DecideRequest) (api.DecideResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if req.Token != answerToken || req.ID != s.current.ID {
-		return types.Escalation{}, api.ErrForbidden
+		return api.DecideResult{}, api.ErrForbidden
 	}
 	if s.current.State == types.StateClosed {
-		return types.Escalation{}, api.ErrConflict
+		return api.DecideResult{}, api.ErrConflict
 	}
 	s.decision = req
 	s.current.State = types.StateClosed
 	s.current.Closed = &types.ClosedInfo{State: types.ClosedResolved, Text: req.Text, Choice: req.Choice}
-	return s.current, nil
+	current := s.current
+	return api.DecideResult{Escalation: &current}, nil
 }
 
 func (s *service) Withdraw(_ context.Context, id string) error {

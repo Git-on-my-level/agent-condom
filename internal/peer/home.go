@@ -26,12 +26,13 @@ type HomeStateStore interface {
 }
 
 type homeReceipt struct {
-	Owner      string
-	Escalation string
-	Subject    string
-	TokenHash  string
-	Attempted  time.Time
-	Result     types.DeliverResponse
+	Owner        string
+	Escalation   string
+	Subject      string
+	TokenHash    string
+	Notification bool
+	Attempted    time.Time
+	Result       types.DeliverResponse
 }
 
 type homeChannel struct {
@@ -105,7 +106,8 @@ func (h *HomeDispatch) Resolve(ctx context.Context, relay *AnswerRelay, escalati
 			return "", err
 		}
 		for id, receipt := range receipts {
-			if receipt.Escalation == escalationID && subtle.ConstantTimeCompare([]byte(hash), []byte(receipt.TokenHash)) == 1 {
+			if (answer.DeliveryID == "" || answer.DeliveryID == id) && receipt.Escalation == escalationID &&
+				subtle.ConstantTimeCompare([]byte(hash), []byte(receipt.TokenHash)) == 1 {
 				answer.DeliveryID, answer.OwnerNode, answer.EscalationID, answer.Surface = id, receipt.Owner, escalationID, channel
 				return relay.RecordRemoteAnswer(ctx, answer)
 			}
@@ -164,10 +166,10 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	var newest time.Time
 	sent := 0
 	for id, receipt := range receipts {
-		if id != req.DeliveryID && receipt.Attempted.After(now.Add(-24*time.Hour)) {
+		if id != req.DeliveryID && !receipt.Notification && receipt.Attempted.After(now.Add(-24*time.Hour)) {
 			sent++
 		}
-		if subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
+		if !req.Notification && !receipt.Notification && subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
 			receipt.Result.Status == types.DeliveryDelivered && receipt.Attempted.After(newest) {
 			req.ExistingHandle = receipt.Result.Handle
 			newest = receipt.Attempted
@@ -183,10 +185,10 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		}
 	}
 	cfg := d.channel.config
-	if cfg.MaxPer24H > 0 && sent >= cfg.MaxPer24H {
+	if !req.Notification && cfg.MaxPer24H > 0 && sent >= cfg.MaxPer24H {
 		return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 	}
-	if cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
+	if !req.Notification && cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: req.Options})
 		if err != nil {
 			return empty, err
@@ -195,18 +197,24 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
 		}
 	}
-	token, hash, err := store.MintAnswerToken()
-	if err != nil {
-		return empty, err
+	var hash string
+	if !req.Notification {
+		token, tokenHash, err := store.MintAnswerToken()
+		if err != nil {
+			return empty, err
+		}
+		req.AnswerToken, hash = token, tokenHash
 	}
-	req.AnswerToken = token
 	req.Envelope.PreferredHandle = ""
-	if cfg.Driver == "exec" || cfg.Driver == "t3" {
+	if cfg.Driver == "exec" || cfg.Driver == "t3" || req.Notice != "" {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return empty, err
 		}
 		req.RenderedPacket = packet
+		if req.Notice != "" {
+			req.RenderedPacket += "\n\n" + req.Notice
+		}
 	}
 	if cfg.Driver == "t3" {
 		// Only the recorded same-owner handle may select a thread. T3
@@ -217,7 +225,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		options["packet_template"] = ""
 		req.Options = options
 	}
-	receipt := homeReceipt{Owner: owner, Escalation: req.EscalationID, Subject: subject, TokenHash: hash, Attempted: now}
+	receipt := homeReceipt{Owner: owner, Escalation: req.EscalationID, Subject: subject, TokenHash: hash, Attempted: now, Notification: req.Notification}
 	receipts[req.DeliveryID] = receipt
 	if err := d.home.save(ctx, d.name, receipts); err != nil {
 		return empty, err

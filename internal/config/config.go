@@ -30,6 +30,8 @@ type NodeConfig struct {
 	ListenLocal string `toml:"listen_local" json:"listen_local"`
 	ListenPeer  string `toml:"listen_peer" json:"listen_peer,omitempty"`
 	CorpusDir   string `toml:"corpus_dir" json:"corpus_dir,omitempty"`
+	// IdentityDir defaults to the directory containing node.toml on load.
+	IdentityDir string `toml:"-" json:"-"`
 }
 
 // Config is shared across nodes. Map keys are TOML table names, and ordered
@@ -172,7 +174,7 @@ type Route struct {
 
 // LoadNode reads node.toml, applies defaults, and expands ~/ paths.
 func LoadNode(path string) (*NodeConfig, error) {
-	cfg := &NodeConfig{DataDir: DefaultDataDir, ListenLocal: DefaultListenLocal}
+	cfg := &NodeConfig{DataDir: DefaultDataDir, ListenLocal: DefaultListenLocal, IdentityDir: filepath.Dir(path)}
 	if err := decodeFile(path, cfg); err != nil {
 		return nil, err
 	}

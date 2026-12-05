@@ -35,6 +35,9 @@ type DeliverRequest struct {
 	Options        map[string]any `json:"options"`
 	AnswerToken    string         `json:"answer_token"`
 	ExistingHandle string         `json:"existing_handle"`
+	// The owner sends notices separately so the home can render its own token.
+	Notice       string `json:"notice,omitempty"`
+	Notification bool   `json:"notification,omitempty"`
 }
 
 // DeliverResponse reports either DeliveryDelivered or DeliveryDeferred.

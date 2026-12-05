@@ -99,6 +99,40 @@ func closedAddress(t *testing.T) string {
 	return address
 }
 
+func TestDeliverLostResponseIsUncertain(t *testing.T) {
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	pins := makePins(t, owner.Node, home.Node)
+	var completed atomic.Int32
+	srv := startPeer(t, home, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		completed.Add(1)
+		// Simulate losing the connection after the home accepted delivery,
+		// before the owner received any response headers.
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	home.Address = srv.URL
+	ch := config.ChannelConfig{Home: home.Name, AckTimeout: "2s"}
+	req := types.DeliverRequest{DeliveryID: "delivery-1", EscalationID: "owner-example"}
+	driver := NewHTTPPeerDriver(makeClient(t, owner, pins, home.Node), "remote", ch, nil)
+	if _, err := driver.Deliver(t.Context(), req); !errors.Is(err, types.ErrUncertain) || completed.Load() != 1 {
+		t.Fatalf("lost response: completed=%d, error=%v", completed.Load(), err)
+	}
+
+	home.Address = closedAddress(t)
+	driver = NewHTTPPeerDriver(makeClient(t, owner, pins, home.Node), "remote", ch, nil)
+	if _, err := driver.Deliver(t.Context(), req); !errors.Is(err, types.ErrTransient) {
+		t.Fatalf("refused connection: %v", err)
+	}
+}
+
 func fakeClock() *types.FakeClock {
 	return types.NewFakeClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 }
@@ -761,7 +795,9 @@ func TestFleetStatusFanout(t *testing.T) {
 	}))
 	homeHandler := NewServer(ServerOptions{Node: home.Name, Pins: pins, Status: db})
 	live := startPeer(t, home, pins, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(liveStarted)
+		if r.URL.Path == "/v1/status" {
+			close(liveStarted)
+		}
 		select {
 		case <-stallStarted:
 			homeHandler.ServeHTTP(w, r)

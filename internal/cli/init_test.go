@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/cli"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/peer"
 )
 
 func TestInitGeneratesIdentityAndConfigs(t *testing.T) {
@@ -48,7 +48,7 @@ func TestInitGeneratesIdentityAndConfigs(t *testing.T) {
 		t.Fatalf("unexpected certificate: %+v", cert)
 	}
 	public := key.Public().(ed25519.PublicKey)
-	if len(cfg.Nodes) != 1 || cfg.Nodes[0].Name != node.Name || cfg.Nodes[0].PublicKey != hex.EncodeToString(public) {
+	if len(cfg.Nodes) != 1 || cfg.Nodes[0].Name != node.Name || cfg.Nodes[0].PublicKey != peer.EncodePublicKey(public) {
 		t.Fatalf("starter config did not pin the generated identity: %+v", cfg.Nodes)
 	}
 	if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {

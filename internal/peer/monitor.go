@@ -68,6 +68,9 @@ func (m *PeerMonitor) Deaf(home string) bool {
 // IsDeaf uses the channel's own timeout. Unchecked peers get one timeout
 // from startup to establish their first successful health check.
 func (m *PeerMonitor) IsDeaf(node string, timeout time.Duration) bool {
+	if m.client.peers[node].client == nil {
+		return true
+	}
 	if timeout <= 0 {
 		timeout = defaultAckTimeout
 	}
@@ -93,9 +96,8 @@ func (m *PeerMonitor) Check(ctx context.Context) error {
 	fanOut(names, func(i int, name string) {
 		query, cancel := context.WithTimeout(ctx, peerQueryTimeout)
 		defer cancel()
-		var health types.PeerHealth
-		if err := m.client.request(query, name, http.MethodGet, "/v1/health", nil, &health); err != nil ||
-			!health.OK || health.Node != name {
+		health, err := m.probeHealth(query, name)
+		if err != nil {
 			if ctx.Err() == nil {
 				m.mu.Lock()
 				state := m.health[name]
@@ -123,15 +125,29 @@ func (m *PeerMonitor) Check(ctx context.Context) error {
 	return errors.Join(append(errs, ctx.Err())...)
 }
 
+func (m *PeerMonitor) probeHealth(ctx context.Context, name string) (types.PeerHealth, error) {
+	var health types.PeerHealth
+	err := m.client.request(ctx, name, http.MethodGet, "/v1/health", nil, &health)
+	if err == nil && (!health.OK || health.Node != name) {
+		err = errors.New("peer reported invalid or unhealthy status")
+	}
+	return health, err
+}
+
 // Run checks health immediately and then every 30 seconds until cancellation.
-func (m *PeerMonitor) Run(ctx context.Context, report func(error)) {
-	runPeriodic(ctx, healthInterval, m.Check, report)
+func (m *PeerMonitor) Run(ctx context.Context, interval time.Duration, report func(error)) {
+	if interval <= 0 {
+		interval = healthInterval
+	}
+	runPeriodic(ctx, interval, m.Check, report)
 }
 
 type FleetNodeStatus struct {
 	Node        string            `json:"node"`
 	Status      *types.PeerStatus `json:"status,omitempty"`
 	Unreachable bool              `json:"unreachable,omitempty"`
+	Health      *types.PeerHealth `json:"health,omitempty"`
+	ConfigSkew  bool              `json:"config_skew,omitempty"`
 }
 
 // FleetStatus returns one entry per remote node, sorted by configured name.
@@ -146,6 +162,10 @@ func (m *PeerMonitor) FleetStatus(ctx context.Context) []FleetNodeStatus {
 		results[i] = FleetNodeStatus{Node: name, Unreachable: err != nil || status.Node != name}
 		if !results[i].Unreachable {
 			results[i].Status = &status
+			if health, err := m.probeHealth(query, name); err == nil {
+				results[i].Health = &health
+				results[i].ConfigSkew = health.ConfigHash != m.hash
+			}
 		}
 	})
 	return results

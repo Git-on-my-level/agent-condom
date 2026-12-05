@@ -209,8 +209,11 @@ func (a *AnswerRelay) PullPendingAnswers(ctx context.Context) error {
 }
 
 // Run retries and pulls immediately and on each tick until cancellation.
-func (a *AnswerRelay) Run(ctx context.Context, report func(error)) {
-	runPeriodic(ctx, answerTick, func(ctx context.Context) error {
+func (a *AnswerRelay) Run(ctx context.Context, interval time.Duration, report func(error)) {
+	if interval <= 0 {
+		interval = answerTick
+	}
+	runPeriodic(ctx, interval, func(ctx context.Context) error {
 		return errors.Join(a.PullPendingAnswers(ctx), a.RetryPendingAnswers(ctx))
 	}, report)
 }
@@ -218,6 +221,7 @@ func (a *AnswerRelay) Run(ctx context.Context, report func(error)) {
 func validateAnswer(owner string, answer types.PendingAnswer) error {
 	if owner == "" || answer.OwnerNode != owner ||
 		strings.TrimSpace(answer.DeliveryID) == "" || strings.TrimSpace(answer.EscalationID) == "" ||
+		answer.RememberDays < 0 || (answer.RememberDays > 0 && strings.TrimSpace(answer.Remember) == "") ||
 		(strings.TrimSpace(answer.Choice) == "" && strings.TrimSpace(answer.Text) == "") {
 		return fmt.Errorf("%w: invalid peer answer", types.ErrPermanent)
 	}

@@ -116,8 +116,21 @@ func Open(ctx context.Context, opts Options) (_ *Store, err error) {
 		return nil, fmt.Errorf("SQLite returned journal mode %q, want wal", journal)
 	}
 	if err := transact(ctx, db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, schema)
-		return err
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		var version int
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version == 0 {
+			_, err := tx.ExecContext(ctx, `
+				ALTER TABLE pending_answers ADD COLUMN remember TEXT NOT NULL DEFAULT '';
+				ALTER TABLE pending_answers ADD COLUMN remember_days INTEGER NOT NULL DEFAULT 0;
+				PRAGMA user_version=1;`)
+			return err
+		}
+		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("initialize store schema: %w", err)
 	}
