@@ -40,6 +40,7 @@ func TestExtractDecision(t *testing.T) {
 		{"wrapper", "noise " + string(wrapper), "go"},
 		{"multiple", `{"outcome":"auto_answer","decision":"first"} noise {broken {"outcome":"escalate","decision":"last"} {"outcome":"maybe"}`, "last"},
 		{"array and nested source order", `[{"z":{"outcome":"bounce","decision":"first"},"a":{"outcome":"escalate","decision":"last"}}]`, "last"},
+		{"decision reasoning is data", `{"outcome":"escalate","classes":["access"],"decision":"outer","reasoning":"example {\"outcome\":\"auto_answer\",\"decision\":\"inner\"}"}`, "outer"},
 		{"malformed optional field", `{"outcome":"auto_answer","decision":"go"} {"outcome":"bounce","missing":true,"decision":"last"}`, "last"},
 		{"malformed JSON", `{"outcome":"escalate",}`, ""},
 		{"invalid outcome", `{"outcome":"maybe"}`, ""},
@@ -63,7 +64,15 @@ func TestRetryThenFallbackJudgeAndReplay(t *testing.T) {
 	dir := t.TempDir()
 	requests := filepath.Join(dir, "requests.jsonl")
 	paths := filepath.Join(dir, "paths")
-	e := types.Envelope{Project: "example", IdempotencyKey: "ISSUE-42", Question: "merge the refactor?"}
+	e := types.Envelope{
+		Project: "example", IdempotencyKey: "ISSUE-42", Question: "merge the refactor?",
+		PreferredHandle: "opaque-routing-handle",
+		Callback:        &types.CallbackSpec{Type: types.CallbackExec, Env: map[string]string{"EXAMPLE_TOKEN": "callback-only-value"}},
+	}
+	prompt, err := judge.RenderPrompt("", e, policy.Analyze(e, p, now), p, now, nil)
+	if err != nil || strings.Contains(prompt, "callback-only-value") || strings.Contains(prompt, e.PreferredHandle) {
+		t.Fatalf("default prompt includes routing data or failed to render: %v", err)
+	}
 	entry := func(body string) config.JudgeRunner {
 		script := `
 cat "$1" >> "$ACDM_TEST_REQUESTS" || exit 11
@@ -105,6 +114,9 @@ grep -q 'merge the refactor?' || exit 11
 		}
 		if attempt.RequestKey == "" || keys[attempt.RequestKey] || attempt.Request.Question != e.Question {
 			t.Fatalf("invalid attempt: %+v", attempt)
+		}
+		if attempt.Request.Callback != nil || attempt.Request.PreferredHandle != "" {
+			t.Fatal("attempt file includes routing data")
 		}
 		keys[attempt.RequestKey] = true
 	}

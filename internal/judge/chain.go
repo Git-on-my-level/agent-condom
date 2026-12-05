@@ -158,7 +158,7 @@ func writeRequest(path string, e types.Envelope) error {
 	payload := struct {
 		Request    types.Envelope `json:"request"`
 		RequestKey string         `json:"request_key"`
-	}{e, "acdm-" + hex.EncodeToString(key[:])}
+	}{judgeEnvelope(e), "acdm-" + hex.EncodeToString(key[:])}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err

@@ -41,7 +41,7 @@ func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.P
 	}
 	data := PromptData{
 		Now:        now.UTC(),
-		Envelope:   e,
+		Envelope:   judgeEnvelope(e),
 		Analysis:   a,
 		Classes:    p.Classes(),
 		Thresholds: p.Thresholds(),
@@ -52,6 +52,14 @@ func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.P
 		return "", fmt.Errorf("render judge prompt: %w", err)
 	}
 	return out.String(), nil
+}
+
+// Callback and routing details are used after judgment and can contain
+// credentials or private surface handles.
+func judgeEnvelope(e types.Envelope) types.Envelope {
+	e.Callback = nil
+	e.PreferredHandle = ""
+	return e
 }
 
 func activePrecedents(precedents []types.Precedent, project string, classes []string, now time.Time) []types.Precedent {

@@ -237,6 +237,18 @@ func TestStructuredPrerequisitesAndDeclaredJudgeClasses(t *testing.T) {
 	}
 }
 
+func TestP0MissingInformationNeedsHumanReview(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	e := types.Envelope{Question: "restore queue processing", P0: true}
+	a := policy.Analyze(e, p, now)
+	j := policy.Normalize(e, &types.JudgeOutput{
+		Outcome: types.OutcomeBounce, Missing: []string{"the failing queue"},
+	}, a, types.OutcomeAutoAnswer, false)
+	if j.Outcome != types.OutcomeEscalate || j.Urgency != types.UrgencyBlocking || len(j.Classes) != 0 {
+		t.Fatalf("unexpected P0 decision: %+v", j)
+	}
+}
+
 func TestMinimalAndPolicyValidation(t *testing.T) {
 	p := load(t, config.ProjectConfig{Extends: "builtin:minimal"})
 	e := types.Envelope{Question: "delete database; rotate credentials; $501 one-time"}

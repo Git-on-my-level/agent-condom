@@ -69,6 +69,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	case j.Outcome == types.OutcomeEscalate:
 		j.Outcome = types.OutcomeAutoAnswer
 		j.Guard = "escalation named no reserved class"
+	case p0 && j.Outcome == types.OutcomeBounce && len(j.Missing) != 0:
+		j.Outcome = types.OutcomeEscalate
+		j.Guard = "P0 request needs human review of missing information"
 	case invalidBounce:
 		j.Outcome = types.OutcomeAutoAnswer
 		j.Guard = "bounce requires missing information on a non-P0 decision"

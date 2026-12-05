@@ -17,7 +17,7 @@ var errNoDecision = errors.New("judge returned no valid decision object")
 func ExtractDecision(stdout string) (types.JudgeOutput, json.RawMessage, error) {
 	var result types.JudgeOutput
 	var raw json.RawMessage
-	scan(stdout, 0, func(candidate json.RawMessage) {
+	scan(stdout, 0, func(candidate json.RawMessage) bool {
 		var output types.JudgeOutput
 		wire := struct {
 			*types.JudgeOutput
@@ -27,12 +27,14 @@ func ExtractDecision(stdout string) (types.JudgeOutput, json.RawMessage, error) 
 		// property can be ignored as long as the outcome itself is valid.
 		_ = json.Unmarshal(candidate, &wire)
 		if json.Unmarshal(wire.Outcome, &output.Outcome) != nil {
-			return
+			return false
 		}
 		switch output.Outcome {
 		case types.OutcomeAutoAnswer, types.OutcomeBounce, types.OutcomeEscalate:
 			result, raw = output, candidate
+			return true
 		}
+		return false
 	})
 	if raw == nil {
 		return result, nil, errNoDecision
@@ -42,7 +44,7 @@ func ExtractDecision(stdout string) (types.JudgeOutput, json.RawMessage, error) 
 
 const maxWrapperDepth = 64
 
-func scan(text string, depth int, visit func(json.RawMessage)) {
+func scan(text string, depth int, visit func(json.RawMessage) bool) {
 	if depth >= maxWrapperDepth {
 		return
 	}
@@ -61,7 +63,7 @@ func scan(text string, depth int, visit func(json.RawMessage)) {
 
 // Walk in source order so competing decisions in a wrapper have a stable
 // winner regardless of map iteration order.
-func walk(value json.RawMessage, depth int, visit func(json.RawMessage)) {
+func walk(value json.RawMessage, depth int, visit func(json.RawMessage) bool) {
 	if depth >= maxWrapperDepth {
 		return
 	}
@@ -72,8 +74,10 @@ func walk(value json.RawMessage, depth int, visit func(json.RawMessage)) {
 			scan(nested, depth+1, visit)
 		}
 	case '{', '[':
-		if value[0] == '{' {
-			visit(value)
+		// A decision is complete. JSON examples in its free-text fields
+		// cannot become independent decisions.
+		if value[0] == '{' && visit(value) {
+			return
 		}
 		dec := json.NewDecoder(bytes.NewReader(value))
 		if _, err := dec.Token(); err != nil {
