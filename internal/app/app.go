@@ -73,6 +73,10 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	if interval < 0 {
 		return errors.New("tick interval must be positive")
 	}
+	listener, err := api.ListenLocal(node.ListenLocal)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
@@ -83,7 +87,7 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 			}
 		})
 	}()
-	err = api.Serve(ctx, node.ListenLocal, service{db: db, engine: worker, cfg: cfg, clock: clock, node: node.Name})
+	err = api.ServeListener(ctx, listener, service{db: db, engine: worker, cfg: cfg, clock: clock, node: node.Name})
 	cancel()
 	if workerErr := <-done; !errors.Is(workerErr, context.Canceled) && !errors.Is(workerErr, context.DeadlineExceeded) {
 		err = errors.Join(err, workerErr)

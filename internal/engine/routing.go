@@ -117,6 +117,10 @@ func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condit
 	found, err := e.router.Find(callCtx, d.Channel, types.FindRequest{
 		DeliveryID: d.DeliveryID, Options: e.opts.Config.Channels[d.Channel].Options,
 	})
+	if errors.Is(err, types.ErrPermanent) {
+		d.Status, d.NextRetryAt = types.DeliveryFailed, nil
+		return d.Status, e.db.RecordDelivery(ctx, d)
+	}
 	if err != nil {
 		return "", err
 	}
