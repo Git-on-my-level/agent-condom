@@ -65,7 +65,7 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		if !isLocal(channel, node.Name) {
 			continue
 		}
-		d, err := driver.NewDriver(channel, driver.Dependencies{StateDir: node.DataDir, Clock: clock})
+		d, err := driver.NewDriver(driver.WithChannelName(channel, name), driver.Dependencies{StateDir: node.DataDir, Clock: clock})
 		if err != nil {
 			return fmt.Errorf("channel %s: %w", name, err)
 		}

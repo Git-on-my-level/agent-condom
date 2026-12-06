@@ -1,5 +1,22 @@
 # Channel and callback presets
 
+## Built-in inbox channel
+
+The built-in `inbox` driver is the default human surface. It writes one file per
+open escalation to `<dir>/<handle>.json` (directory 0700, file 0600), and the
+front-door agent lists and answers them with `acdm inbox` and `acdm resolve`.
+No preset is needed. Set `dir` in `[channel.inbox.options]` to change the
+location.
+
+Set `notify` in `[channel.inbox.options]` to an argv list to run a command after
+each new delivery. The rendered packet is sent on stdin. It is best effort: a
+failure is logged and the delivery still succeeds, and the command gets 10
+seconds. Use it to page a human, and still expect the front door to check
+`acdm inbox`.
+
+For the front-door procedure, item fields and resolve failures, see
+[docs/front-door.md](../docs/front-door.md).
+
 ## Five channel verbs
 
 An `exec` channel runs its configured argument vector with one verb appended.

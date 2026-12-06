@@ -30,6 +30,7 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 	}
 	_, err := newEvaluator(cfg, r.clock())
 	add("policy", "compiled configured policy packs", err)
+	checks = append(checks, judgeCheck(cfg))
 	for name, project := range cfg.Projects {
 		add("project."+name+".prompt", "valid", judge.ValidatePrompt(project.Prompt))
 		add("project."+name+".packet_template", "valid", driver.ValidateTemplates(map[string]any{"packet_template": project.PacketTemplate}))
@@ -38,13 +39,16 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 		if !isLocal(ch, node.Name) {
 			continue
 		}
-		_, err := driver.NewDriver(ch, driver.Dependencies{})
+		_, err := driver.NewDriver(driver.WithChannelName(ch, name), driver.Dependencies{})
 		add("channel."+name+".driver", ch.Driver, err)
 		add("channel."+name+".templates", "valid", driver.ValidateTemplates(ch.Options))
 	}
 	health, err := healthCheck(ctx, node)
 	if err == nil && !health.OK {
 		err = errors.New("node reported unhealthy")
+	}
+	if err != nil {
+		err = fmt.Errorf("%w (start it with acdm service install, or acdm serve in a terminal)", err)
 	}
 	add("/healthz", "node reachable", err)
 	network, err := openPeerNetwork(node, cfg)
@@ -78,6 +82,32 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 	}
 	slices.SortFunc(checks, func(a, b cli.Check) int { return strings.Compare(a.Name, b.Name) })
 	return checks, nil
+}
+
+// judgeCheck warns when no judge runner is configured anywhere: every ask
+// without a reserved class then escalates through judge.final.
+func judgeCheck(cfg *config.Config) cli.Check {
+	total := len(cfg.Judge.Chain)
+	for _, project := range cfg.Projects {
+		if project.Judge != nil {
+			total += len(project.Judge.Chain)
+		}
+	}
+	if total == 0 {
+		final := cfg.Judge.Final
+		if final == "" {
+			final = types.OutcomeEscalate
+		}
+		consequence := "every ask without a reserved class escalates"
+		switch final {
+		case types.OutcomeAutoAnswer:
+			consequence = "every ask without a reserved class is auto-answered with no judge review"
+		case types.OutcomeBounce:
+			consequence = "every decision ask without a reserved class bounces"
+		}
+		return cli.Check{Name: "judge", Detail: fmt.Sprintf("no judge configured: judge.final = %s applies, so %s. See docs/judges.md", final, consequence), Warn: true}
+	}
+	return cli.Check{Name: "judge", Detail: fmt.Sprintf("%d judge runner(s) configured", total), OK: true}
 }
 
 func healthCheck(ctx context.Context, node *config.NodeConfig) (api.Health, error) {

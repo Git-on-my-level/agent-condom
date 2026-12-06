@@ -1,9 +1,14 @@
-VERSION ?= dev
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+PLATFORMS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
+LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test vet check release-dist
+.PHONY: build install test vet check release-dist clean
 
 build:
-	CGO_ENABLED=0 go build -o build/acdm ./cmd/acdm
+	CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=$(VERSION)' -o build/acdm ./cmd/acdm
+
+install:
+	go install ./cmd/acdm
 
 test:
 	go test -race ./...
@@ -13,10 +18,28 @@ vet:
 
 check: vet test build
 
+# Cross-compiles every platform in PLATFORMS and writes, under dist/:
+#   acdm-<os>-<arch>.tar.gz (acdm, LICENSE, README.md at the archive root)
+#   SHA256SUMS
 release-dist:
-	mkdir -p dist/darwin-arm64 dist/linux-amd64
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '-s -w -X main.version=$(VERSION)' -o dist/darwin-arm64/acdm ./cmd/acdm
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w -X main.version=$(VERSION)' -o dist/linux-amd64/acdm ./cmd/acdm
-	tar -czf dist/acdm-darwin-arm64.tar.gz -C dist/darwin-arm64 acdm -C ../.. LICENSE
-	tar -czf dist/acdm-linux-amd64.tar.gz -C dist/linux-amd64 acdm -C ../.. LICENSE
-	cd dist && shasum -a 256 acdm-darwin-arm64.tar.gz acdm-linux-amd64.tar.gz > SHA256SUMS
+	rm -rf dist
+	mkdir -p dist
+	@set -eu; \
+	for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; \
+		stage=dist/stage/$$os-$$arch; \
+		mkdir -p $$stage; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o $$stage/acdm ./cmd/acdm; \
+		cp LICENSE README.md $$stage/; \
+		tar -czf dist/acdm-$$os-$$arch.tar.gz -C $$stage acdm LICENSE README.md; \
+	done
+	rm -rf dist/stage
+	@cd dist && if command -v shasum >/dev/null 2>&1; then \
+		shasum -a 256 *.tar.gz > SHA256SUMS; \
+	else \
+		sha256sum *.tar.gz > SHA256SUMS; \
+	fi
+	@cat dist/SHA256SUMS
+
+clean:
+	rm -rf build dist

@@ -218,7 +218,10 @@ func (c command) nodeCommand(ctx context.Context, name string, args []string) (i
 	failed := false
 	for _, check := range checks {
 		status := "ok"
-		if !check.OK {
+		switch {
+		case check.Warn:
+			status = "warn"
+		case !check.OK:
 			status = "failed"
 			failed = true
 		}

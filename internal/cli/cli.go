@@ -9,7 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,8 +23,13 @@ import (
 )
 
 const usage = `Usage: acdm <command> [options]
-Commands: serve, ask, submit, await, resolve, withdraw, rule, eval, replay,
-          report, status, doctor, mode, callback, init, mcp, version
+Commands: init, serve, doctor, ask, submit, await, inbox, resolve, withdraw,
+          rule, eval, replay, report, status, mode, callback, mcp, service,
+          version
+
+Config lives in $ACDM_HOME, else ./node.toml if present, else
+$XDG_CONFIG_HOME/acdm (default ~/.config/acdm). Setup guide:
+https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md
 `
 
 const unreachableGuidance = "Local acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns."
@@ -66,6 +73,9 @@ type Check struct {
 	Name   string
 	Detail string
 	OK     bool
+	// Warn marks a check that is advisory: it prints "warn" and never fails
+	// doctor.
+	Warn bool
 }
 
 type Deps struct {
@@ -93,11 +103,14 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	if c.Version == "" {
 		c.Version = "dev"
 	}
-	if c.NodePath == "" {
-		c.NodePath = "node.toml"
-	}
-	if c.ConfigPath == "" {
-		c.ConfigPath = "config.toml"
+	if c.NodePath == "" || c.ConfigPath == "" {
+		home := Home()
+		if c.NodePath == "" {
+			c.NodePath = filepath.Join(home, "node.toml")
+		}
+		if c.ConfigPath == "" {
+			c.ConfigPath = filepath.Join(home, "config.toml")
+		}
 	}
 	if len(args) == 0 {
 		fmt.Fprint(c.Out, usage)
@@ -148,9 +161,16 @@ func (c command) run(ctx context.Context, name string, args []string) (int, erro
 		return c.status(ctx, args)
 	case "init":
 		return c.init(args)
+	case "inbox":
+		return c.inbox(ctx, args)
+	case "service":
+		return c.service(ctx, args)
 	case "mcp":
+		if len(args) > 0 && args[0] == "config" {
+			return c.mcpConfig(args[1:])
+		}
 		if len(args) != 0 {
-			return 2, errors.New("usage: acdm mcp")
+			return 2, errors.New("usage: acdm mcp | acdm mcp config [--client NAME]")
 		}
 		client, err := c.client()
 		if err != nil {
@@ -168,10 +188,34 @@ func (c command) client() (Client, error) {
 		return c.Client, nil
 	}
 	node, err := config.LoadNode(c.NodePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Askers on a machine whose node config lives elsewhere still reach
+		// the default loopback address.
+		return api.NewClient(config.DefaultListenLocal)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return api.NewClient(node.ListenLocal)
+}
+
+// Home returns the directory holding node.toml and config.toml: $ACDM_HOME,
+// else the working directory when it has node.toml, else
+// $XDG_CONFIG_HOME/acdm or ~/.config/acdm.
+func Home() string {
+	if home := os.Getenv("ACDM_HOME"); home != "" {
+		return home
+	}
+	if _, err := os.Stat("node.toml"); err == nil {
+		return "."
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "acdm")
+	}
+	if user, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(user, ".config", "acdm")
+	}
+	return "."
 }
 
 func (c command) configs() (*config.NodeConfig, *config.Config, error) {

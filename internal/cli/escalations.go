@@ -7,13 +7,53 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
+// normalizeWait folds "--wait 5s" into "--wait=5s". The flag is boolean so a
+// bare "--wait" keeps meaning the default wait; a following duration or
+// true/false is taken as its value. Values of --file and everything after "--"
+// are left alone.
+func normalizeWait(args []string) []string {
+	out := make([]string, 0, len(args))
+	valueNext := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(out, args[i:]...)
+		}
+		if valueNext {
+			valueNext = false
+			out = append(out, arg)
+			continue
+		}
+		if (arg == "--wait" || arg == "-wait") && i+1 < len(args) && isWaitValue(args[i+1]) {
+			out = append(out, arg+"="+args[i+1])
+			i++
+			continue
+		}
+		if arg == "--file" || arg == "-file" {
+			valueNext = true
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func isWaitValue(value string) bool {
+	if value == "true" || value == "false" {
+		return true
+	}
+	_, err := time.ParseDuration(value)
+	return err == nil
+}
+
 func (c command) escalation(ctx context.Context, name string, args []string) (int, error) {
+	args = normalizeWait(args)
 	flags := c.flags(name)
 	wait := waitFlag{Duration: api.MaxWait}
 	maxArgs := 1
@@ -88,13 +128,20 @@ func (c command) escalation(ctx context.Context, name string, args []string) (in
 		return 0, nil
 	case types.ClosedBounced:
 		return 3, nil
+	case types.ClosedShadowed:
+		outcome := "unknown"
+		if current.Judged != nil {
+			outcome = string(current.Judged.Outcome)
+		}
+		fmt.Fprintf(c.Err, "Shadow mode: acdm recorded what it would have decided (%s) but did not decide. Proceed as you would without acdm.\n", outcome)
+		return 6, nil
 	default:
 		return 1, fmt.Errorf("escalation closed as %s", current.Closed.State)
 	}
 }
 
 func escalationError(name string, err error) (int, error) {
-	if (name == "ask" || name == "submit") && errors.Is(err, api.ErrUnreachable) {
+	if errors.Is(err, api.ErrUnreachable) {
 		return 5, errors.New(unreachableGuidance)
 	}
 	return 1, err

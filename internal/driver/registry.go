@@ -49,6 +49,12 @@ func NewDriver(cfg config.ChannelConfig, deps Dependencies) (types.Driver, error
 		d := NewANXDriver(deps.Runner, timeout)
 		d.options = maps.Clone(cfg.Options)
 		return d, nil
+	case "inbox":
+		d, err := NewInboxDriver(cfg, deps)
+		if err != nil {
+			return nil, err
+		}
+		return d, nil
 	default:
 		return nil, fmt.Errorf("unknown channel driver %q", cfg.Driver)
 	}

@@ -84,6 +84,42 @@ func TestAskExitCodes(t *testing.T) {
 	}
 }
 
+func TestAskWaitAcceptsSeparateDuration(t *testing.T) {
+	pending := &fakeClient{current: types.Escalation{ID: "node-1", State: types.StateDelivered}}
+	code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait", "2ms"}, envelope, cli.Deps{Client: pending})
+	if code != 4 || !strings.Contains(stderr, "Still pending.") {
+		t.Fatalf("ask --wait 2ms = %d, %s", code, stderr)
+	}
+	closed := &fakeClient{current: types.Escalation{ID: "node-1", State: types.StateClosed, Closed: &types.ClosedInfo{State: types.ClosedAutoAnswered, Text: "Proceed"}}}
+	for _, args := range [][]string{
+		{"ask", "--file", "-", "--wait", "5s"},
+		{"ask", "-wait", "5s", "--file", "-"},
+		{"ask", "--wait", "true", "--file", "-"},
+		{"ask", "--wait", "--file", "-"},
+	} {
+		if code, _, stderr := run(t, args, envelope, cli.Deps{Client: closed}); code != 0 {
+			t.Errorf("%v = %d, %s", args, code, stderr)
+		}
+	}
+	if code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait", "5s", "extra.json"}, envelope, cli.Deps{Client: closed}); code != 2 || !strings.Contains(stderr, "give one envelope file") {
+		t.Errorf("duration plus a file argument = %d, %s", code, stderr)
+	}
+}
+
+func TestAskShadowedExitCode(t *testing.T) {
+	f := &fakeClient{current: types.Escalation{
+		ID:     "node-1",
+		State:  types.StateClosed,
+		Judged: &types.Judged{Outcome: types.OutcomeAutoAnswer},
+		Closed: &types.ClosedInfo{State: types.ClosedShadowed, Text: "Proceed"},
+	}}
+	code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait=2ms"}, envelope, cli.Deps{Client: f})
+	want := "Shadow mode: acdm recorded what it would have decided (auto_answer) but did not decide. Proceed as you would without acdm.\n"
+	if code != 6 || stderr != want {
+		t.Fatalf("shadowed ask = %d, stderr %q, want 6, %q", code, stderr, want)
+	}
+}
+
 func TestSubmitUnreachableExitCode(t *testing.T) {
 	f := &fakeClient{err: fmt.Errorf("submit: %w", api.ErrUnreachable)}
 	for _, args := range [][]string{{"submit"}, {"submit", "--wait=2ms"}} {
@@ -218,7 +254,7 @@ func TestMCPThroughCLIAndHTTP(t *testing.T) {
 		content string
 	}{
 		{"1", `"protocolVersion":"2025-06-18"`},
-		{"2", `"name":"gatekeeper_withdraw"`},
+		{"2", `"name":"acdm_withdraw"`},
 		{"3", `"choice":"approve"`},
 		{`"status"`, `"state":"closed"`},
 		{"5", `"status":"withdrawn"`},

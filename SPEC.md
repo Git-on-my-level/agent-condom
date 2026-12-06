@@ -224,7 +224,7 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | Command / Endpoint | Purpose |
 | --- | --- |
 | `acdm serve` | Run local node daemon (`127.0.0.1:7465`, optional mTLS peer listener). |
-| `acdm ask` / `acdm submit` | Submit escalation; `--wait` long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance). |
+| `acdm ask` / `acdm submit` | Submit escalation; `--wait[=DURATION]` (or `--wait DURATION`) long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance, `6` shadowed: proceed as if acdm were absent). `acdm await` uses the same codes. |
 | `acdm await <id>` | Long-poll for terminal decision. |
 | `acdm resolve <id> --token ...` | Surface records human decision (`--choice`, `--text`, `--by`, optional `--remember`). |
 | `acdm withdraw <id>` | Asker cancels open escalation & withdraws all deliveries. |
@@ -234,8 +234,15 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm report [--date YYYY-MM-DD]` | Daily audit summary & auto-answers projection. |
 | `acdm status [--fleet]` / `acdm doctor` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
-| `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config. |
-| `acdm mcp` | Stdio MCP server exposing `gatekeeper_ask`, `gatekeeper_status`, `gatekeeper_withdraw`. |
+| `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |
+| `acdm inbox [--json] [--hook] [--all]` | List open escalations delivered to local `inbox` channels and prune closed ones. `--hook` prints nothing when empty and never includes answer tokens. |
+| `acdm service install\|uninstall\|status [--print]` | Manage a launchd (macOS) or `systemd --user` (Linux) service running `acdm serve`. |
+| `acdm mcp config [--client NAME]` | Print MCP wiring for Claude Code, Codex, Cursor, OpenCode, Gemini CLI or a generic `mcpServers` client. |
+| `acdm mcp` | Stdio MCP server exposing `acdm_ask`, `acdm_status`, `acdm_withdraw` (legacy `gatekeeper_*` names are accepted but not listed). No inbox or resolve tool is exposed, so askers never see answer tokens. |
+
+All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the working directory when it holds `node.toml`, else `$XDG_CONFIG_HOME/acdm` (default `~/.config/acdm`). Without a node config, asker commands use `127.0.0.1:7465`.
+
+The built-in `inbox` channel driver writes each delivery to `<data_dir>/inbox/<channel>/<delivery_id>.json` (dir `0700`, file `0600`); `options.dir` overrides the directory and `options.notify` runs a command with the packet on stdin after each new delivery. Alert notifications are stored as notices and do not count toward `max_open`.
 
 ---
 
