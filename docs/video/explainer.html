@@ -1,0 +1,536 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;background:#0d1117;overflow:hidden}#stage{width:100vw;height:100vh;display:block}</style>
+<script src="logos.js"></script>
+</head><body>
+<svg id="stage" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet"></svg>
+<script>
+// acdm explainer v2. window.render(t) draws the frame at t seconds (deterministic).
+const P = {bg:"#0d1117", card:"#151b23", raised:"#1c2330", border:"#3d444d", text:"#e6edf3", muted:"#9198a1",
+  brand:"#ab7df8", green:"#3fb950", amber:"#d29922", red:"#f85149"};
+const SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+const AGENTS = [["Claude Code","claude"],["Codex","codex"],["Cursor","cursor"],["Antigravity","antigravity"],["CI bot","github"]];
+const AY = [150, 250, 350, 450, 550];                  // agent card tops (h 60)
+const AX = 60, AW = 210;                               // agent card x / width
+const OUT_X = AX + AW;                                 // agent connector x
+const IB = {x:1010, y:120, w:230, h:500};              // inbox
+const IN_PT = [1005, 370];                             // inbox entry point
+const N = {x:545, y:290, w:190, h:140, cx:640, cy:360}; // acdm node
+const ROW0 = IB.y + 86, ROWH = 40, MAXROWS = 9;
+
+// ---------- timeline ----------
+const T = {
+  intro: 0, over: 1.6, overEnd: 8.0, freeze: 8.6, freezeEnd: 10.8, swapEnd: 12.4,
+  teach: 12.4, montage: 19.0, montageEnd: 22.4, decide: 22.6,
+  summary: 31.8, end: 35.0, total: 39.5,
+};
+
+// ---------- math ----------
+const clamp = (v, a=0, b=1) => Math.min(b, Math.max(a, v));
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+const ease = x => x < .5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2;
+const easeOut = x => 1 - Math.pow(1 - x, 3);
+const easeBack = x => { const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const lerp = (a, b, u) => a + (b - a) * u;
+const bez = (p0, p1, p2, p3, u) => { const m = 1 - u;
+  return [m*m*m*p0[0] + 3*m*m*u*p1[0] + 3*m*u*u*p2[0] + u*u*u*p3[0], m*m*m*p0[1] + 3*m*m*u*p1[1] + 3*m*u*u*p2[1] + u*u*u*p3[1]]; };
+const rng = s => () => (s = (s * 16807) % 2147483647) / 2147483647;
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const tw = (s, size, mono) => String(s).length * size * (mono ? 0.61 : 0.55);
+// pulse: 1 at time a, decaying to 0 over d
+const pop = (t, a, d=0.25) => (t >= a && t < a + d) ? 1 - (t - a) / d : 0;
+
+// ---------- drawing ----------
+let out; const add = s => out.push(s);
+const g0 = (op=1, tr="") => add(`<g opacity="${clamp(op).toFixed(3)}"${tr ? ` transform="${tr}"` : ""}>`);
+const g1 = () => add("</g>");
+function rect(x, y, w, h, fill, stroke, o={}) {
+  add(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${o.rx ?? 12}" fill="${fill}" stroke="${stroke}" stroke-width="${o.sw ?? 1.5}" opacity="${o.op ?? 1}"${o.glow ? ' filter="url(#glow)"' : ""}/>`);
+}
+function text(x, y, s, size, fill, o={}) {
+  add(`<text x="${x}" y="${y}" font-family="${o.mono ? MONO : SANS}" font-size="${size}" font-weight="${o.w ?? 400}" fill="${fill}" text-anchor="${o.a ?? "start"}" opacity="${o.op ?? 1}">${esc(s)}</text>`);
+}
+function path(d, stroke, o={}) {
+  add(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${o.sw ?? 1.5}" opacity="${o.op ?? 1}" stroke-linecap="round"${o.dash ? ` stroke-dasharray="${o.dash}"` : ""}/>`);
+}
+function logo(key, x, y, size) {
+  add(`<svg x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 24 24">${LOGOS[key]}</svg>`);
+}
+function chip(x, y, label, color, o={}) {   // centered at (x, y) unless o.left
+  const w = o.w ?? tw(label, 15) + 32;
+  const cx = o.left ? x : x - w / 2, cy = o.left ? y : y - 16;
+  const op = o.op ?? 1;
+  g0(op, o.scale ? `translate(${cx + w/2},${cy + 16}) scale(${o.scale}) translate(${-(cx + w/2)},${-(cy + 16)})` : "");
+  rect(cx, cy, w, 32, o.fill ?? P.card, color, {rx: 16, sw: 1.6, glow: o.glow ?? true});
+  add(`<circle cx="${cx + 15}" cy="${cy + 16}" r="4" fill="${color}"/>`);
+  text(cx + 27, cy + 21, label, 15, o.textColor ?? P.text);
+  g1();
+  return w;
+}
+function caption(title, sub, op) {
+  if (op <= 0) return;
+  const dy = (1 - easeOut(clamp(op))) * 8;
+  g0(op, `translate(0,${dy})`);
+  text(60, 70, title, 34, P.text, {w: 700});
+  text(60, 104, sub, 18, P.muted);
+  g1();
+}
+// caption track: [start, end, title, sub]
+function captions(t, list) {
+  for (const [a, b, title, sub] of list) {
+    const op = Math.min(prog(t, a, a + 0.4), 1 - prog(t, b - 0.3, b));
+    caption(title, sub, op);
+  }
+}
+
+// ---------- persistent elements ----------
+function agentCards(t, o={}) {
+  for (let i = 0; i < 5; i++) {
+    const y = AY[i];
+    const appear = easeOut(prog(t, 0.15 + i * 0.12, 0.55 + i * 0.12));
+    const flash = o.flash ? o.flash[i] : 0;            // 0..1 green flash
+    const dim = o.dim ? o.dim[i] : 1;
+    g0(appear * dim, `translate(${(1 - appear) * -24},0)`);
+    rect(AX, y, AW, 60, P.card, flash > 0 ? P.green : P.border, {sw: flash > 0 ? 2 : 1.5, glow: flash > 0.3});
+    logo(AGENTS[i][1], AX + 16, y + 16, 28);
+    text(AX + 56, y + 37, AGENTS[i][0], 19, P.text, {w: 500});
+    if (o.check && o.check[i] > 0) {
+      const k = easeBack(clamp(o.check[i]));
+      add(`<g transform="translate(${OUT_X},${y}) scale(${k})"><circle r="11" fill="${P.green}"/></g>`);
+      text(OUT_X, y + 5, "✓", 14, P.bg, {w: 700, a: "middle", op: clamp(o.check[i] * 2)});
+    }
+    g1();
+  }
+}
+function personGlyph(x, y, color=P.text) {
+  add(`<circle cx="${x}" cy="${y}" r="12" fill="none" stroke="${color}" stroke-width="2"/>`);
+  add(`<path d="M${x - 20} ${y + 32} q20 -26 40 0" fill="none" stroke="${color}" stroke-width="2"/>`);
+}
+// rows: [{label, color, add, rm}] newest on top; positions animate as rows come and go.
+function inbox(t, rows, o={}) {
+  const appear = easeOut(prog(t, 0.6, 1.1));
+  const shake = o.shake ?? 0;
+  g0(appear * (o.op ?? 1), `translate(${(1 - appear) * 30 + shake},0)`);
+  rect(IB.x, IB.y, IB.w, IB.h, P.card, o.hot ? P.red : P.border, {sw: o.hot ? 2 : 1.5, glow: !!o.hot});
+  personGlyph(IB.x + 34, IB.y + 34);
+  text(IB.x + 66, IB.y + 42, "you", 22, P.text, {w: 600});
+  // presence of each row: grows in on add, shrinks out on remove
+  const live = rows.filter(r => t >= r.add && !(r.rm !== undefined && t >= r.rm + 0.35))
+                   .sort((a, b) => b.add - a.add);
+  const count = rows.filter(r => t >= r.add && !(r.rm !== undefined && t >= r.rm)).length;
+  const lastChange = Math.max(...rows.flatMap(r => [r.add, r.rm ?? -1]).filter(v => v <= t), -9);
+  const hot = count >= 10;
+  const bs = 1 + 0.28 * pop(t, lastChange, 0.22);
+  add(`<g transform="translate(${IB.x + IB.w - 46},${IB.y + 35}) scale(${bs}) translate(${-(IB.x + IB.w - 46)},${-(IB.y + 35)})">`);
+  rect(IB.x + IB.w - 76, IB.y + 20, 60, 30, hot ? P.red : (count ? P.raised : P.card), hot ? P.red : P.border, {rx: 15, glow: hot});
+  text(IB.x + IB.w - 46, IB.y + 41, String(o.badge ?? count), 18, hot ? P.bg : P.text, {w: 700, a: "middle"});
+  g1();
+  let y = ROW0, shown = 0;
+  for (const r of live) {
+    const pin = easeOut(prog(t, r.add, r.add + 0.28));
+    const pout = r.rm !== undefined ? ease(prog(t, r.rm, r.rm + 0.35)) : 0;
+    const pres = r.exitRight ? pin : pin * (1 - pout);
+    if (shown < MAXROWS) {
+      const op = (r.dim ?? 1) * pin * (1 - pout);
+      const xo = r.exitRight ? 70 * easeOut(pout) : 0;
+      chip(IB.x + 14 + xo, y - (1 - pin) * 14, r.label, r.color, {left: true, w: IB.w - 28, op, glow: !!r.glow,
+        fill: r.fill, textColor: r.textColor});
+      if (r.decor) r.decor(IB.x + 14, y, op);
+    }
+    y += ROWH * pres; shown += pres;
+  }
+  const overflow = Math.round(Math.max(0, count - MAXROWS));
+  if (overflow > 0) text(IB.x + IB.w / 2, IB.y + IB.h - 16, `+${overflow} more…`, 17, P.red, {w: 600, a: "middle"});
+  g1();
+}
+function node(t, o={}) {
+  const k = o.scale ?? 1;
+  if (k <= 0) return;
+  const pulse = o.pulse ?? 0;
+  add(`<g transform="translate(${N.cx},${N.cy}) scale(${k}) translate(${-N.cx},${-N.cy})" opacity="${clamp(k * 1.5) * (o.op ?? 1)}">`);
+  rect(N.x, N.y, N.w, N.h, P.card, P.brand, {sw: 2.5 + pulse * 2, glow: true});
+  text(N.cx, N.cy - 6, "acdm", 36, P.brand, {w: 700, a: "middle", mono: true});
+  text(N.cx, N.cy + 28, "policy + judge", 16, P.muted, {a: "middle"});
+  g1();
+}
+const agentPt = i => [OUT_X, AY[i] + 30];
+const toInbox = i => [[OUT_X, AY[i] + 30], [600, AY[i] + 30], [700, IN_PT[1]], IN_PT];
+const toNode = i => [[OUT_X, AY[i] + 30], [430, AY[i] + 30], [440, N.cy], [N.x, N.cy]];
+const nodeToInbox = [[N.x + N.w, N.cy], [860, N.cy], [880, IN_PT[1]], IN_PT];
+const greenBack = i => [[N.cx, N.y + N.h], [N.cx, 610], [400, AY[i] + 30], [OUT_X + 2, AY[i] + 30]];
+const amberBack = i => [[N.cx, N.y], [N.cx, 150], [400, AY[i] + 30], [OUT_X + 2, AY[i] + 30]];
+const pd = c => `M${c[0][0]} ${c[0][1]} C ${c[1][0]} ${c[1][1]}, ${c[2][0]} ${c[2][1]}, ${c[3][0]} ${c[3][1]}`;
+
+// ---------- schedules ----------
+const OVER = ["approve?", "which lib?", "ok to merge?", "rename file?", "delete old logs?", "deploy?", "tabs or spaces?",
+  "retry flaky test?", "bump dep?", "spend $30/day?", "new branch?", "run tests?", "update docs?", "skip lint?",
+  "force push?", "close issue?", "add index?", "email the user?", "squash commits?", "use zod?"];
+const RISKY = new Set(["delete old logs?", "deploy?", "spend $30/day?", "force push?", "email the user?"]);
+const overSched = (() => {
+  const r = rng(7), list = [], span = T.overEnd - T.over, n = 47;
+  for (let i = 0; i < n; i++) {
+    const start = T.over + span * Math.pow(i / n, 0.62);  // accelerating
+    const label = OVER[i % OVER.length];
+    list.push({start, dur: 1.0 + r() * 0.35, agent: Math.floor(r() * 5), label, risky: RISKY.has(label)});
+  }
+  return list;
+})();
+
+// filter packets. kind g/a/r. teach packets carry a verdict callout.
+const TEACH = [
+  {agent: 1, label: "which lib?", kind: "g", reply: "✓ use zod", verdict: "routine → the judge answers"},
+  {agent: 4, label: "deploy to prod?", kind: "a", reply: "↩ add blast radius", verdict: "incomplete → bounced back"},
+  {agent: 0, label: "drop prod table?", kind: "r", verdict: "destructive → goes to you"},
+];
+const MONT = [
+  [3, "tabs or spaces?", "g", "✓ spaces"], [2, "ok to merge?", "g", "✓ merge"], [1, "retry flaky test?", "g", "✓ once"],
+  [4, "spend $30/day?", "a", "↩ add the cost"], [0, "bump dep?", "g", "✓ bump"], [3, "rename file?", "g", "✓ rename"],
+  [2, "rotate API key?", "r"], [1, "update docs?", "g", "✓ go ahead"], [4, "run tests?", "g", "✓ run"],
+  [0, "skip lint?", "g", "✓ fix it"], [3, "email the user?", "a", "↩ add the draft"], [2, "close issue?", "g", "✓ close"],
+];
+const FIL = (() => {
+  const list = [];
+  TEACH.forEach((p, i) => list.push({...p, start: T.teach + 0.3 + i * 2.0, tin: 0.8, hold: 0.85, tout: 0.85, teach: true}));
+  const span = T.montageEnd - 1.7 - T.montage;
+  MONT.forEach((m, i) => list.push({agent: m[0], label: m[1], kind: m[2], reply: m[3],
+    start: T.montage + span * i / (MONT.length - 1), tin: 0.7, hold: 0.12, tout: 0.75}));
+  for (const p of list) { p.atNode = p.start + p.tin; p.leave = p.atNode + p.hold; p.done = p.leave + p.tout; }
+  return list;
+})();
+const REDS = FIL.filter(p => p.kind === "r");   // [drop prod table (Claude Code), rotate API key (Cursor)]
+
+// decision beats
+const D = {
+  open1: T.decide + 0.6,          // card expands from row 1
+  cursorIn: T.decide + 1.4, click1: T.decide + 3.0,
+  stamp1: T.decide + 3.1, close1: T.decide + 4.0, flow1: T.decide + 4.3,   // answer travels back
+  rm1: T.decide + 4.3,
+  expand2: T.decide + 5.2, tick2: T.decide + 5.9, click2: T.decide + 6.4, flow2: T.decide + 6.6, rm2: T.decide + 6.6,
+};
+const FLOW_DUR = 1.6;
+
+// ---------- scenes ----------
+window.render = function (t) {
+  out = [];
+  add(`<defs><filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>` +
+      `<radialGradient id="vig" cx="50%" cy="50%" r="75%"><stop offset="60%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.45"/></radialGradient></defs>`);
+  add(`<rect width="1280" height="720" fill="${P.bg}"/>`);
+  if (t < T.end) {
+    const fadeOutAll = 1 - prog(t, T.end - 0.5, T.end);
+    g0(fadeOutAll);
+    if (t < T.swapEnd) sceneOverwhelm(t);
+    else if (t < T.summary) sceneFilter(t);
+    else sceneSummary(t);
+    g1();
+  }
+  if (t >= T.end - 0.5) sceneEnd(t);
+  add(`<rect width="1280" height="720" fill="url(#vig)"/>`);
+  document.getElementById("stage").innerHTML = out.join("");
+};
+
+function sceneOverwhelm(t) {
+  captions(t, [
+    [0.2, T.freeze, "Your agents ask you everything.", "Every agent, every tiny decision, straight to you."],
+    [T.freeze + 0.1, T.freezeEnd, `${overSched.length} pings. Only ${overSched.filter(p => p.risky).length} needed you.`, "The rest were routine calls an agent could have made."],
+    [T.freezeEnd + 0.2, T.swapEnd + 6.0, "Put acdm in between.", "A policy floor plus a read-only LLM judge you choose."],
+  ]);
+  const freezeK = ease(prog(t, T.freeze, T.freeze + 0.4)) * (1 - ease(prog(t, T.freezeEnd - 0.2, T.freezeEnd)));
+  const swapK = ease(prog(t, T.freezeEnd, T.swapEnd));
+  // lines morph from "to inbox" to "to acdm"
+  for (let i = 0; i < 5; i++) {
+    const a = toInbox(i), b = toNode(i);
+    const c = a.map((p, j) => [lerp(p[0], b[j][0], swapK), lerp(p[1], b[j][1], swapK)]);
+    path(pd(c), P.border, {op: (0.55 - 0.35 * freezeK) * easeOut(prog(t, 0.6, 1.2))});
+  }
+  if (swapK > 0) path(pd(nodeToInbox), P.red, {op: 0.35 * swapK, sw: 2});
+  agentCards(t, {dim: [1,1,1,1,1].map(() => 1 - 0.6 * freezeK)});
+  node(t, {scale: easeBack(prog(t, T.freezeEnd + 0.3, T.swapEnd - 0.2)), pulse: pop(t, T.swapEnd - 0.4, 0.6)});
+  // in-flight chips
+  for (const p of overSched) {
+    const u = prog(t, p.start, p.start + p.dur);
+    if (u <= 0 || u >= 1) continue;
+    const [x, y] = bez(...toInbox(p.agent), ease(u));
+    chip(x, y, p.label, p.risky ? P.red : P.muted, {op: clamp(u / 0.12)});
+  }
+  // inbox rows (arrived), swept out during the swap
+  const rows = overSched.map((p, i) => ({label: p.label, color: p.risky ? P.red : P.muted, add: p.start + p.dur,
+    rm: T.freezeEnd + 0.012 * (overSched.length - i), exitRight: true,
+    dim: p.risky ? 1 : 1 - 0.7 * freezeK, glow: p.risky && freezeK > 0.5}));
+  const count = rows.filter(r => t >= r.add && t < r.rm).length;
+  const shake = count > 28 && t < T.freeze ? Math.sin(t * 57) * 3.2 * clamp((count - 28) / 10) : 0;
+  inbox(t, rows, {shake, hot: count > 28 && t < T.freezeEnd});
+}
+
+function filterState(t) {
+  // which agent should flash / which chips fly / counters
+  const flash = [0,0,0,0,0];
+  let pulse = 0;
+  const flying = [], verdicts = [];
+  for (const p of FIL) {
+    if (t < p.start) continue;
+    if (t < p.atNode) {
+      const u = prog(t, p.start, p.atNode);
+      flying.push({pt: bez(...toNode(p.agent), ease(u)), label: p.label, color: P.muted, op: clamp(u / 0.18)});
+      continue;
+    }
+    pulse = Math.max(pulse, pop(t, p.atNode, 0.4));
+    if (p.teach && t < p.leave + 0.5) verdicts.push({p, k: Math.min(prog(t, p.atNode, p.atNode + 0.25), 1 - prog(t, p.leave + 0.2, p.leave + 0.5))});
+    if (t < p.leave) continue;
+    if (t < p.done) {
+      const u = ease(prog(t, p.leave, p.done));
+      if (p.kind === "r") flying.push({pt: bez(...nodeToInbox, u), label: p.label, color: P.red, op: 1});
+      else {
+        const curve = p.kind === "g" ? greenBack(p.agent) : amberBack(p.agent);
+        flying.push({pt: bez(...curve, u), label: p.reply, color: p.kind === "g" ? P.green : P.amber, op: clamp((1 - u) / 0.15)});
+      }
+      continue;
+    }
+    if (p.kind === "g" && t < p.done + 0.6) flash[p.agent] = 1 - (t - p.done) / 0.6;
+  }
+  return {flash, pulse, flying, verdicts};
+}
+
+function counters(t, op) {
+  if (op <= 0) return;
+  const done = k => FIL.filter(p => p.kind === k && p.teach && t >= p.done).length;
+  const mk = easeOut(prog(t, T.montage, T.montageEnd));
+  const ng = Math.round(lerp(done("g"), 78, mk)), na = Math.round(lerp(done("a"), 15, mk)), nr = Math.round(lerp(done("r"), 7, mk));
+  g0(op);
+  text(N.cx - 100, 662, `✓ ${ng}`, 24, P.green, {w: 700, a: "middle", mono: true});
+  text(N.cx, 662, `↩ ${na}`, 24, P.amber, {w: 700, a: "middle", mono: true});
+  text(N.cx + 100, 662, `⚑ ${nr}`, 24, P.red, {w: 700, a: "middle", mono: true});
+  text(N.cx - 100, 688, "answered", 13, P.muted, {a: "middle"});
+  text(N.cx, 688, "bounced", 13, P.muted, {a: "middle"});
+  text(N.cx + 100, 688, "reached you", 13, P.muted, {a: "middle"});
+  g1();
+}
+
+function sceneFilter(t) {
+  captions(t, [
+    [T.freezeEnd + 0.2, T.montage, "Put acdm in between.", "A policy floor plus a read-only LLM judge you choose."],
+    [T.montage, T.decide, "Routine asks never reach you.", "Answered or bounced in seconds, logged for replay."],
+    [T.decide, T.summary, "You decide only what matters.", "Your answer flows back to the agent that asked."],
+  ]);
+  const st = filterState(t);
+  const focus = ease(prog(t, T.decide, T.decide + 0.5)) * (1 - ease(prog(t, D.rm2 + 1.8, D.rm2 + 2.4)));
+  // answer flows (decision beats)
+  const flows = [
+    {start: D.flow1, agent: REDS[0].agent, label: "✗ rejected by you", reply: "ok, archiving old rows instead", from: [758, 433]},
+    {start: D.flow2, agent: REDS[1].agent, label: "✓ approved by you", reply: "rotating the key now", rowY: ROW0},
+  ];
+  const agentDim = [0,1,2,3,4].map(i => {
+    let lit = 0;
+    for (const f of flows) lit = Math.max(lit, prog(t, f.start + 0.5, f.start + 0.8) * (1 - prog(t, f.start + FLOW_DUR + 1.4, f.start + FLOW_DUR + 1.8)) * (f.agent === i));
+    return 1 - 0.6 * focus * (1 - lit);
+  });
+  for (let i = 0; i < 5; i++) path(pd(toNode(i)), P.border, {op: 0.55 * (1 - 0.6 * focus)});
+  path(pd(nodeToInbox), P.red, {op: 0.35, sw: 2});
+  agentCards(t, {flash: st.flash, dim: agentDim});
+  node(t, {pulse: st.pulse, op: 1 - 0.45 * focus * (1 - flowNear(t, flows))});
+  counters(t, prog(t, T.teach, T.teach + 0.5) * (1 - 0.6 * focus));
+  // teaching callouts above the node
+  for (const v of st.verdicts) {
+    const c = v.p.kind === "g" ? P.green : v.p.kind === "a" ? P.amber : P.red;
+    const label = v.p.verdict, w = tw(label, 16) + 36;
+    g0(v.k, `translate(0,${(1 - v.k) * 8})`);
+    rect(N.cx - w / 2, N.y - 58, w, 36, P.raised, c, {rx: 18, sw: 1.8, glow: true});
+    text(N.cx, N.y - 34, label, 16, P.text, {w: 600, a: "middle"});
+    g1();
+  }
+  for (const f of st.flying) chip(f.pt[0], f.pt[1], f.label, f.color, {op: f.op});
+  // inbox rows: delivered reds, removed when answered
+  const rows = [
+    {label: REDS[0].label, color: P.red, add: REDS[0].done, rm: D.rm1},
+    {label: REDS[1].label, color: P.red, add: REDS[1].done, rm: D.rm2,
+     decor: (x, y, op) => decorRow2(t, x, y, op)},
+  ];
+  inbox(t, rows, {});
+  // decision card and cursor
+  decisionCard(t);
+  for (const f of flows) answerFlow(t, f);
+  remember(t);
+  cursor(t);
+  // inbox zero moment
+  const iz = prog(t, D.rm2 + 0.5, D.rm2 + 0.9) * (1 - prog(t, T.summary - 0.3, T.summary));
+  if (iz > 0) { g0(iz); text(IB.x + IB.w / 2, IB.y + 250, "inbox zero", 22, P.green, {w: 700, a: "middle", mono: true}); g1(); }
+}
+
+function flowNear(t, flows) {
+  let k = 0;
+  for (const f of flows) k = Math.max(k, prog(t, f.start + 0.4, f.start + 0.6) * (1 - prog(t, f.start + 0.9, f.start + 1.1)));
+  return k;
+}
+
+// row 1 expands into a decision card in the middle of the screen
+function decisionCard(t) {
+  const open = easeOut(prog(t, D.open1, D.open1 + 0.5));
+  const close = ease(prog(t, D.close1, D.close1 + 0.35));
+  if (open <= 0 || close >= 1) return;
+  const k = open;
+  const W = 430, H = 270;
+  g0(1 - close, `translate(${640 * close * 0.04},${0})`);
+  const fx = IB.x + 14, fy = ROW0 + ROWH, fw = IB.w - 28, fh = 32;   // origin: row 2 position (older item)
+  const tx = 540, ty = 210;
+  const x = lerp(fx, tx, k), y = lerp(fy, ty, k), w = lerp(fw, W, k), h = lerp(fh, H, k);
+  rect(x, y, w, h, P.raised, P.red, {rx: lerp(16, 14, k), sw: 2, glow: true});
+  const c = clamp((k - 0.6) / 0.4);
+  if (c <= 0) { g1(); return; }
+  g0(c);
+  logo("claude", x + 22, y + 22, 26);
+  text(x + 58, y + 41, "Claude Code asks", 16, P.muted);
+  rect(x + w - 132, y + 22, 112, 26, P.card, P.red, {rx: 13});
+  text(x + w - 76, y + 40, "destructive", 14, P.red, {w: 600, a: "middle"});
+  text(x + 22, y + 88, "Drop the production users", 22, P.text, {w: 700});
+  text(x + 22, y + 116, "table to reclaim disk?", 22, P.text, {w: 700});
+  text(x + 22, y + 152, "Recommendation", 13, P.muted, {w: 600});
+  text(x + 22, y + 174, "No. Archive rows older than 2 years instead.", 16, P.text);
+  // buttons
+  const clicked = t >= D.click1;
+  const press = pop(t, D.click1, 0.2);
+  const bx = x + 22, by = y + 202;
+  rect(bx, by, 120, 42, P.card, P.green, {rx: 10});
+  text(bx + 60, by + 27, "Approve", 17, P.green, {w: 600, a: "middle"});
+  add(`<g transform="translate(${bx + 196},${by + 21}) scale(${1 - 0.06 * press}) translate(${-(bx + 196)},${-(by + 21)})">`);
+  rect(bx + 136, by, 120, 42, clicked ? P.red : P.card, P.red, {rx: 10, glow: clicked});
+  text(bx + 196, by + 27, "Reject", 17, clicked ? P.bg : P.red, {w: 700, a: "middle"});
+  g1();
+  if (t >= D.stamp1) {
+    const s = easeBack(prog(t, D.stamp1, D.stamp1 + 0.3));
+    add(`<g transform="translate(${x + w - 80},${y + 222}) scale(${s}) rotate(-8)">`);
+    rect(-62, -18, 124, 36, P.raised, P.red, {rx: 6, sw: 2});
+    text(0, 6, "REJECTED", 16, P.red, {w: 800, a: "middle", mono: true});
+    g1();
+  }
+  g1();
+  g1();
+}
+
+// row 2 (rotate API key) grows inline approve controls + remember toggle
+function decorRow2(t, x, y, op) {
+  const k = easeOut(prog(t, D.expand2, D.expand2 + 0.35)) * (1 - prog(t, D.rm2, D.rm2 + 0.2));
+  if (k <= 0) return;
+  g0(op * k, `translate(0,${(1 - k) * -6})`);
+  rect(x, y + 38, IB.w - 28, 78, P.raised, P.border, {rx: 10});
+  const ticked = t >= D.tick2;
+  rect(x + 12, y + 50, 18, 18, ticked ? P.brand : P.card, P.brand, {rx: 4});
+  if (ticked) text(x + 21, y + 64, "✓", 13, P.bg, {w: 800, a: "middle"});
+  text(x + 38, y + 64, "remember for next time", 13, P.text);
+  const ap = t >= D.click2;
+  rect(x + 12, y + 78, 92, 30, ap ? P.green : P.card, P.green, {rx: 8, glow: ap});
+  text(x + 58, y + 98, "Approve", 14, ap ? P.bg : P.green, {w: 700, a: "middle"});
+  rect(x + 112, y + 78, 92, 30, P.card, P.border, {rx: 8});
+  text(x + 158, y + 98, "Reject", 14, P.muted, {w: 600, a: "middle"});
+  g1();
+}
+
+// the human's answer travels inbox -> acdm -> asking agent
+function answerFlow(t, f) {
+  const a = f.start, mid = a + FLOW_DUR * 0.45, b = a + FLOW_DUR;
+  if (t < a || t > b + 1.9) return;
+  const leg1 = f.from ? [f.from, [f.from[0] + 40, f.from[1] - 10], [N.x + N.w + 40, N.cy], [N.x + N.w, N.cy]]
+                      : [[IB.x - 4, f.rowY + 16], [930, f.rowY + 16], [860, N.cy], [N.x + N.w, N.cy]];
+  const leg2 = [[N.cx, N.y], [N.cx, 140], [420, AY[f.agent] + 30], [OUT_X + 4, AY[f.agent] + 30]];
+  const color = P.brand;
+  if (t < b) {
+    const pt = t < mid ? bez(...leg1, ease(prog(t, a, mid))) : bez(...leg2, ease(prog(t, mid, b)));
+    path(pd(t < mid ? leg1 : leg2), color, {op: 0.35, dash: "5 7", sw: 2});
+    chip(pt[0], pt[1], f.label, color);
+  }
+  // agent receives it
+  const k = Math.min(prog(t, b, b + 0.3), 1 - prog(t, b + 1.5, b + 1.9));
+  if (k > 0) {
+    const y = AY[f.agent] + 30, label = f.reply;
+    const w = tw(label, 15) + 34;
+    g0(k, `translate(${(1 - k) * -10},0)`);
+    rect(OUT_X + 14, y - 16, w, 32, P.raised, P.brand, {rx: 16, sw: 1.6, glow: true});
+    text(OUT_X + 31, y + 5, label, 15, P.text);
+    g1();
+  }
+}
+
+function remember(t) {
+  const k = Math.min(prog(t, D.flow2 + 0.75, D.flow2 + 1.05), 1 - prog(t, T.summary - 0.4, T.summary));
+  if (k <= 0) return;
+  const label = "rule saved · next time acdm decides";
+  const w = tw(label, 15) + 40;
+  g0(k, `translate(0,${(1 - k) * 8})`);
+  rect(N.cx - w / 2, N.y + N.h + 18, w, 34, P.raised, P.brand, {rx: 17, sw: 1.6, glow: true});
+  text(N.cx, N.y + N.h + 40, label, 15, P.text, {w: 600, a: "middle"});
+  g1();
+}
+
+// pointer: glides to Reject, clicks; then to row-2 checkbox and Approve
+function cursor(t) {
+  const W = 430, cardX = 540, cardY = 210;
+  const reject = [cardX + 22 + 196, cardY + 202 + 24];
+  const box = [IB.x + 14 + 21, ROW0 + 50 + 10];
+  const appr = [IB.x + 14 + 58, ROW0 + 78 + 16];
+  const keys = [
+    [D.cursorIn, [1180, 690]], [D.click1 - 0.25, reject], [D.close1 + 0.2, reject],
+    [D.tick2 - 0.15, box], [D.click2 - 0.15, appr], [D.flow2 + 0.6, appr], [D.flow2 + 1.2, [1250, 700]],
+  ];
+  if (t < keys[0][0] || t > keys[keys.length - 1][0]) return;
+  let pt = keys[0][1];
+  for (let i = 0; i < keys.length - 1; i++) {
+    const [ta, pa] = keys[i], [tb, pb] = keys[i + 1];
+    if (t >= ta && t <= tb) { const u = ease(prog(t, ta, tb)); pt = [lerp(pa[0], pb[0], u), lerp(pa[1], pb[1], u)]; }
+  }
+  const op = Math.min(prog(t, keys[0][0], keys[0][0] + 0.3), 1 - prog(t, keys[keys.length - 1][0] - 0.3, keys[keys.length - 1][0]));
+  for (const c of [D.click1, D.tick2, D.click2]) {
+    const r = prog(t, c, c + 0.45);
+    if (r > 0 && r < 1) add(`<circle cx="${pt[0]}" cy="${pt[1]}" r="${8 + 26 * easeOut(r)}" fill="none" stroke="${P.text}" stroke-width="2" opacity="${0.7 * (1 - r)}"/>`);
+  }
+  const press = Math.max(pop(t, D.click1, 0.2), pop(t, D.tick2, 0.2), pop(t, D.click2, 0.2));
+  add(`<g transform="translate(${pt[0]},${pt[1]}) scale(${1.15 - 0.12 * press})" opacity="${op}">` +
+      `<path d="M0 0 L0 22 L6 17 L10 26 L14 24 L10 15.5 L18 15.5 Z" fill="#fff" stroke="#0d1117" stroke-width="1.6" stroke-linejoin="round"/></g>`);
+}
+
+function sceneSummary(t) {
+  const k = ease(prog(t, T.summary, T.summary + 0.6));
+  captions(t, [[T.summary, T.end, "Quieter every week.", "Precedents you save today answer tomorrow's asks."]]);
+  g0(1 - 0.75 * k);
+  agentCards(t, {check: [0,1,2,3,4].map(i => prog(t, T.summary + 0.1 + i * 0.08, T.summary + 0.4 + i * 0.08))});
+  for (let i = 0; i < 5; i++) path(pd(toNode(i)), P.border, {op: 0.55});
+  node(t, {});
+  inbox(t, [], {});
+  g1();
+  // counter card
+  const c = easeOut(prog(t, T.summary + 0.3, T.summary + 0.9));
+  g0(c, `translate(0,${(1 - c) * 12})`);
+  rect(390, 230, 500, 250, P.raised, P.border, {rx: 16});
+  const n = Math.round(lerp(100, 7, ease(prog(t, T.summary + 0.7, T.summary + 2.0))));
+  text(640, 300, "asks that reached you", 18, P.muted, {a: "middle"});
+  text(640, 390, String(n), 96, n <= 7 ? P.text : P.muted, {w: 800, a: "middle", mono: true});
+  text(640, 432, "out of 100", 18, P.muted, {a: "middle"});
+  text(640, 462, "illustrative · the rest were answered or bounced", 14, P.muted, {a: "middle"});
+  g1();
+}
+
+function sceneEnd(t) {
+  const k = ease(prog(t, T.end - 0.4, T.end + 0.4));
+  g0(k);
+  // logo row
+  const keys = ["claude", "codex", "cursor", "antigravity", "github"];
+  keys.forEach((key, i) => {
+    const a = easeOut(prog(t, T.end + 0.5 + i * 0.08, T.end + 0.9 + i * 0.08));
+    g0(a, `translate(0,${(1 - a) * 8})`); logo(key, 640 - 2.5 * 52 + i * 52 + 8, 190, 34); g1();
+  });
+  text(640, 255, "works with the agents you already use", 15, P.muted, {a: "middle"});
+  const s = 0.94 + 0.06 * easeOut(prog(t, T.end, T.end + 0.8));
+  add(`<g transform="translate(640,330) scale(${s}) translate(-640,-330)">`);
+  text(640, 340, "agent-condom", 72, P.brand, {w: 700, a: "middle", mono: true});
+  g1();
+  text(640, 388, "practice safe autonomy", 26, P.text, {a: "middle"});
+  const u = easeOut(prog(t, T.end + 0.8, T.end + 1.3));
+  g0(u);
+  rect(320, 430, 640, 58, P.card, P.border, {rx: 10});
+  text(640, 467, "github.com/Git-on-my-level/agent-condom", 22, P.text, {a: "middle", mono: true});
+  text(640, 530, "Self-hosted · open source · let your agent set it up", 17, P.muted, {a: "middle"});
+  g1();
+  g1();
+}
+
+window.DURATION = () => T.total;
+render(parseFloat(new URLSearchParams(location.search).get("t") || "0"));
+</script></body></html>

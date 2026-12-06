@@ -1,0 +1,8 @@
+{
+  "name": "acdm-explainer-capture",
+  "private": true,
+  "description": "Frame capture for docs/video/explainer.html",
+  "dependencies": {
+    "puppeteer-core": "23.11.1"
+  }
+}

@@ -6,6 +6,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![go 1.24](https://img.shields.io/badge/go-1.24-00ADD8.svg)](go.mod)
 
+<img alt="Animated explainer: agents flood your inbox with asks; acdm answers the routine ones, bounces incomplete ones, and only destructive or sensitive asks reach you. You decide, and the answer flows back to the agent." src="docs/img/explainer.gif" width="800">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
   <img alt="Agents send asks to acdm; routine ones are auto-answered, sloppy ones bounced, and only reserved classes reach your front-door agent" src="docs/img/hero-light.svg" width="880">
