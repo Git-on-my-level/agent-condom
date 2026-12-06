@@ -8,11 +8,6 @@
 
 <img alt="Animated explainer: agents flood your inbox with asks; acdm answers the routine ones, bounces incomplete ones, and only destructive or sensitive asks reach you. You decide, and the answer flows back to the agent." src="docs/img/explainer.gif" width="800">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
-  <img alt="Agents send asks to acdm; routine ones are auto-answered, sloppy ones bounced, and only reserved classes reach your front-door agent" src="docs/img/hero-light.svg" width="880">
-</picture>
-
 ## The problem
 
 Agent fleets fail in one of two ways. They either ping you for every trivial approval until you stop reading, or they quietly take the irreversible step: spend money, delete data, change IAM or secrets, message customers.
@@ -93,6 +88,11 @@ Exit `5` (node unreachable) and `1` (withdrawn, expired or undeliverable) are al
 ## Who answers?
 
 The **front-door agent** is the one agent a human actually talks to. Every other agent is an asker. When an ask escalates, the front-door agent presents the decision in conversation and records the answer with `acdm resolve <id> --token <token> --choice ...`. The per-delivery token stops an eager asker from approving its own ask.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
+  <img alt="Agents send asks to acdm; routine ones are auto-answered, sloppy ones bounced, and only reserved classes reach your front-door agent" src="docs/img/hero-light.svg" width="880">
+</picture>
 
 Surfaces it can use:
 
