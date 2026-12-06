@@ -50,7 +50,7 @@ type tool struct {
 const idSchema = `{"type":"object","required":["id"],"properties":{"id":{"type":"string","minLength":1}},"additionalProperties":false}`
 
 var toolList = []tool{
-	{"gatekeeper_ask", "Submit an escalation and wait up to 50 seconds for a decision.", json.RawMessage(`{
+	{"acdm_ask", "Ask your human firewall before any action that might need human approval (destructive changes, credentials or access, spending money, messaging customers, user-visible changes) or whenever you are unsure. Returns a decision, a bounce listing missing info to fix and resubmit, or pending/escalated status. Never wait on a human directly.", json.RawMessage(`{
 		"type":"object",
 		"required":["idempotency_key","project","question"],
 		"properties":{
@@ -71,8 +71,24 @@ var toolList = []tool{
 		},
 		"additionalProperties":false
 	}`)},
-	{"gatekeeper_status", "Read an escalation's current state and decision.", json.RawMessage(idSchema)},
-	{"gatekeeper_withdraw", "Cancel an open escalation.", json.RawMessage(idSchema)},
+	{"acdm_status", "Check an escalation you filed with acdm_ask: its current state, decision, or missing info. Use it to pick up a pending ask later instead of re-submitting it.", json.RawMessage(idSchema)},
+	{"acdm_withdraw", "Cancel an open escalation you filed with acdm_ask that you no longer need, for example because the action was abandoned or done another way.", json.RawMessage(idSchema)},
+}
+
+// legacyToolNames map the pre-rename gatekeeper_* tools to their acdm_* names.
+// They stay callable but are not advertised in tools/list.
+var legacyToolNames = map[string]string{
+	"gatekeeper_ask":      "acdm_ask",
+	"gatekeeper_status":   "acdm_status",
+	"gatekeeper_withdraw": "acdm_withdraw",
+}
+
+// canonicalTool returns the advertised name for name, resolving legacy aliases.
+func canonicalTool(name string) string {
+	if canonical, ok := legacyToolNames[name]; ok {
+		return canonical
+	}
+	return name
 }
 
 type content struct {
@@ -171,9 +187,9 @@ func dispatch(ctx context.Context, line []byte, client Client, version string) *
 		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
 			return fail(-32602, "tool name and arguments are required")
 		}
-		switch params.Name {
-		case "gatekeeper_ask", "gatekeeper_status", "gatekeeper_withdraw":
-			result.Result = call(ctx, client, params.Name, params.Arguments)
+		switch name := canonicalTool(params.Name); name {
+		case "acdm_ask", "acdm_status", "acdm_withdraw":
+			result.Result = call(ctx, client, name, params.Arguments)
 		default:
 			return fail(-32602, "Unknown tool")
 		}
@@ -199,7 +215,7 @@ func call(ctx context.Context, client Client, name string, args json.RawMessage)
 }
 
 func runTool(ctx context.Context, client Client, name string, args json.RawMessage, wait time.Duration) (escalationResult, error) {
-	if name == "gatekeeper_ask" {
+	if name == "acdm_ask" {
 		var envelope types.Envelope
 		if err := json.Unmarshal(args, &envelope); err != nil {
 			return escalationResult{}, err
@@ -228,7 +244,7 @@ func runTool(ctx context.Context, client Client, name string, args json.RawMessa
 	if err := json.Unmarshal(args, &target); err != nil || target.ID == "" {
 		return escalationResult{}, fmt.Errorf("id is required")
 	}
-	if name == "gatekeeper_withdraw" {
+	if name == "acdm_withdraw" {
 		if err := client.Withdraw(ctx, target.ID); err != nil {
 			return escalationResult{}, err
 		}
