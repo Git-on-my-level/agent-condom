@@ -11,6 +11,9 @@ Stdlib only. Run from the repository root:
 
     python3 -I docs/img/render.py
 
+Each SVG paints its own background panel, so a variant shown on the "wrong"
+GitHub theme is still readable.
+
 Text boxes are sized with a conservative width estimate; a label that would not
 fit its box raises ValueError so layout problems fail the run instead of
 shipping clipped text.
@@ -27,6 +30,7 @@ TINT_OPACITY = 0.12
 
 PALETTES = {
     "light": {
+        "page": "#ffffff",
         "text": "#1f2328",
         "muted": "#59636e",
         "border": "#d0d7de",
@@ -38,6 +42,7 @@ PALETTES = {
         "red": "#cf222e",
     },
     "dark": {
+        "page": "#0d1117",
         "text": "#e6edf3",
         "muted": "#9198a1",
         "border": "#3d444d",
@@ -123,6 +128,11 @@ class Canvas:
             f'<title id="title">{escape(self.title)}</title>',
             f'<desc id="desc">{escape(self.desc)}</desc>',
             f"<defs>{defs}</defs>",
+            # An opaque panel keeps text readable when the browser's color
+            # scheme and the GitHub theme disagree and <picture> serves the
+            # other variant.
+            f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="12" '
+            f'fill="{self.p["page"]}" stroke="{self.p["border"]}"/>',
         ]
         lines.extend(self.body)
         lines.append("</svg>")
