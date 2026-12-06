@@ -147,7 +147,9 @@ func (c command) mcpConfig(args []string) (int, error) {
 		return 1, err
 	}
 	setup := mcpSetup{Binary: binary}
-	if home := os.Getenv("ACDM_HOME"); home != "" {
+	// Embed the effective config home only when it is not the default, so the
+	// MCP server finds the same node.toml from any working directory.
+	if home := Home(); os.Getenv("ACDM_HOME") != "" || home == "." {
 		abs, err := filepath.Abs(home)
 		if err != nil {
 			return 1, err

@@ -94,7 +94,18 @@ func judgeCheck(cfg *config.Config) cli.Check {
 		}
 	}
 	if total == 0 {
-		return cli.Check{Name: "judge", Detail: "no judge configured: every ask without a reserved class escalates (judge.final). See docs/judges.md", Warn: true}
+		final := cfg.Judge.Final
+		if final == "" {
+			final = types.OutcomeEscalate
+		}
+		consequence := "every ask without a reserved class escalates"
+		switch final {
+		case types.OutcomeAutoAnswer:
+			consequence = "every ask without a reserved class is auto-answered with no judge review"
+		case types.OutcomeBounce:
+			consequence = "every decision ask without a reserved class bounces"
+		}
+		return cli.Check{Name: "judge", Detail: fmt.Sprintf("no judge configured: judge.final = %s applies, so %s. See docs/judges.md", final, consequence), Warn: true}
 	}
 	return cli.Check{Name: "judge", Detail: fmt.Sprintf("%d judge runner(s) configured", total), OK: true}
 }

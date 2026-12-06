@@ -128,6 +128,8 @@ func launchdPlist(bin, nodeDir, pathEnv, logPath string) []byte {
 		plistString(&b, pathEnv)
 	}
 	b.WriteString("\t</dict>\n")
+	plistKey(&b, "WorkingDirectory")
+	plistString(&b, nodeDir)
 	plistKey(&b, "RunAtLoad")
 	b.WriteString("\t<true/>\n")
 	plistKey(&b, "KeepAlive")
@@ -157,6 +159,7 @@ func systemdUnitText(bin, nodeDir, pathEnv string) []byte {
 	var b strings.Builder
 	b.WriteString("[Unit]\nDescription=agent-condom node\n\n[Service]\n")
 	fmt.Fprintf(&b, "ExecStart=%s serve\n", systemdWord(bin))
+	fmt.Fprintf(&b, "WorkingDirectory=%s\n", systemdWord(nodeDir))
 	fmt.Fprintf(&b, "Environment=%s\n", systemdWord("ACDM_HOME="+nodeDir))
 	if pathEnv != "" {
 		fmt.Fprintf(&b, "Environment=%s\n", systemdWord("PATH="+pathEnv))
@@ -208,9 +211,15 @@ func (c command) service(ctx context.Context, args []string) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		dataDir = node.DataDir
 		if nodeDir, err = filepath.Abs(filepath.Dir(c.NodePath)); err != nil {
 			return 1, err
+		}
+		// The service runs with the config home as its working directory, so
+		// relative data_dir and corpus_dir resolve the same way they would for
+		// `acdm serve` started there.
+		dataDir = node.DataDir
+		if !filepath.IsAbs(dataDir) {
+			dataDir = filepath.Join(nodeDir, dataDir)
 		}
 		if bin, err = env.Executable(); err != nil {
 			return 1, err

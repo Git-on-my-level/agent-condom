@@ -93,7 +93,7 @@ func TestInboxHumanOutputWithNotices(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## node-open  (", "blocking, classes: destructive)", "Drop table users?",
-		"Resolve: acdm resolve node-open --token tok-open --choice \"<choice>\"",
+		"Resolve: acdm resolve node-open --token tok-open\n", "Answer by adding --choice",
 		"## node-notice  (",
 	} {
 		if !strings.Contains(out, want) {

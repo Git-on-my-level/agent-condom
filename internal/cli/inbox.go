@@ -110,7 +110,7 @@ func (c command) pruneInbox(ctx context.Context, entries []inboxEntry, all bool)
 	var kept []inboxEntry
 	for _, entry := range entries {
 		if entry.item.Kind == driver.InboxKindNotice {
-			if now.Sub(entry.item.DeliveredTime()) > inboxNoticeRetention {
+			if reachable && now.Sub(entry.item.DeliveredTime()) > inboxNoticeRetention {
 				c.removeInbox(entry)
 				continue
 			}
@@ -155,7 +155,12 @@ func writeInboxHuman(w io.Writer, entries []inboxEntry, now time.Time) {
 		fmt.Fprintln(w, header+")")
 		fmt.Fprintln(w, strings.TrimSpace(item.Packet))
 		if item.ResolveCommand != "" {
-			fmt.Fprintf(w, "\nResolve: %s --choice \"<choice>\" [--by NAME] [--remember \"rule\"]\n", item.ResolveCommand)
+			// Rendered packets usually carry the command already; print it
+			// once, with the flags the front door adds.
+			if !strings.Contains(item.Packet, item.ResolveCommand) {
+				fmt.Fprintf(w, "\nResolve: %s\n", item.ResolveCommand)
+			}
+			fmt.Fprintln(w, "Answer by adding --choice \"<choice>\" or --text \"<text>\", plus --by NAME and optionally --remember \"rule\".")
 		}
 		fmt.Fprintln(w)
 	}
