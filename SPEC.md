@@ -126,7 +126,7 @@ message = "the cost: USD per day for recurring spend, or the one-time amount"
 - `builtin:homelab`: `sudo_system`, `network_firewall`, `purchase`, `data_loss`.
 - `builtin:minimal`: `destructive`, `credentials`, `spend`.
 
-**Deterministic Floor Rule:** Detectors + `classes_claimed` form a floor. The LLM judge may **add** declared classes, never remove one. Only `kind = "decision"` can bounce; `p0` is never bounced.
+**Deterministic Floor Rule:** Detectors + `classes_claimed` form a floor. The LLM judge may **add** declared classes, and it may remove a class that was matched only by keyword-`regex` detectors by returning a `classes_removed` entry carrying the request evidence that exempts it (`{"class": ..., "evidence": ...}`). Classes claimed by the request itself (`classes_claimed`) or matched by structural detectors (`kind_is`, `field_present`, `field_matches`, `money_threshold`), removals without evidence, and removals of undetected classes are ignored — wording alone never waives them. Removing a class also releases only the prerequisites attributed to that class. Only `kind = "decision"` can bounce; `p0` is never bounced.
 
 ### 4.2 Standing Precedents ("Approve + Remember")
 

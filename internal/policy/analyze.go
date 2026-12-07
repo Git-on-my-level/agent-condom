@@ -20,6 +20,13 @@ type Analysis struct {
 	P0           bool     `json:"p0"`
 
 	enabled map[string]bool
+	// hard marks classes a judge can never remove: classes the request itself
+	// claimed, and classes matched by a structural detector (kind, field, or
+	// money threshold). Only keyword-regex detections are removable.
+	hard map[string]bool
+	// missingByClass attributes each prerequisite gap to the class that
+	// required it, so a removed class also releases its prerequisites.
+	missingByClass map[string][]string
 }
 
 type prerequisite struct {
@@ -86,18 +93,40 @@ func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
 	}
 	checked := make(map[string]bool)
 	for _, class := range p.classes {
-		if !slices.Contains(e.ClassesClaimed, class.Name) &&
-			!slices.ContainsFunc(class.detectors, func(d detector) bool { return d.matches(e, text) }) {
+		claimed := slices.Contains(e.ClassesClaimed, class.Name)
+		structural := false
+		detected := claimed
+		for _, d := range class.detectors {
+			if d.matches(e, text) {
+				detected = true
+				structural = structural || d.kind != "regex"
+			}
+		}
+		if !detected {
 			continue
 		}
 		a.Classes = append(a.Classes, class.Name)
+		if claimed || structural {
+			if a.hard == nil {
+				a.hard = make(map[string]bool)
+			}
+			a.hard[class.Name] = true
+		}
 		if !decision || p0 {
 			continue
 		}
 		for _, name := range class.requires {
+			rule := p.prereqs[name]
+			satisfied := rule.satisfied(e, text)
+			if !satisfied {
+				if a.missingByClass == nil {
+					a.missingByClass = make(map[string][]string)
+				}
+				a.missingByClass[class.Name] = append(a.missingByClass[class.Name], rule.message)
+			}
 			if !checked[name] {
 				checked[name] = true
-				if rule := p.prereqs[name]; !rule.satisfied(e, text) {
+				if !satisfied {
 					a.Missing = append(a.Missing, rule.message)
 				}
 			}

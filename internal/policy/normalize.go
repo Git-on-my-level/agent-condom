@@ -20,8 +20,24 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 		}
 	}
 	j := types.Judged{Source: types.SourceRules, Urgency: types.UrgencyAsync}
-	classes := slices.Clone(a.Classes)
 	judged := raw != nil && validOutcome(raw.Outcome)
+	// An evidenced judge removal clears a keyword-detected class and releases
+	// its prerequisites. Claimed or structurally detected classes, undetected
+	// classes, and removals without evidence are ignored.
+	removed := map[string]bool{}
+	var removedList []string
+	if judged {
+		for _, r := range raw.ClassesRemoved {
+			name := strings.TrimSpace(r.Class)
+			if name == "" || removed[name] || !slices.Contains(a.Classes, name) ||
+				a.hard[name] || strings.TrimSpace(r.Evidence) == "" {
+				continue
+			}
+			removed[name] = true
+			removedList = append(removedList, name)
+		}
+	}
+	classes := slices.Clone(a.Classes)
 	if judged {
 		j.Source = types.SourceJudge
 		j.JudgeOutcome = raw.Outcome
@@ -32,12 +48,22 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 		j.Reasoning = shorten(strings.TrimSpace(raw.Reasoning), 900)
 		j.Topic = shorten(strings.Join(strings.Fields(raw.Topic), " "), 60)
 		for _, class := range raw.Classes {
-			if a.enabled[class] {
+			if a.enabled[class] && !removed[class] {
 				classes = append(classes, class)
 			}
 		}
 	}
-	j.Classes = sortedClasses(classes)
+	j.Classes = sortedClasses(slices.DeleteFunc(classes, func(class string) bool { return removed[class] }))
+	j.ClassesRemoved = sortedClasses(removedList)
+	missing := a.Missing
+	if len(removed) > 0 {
+		missing = nil
+		for _, class := range a.Classes {
+			if !removed[class] {
+				missing = mergeMissing(missing, a.missingByClass[class])
+			}
+		}
+	}
 	if j.Topic == "" {
 		j.Topic = defaultTopic(e)
 	}
@@ -48,9 +74,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	canBounce := e.EffectiveKind() == types.DefaultKind && !p0
 	invalidBounce := j.Outcome == types.OutcomeBounce && (!canBounce || len(j.Missing) == 0)
 	switch {
-	case canBounce && len(a.Missing) != 0:
+	case canBounce && len(missing) != 0:
 		j.Outcome = types.OutcomeBounce
-		j.Missing = mergeMissing(a.Missing, j.Missing)
+		j.Missing = mergeMissing(missing, j.Missing)
 		j.Guard = "reserved-class request lacks prerequisites"
 	case len(j.Classes) > 0:
 		if !judged || j.Outcome == types.OutcomeAutoAnswer || invalidBounce {
