@@ -53,7 +53,8 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 	j := e.Judged
 	entry := types.CorpusEntry{
 		Envelope: e.Envelope, JudgeRaw: j.JudgeRaw, Decision: j.Outcome, Classes: j.Classes,
-		Urgency: j.Urgency, Missing: j.Missing, EvaluatedAt: j.EvaluatedAt,
+		ClassesRemoved: j.ClassesRemoved, Urgency: j.Urgency, Missing: j.Missing,
+		EvaluatedAt: j.EvaluatedAt,
 	}
 	if j.Route != "" {
 		entry.Route = &j.Route
