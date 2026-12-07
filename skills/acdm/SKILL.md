@@ -29,7 +29,9 @@ Do not ask:
 
 ## 2. How to ask
 
-Use the MCP tool `acdm_ask` if your tool list has it. Otherwise pipe a JSON envelope to the CLI:
+Use the MCP tool `acdm_ask` if your tool list has it. For a centrally managed Amp connection, use `acdm_status` and `acdm_withdraw` for follow-up; if the connection is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. The remote worker credential provides no inbox or resolution access.
+
+For a local installation, otherwise pipe a JSON envelope to the CLI:
 
 ```bash
 acdm ask --file - --wait 25s <<'EOF'
@@ -97,7 +99,7 @@ Rules:
 
 ## 4. Front-door role
 
-Apply this section only if you are the agent the human talks to. Each human has one front-door agent. Every other agent is an asker.
+Apply this section only if you are the agent the human talks to and have approved access to the daemon host or an existing human channel. A shared Amp worker MCP connection alone does not grant this role or host access. Each human has one front-door agent. Every other agent is an asker.
 
 1. **Check the inbox.** Run `acdm inbox` at session start, on each turn where the human writes, and on any heartbeat you have. In a hook context, `acdm inbox --hook` prints a token-free summary; run `acdm inbox` for the full packets.
 2. **Present each item in plain words.** Say what is being asked, why it reached the human, your recommendation and the default if there is no answer. Do not quote tokens or resolve commands in the presentation.
@@ -121,8 +123,10 @@ acdm eval --file ask.json [--no-judge]       # dry-run one judgment; writes noth
 acdm replay --corpus DIR --config FILE --fail-on-leak   # leak test before a policy or judge change
 acdm withdraw ID                             # cancel an open ask you no longer need
 acdm mcp config --client claude-code|codex|amp|cursor|opencode|gemini|json
+acdm mcp serve --origin https://acdm.example.com --token-file /private/worker-token
 ```
 
 - Modes are `off`, `shadow` and `live`. New installs start in `shadow`: acdm judges and records, never delivers, and asks exit 6. Stay in shadow for several days and check `acdm report` before going live.
 - Run acdm as a service (`acdm service install`) so asks do not hit exit 5.
+- For one installation across Amp, run the daemon and worker gateway only on the managed host; connect one personal Remote MCP Definition. The commands above are host operations, not worker setup. See https://github.com/Git-on-my-level/agent-condom/blob/main/docs/amp.md for the boundary and verification status.
 - Setup guide: https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md

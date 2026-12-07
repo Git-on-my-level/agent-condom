@@ -23,6 +23,10 @@ and this project uses semantic versioning once it reaches v1.
 - Amp MCP asker setup and instruction-based `AGENTS.md` front-door integration,
   with explicit config scope review and human approval boundaries. Amp is not
   a supported judge.
+- Optional authenticated `acdm mcp serve` worker gateway for one centrally
+  hosted daemon and one account-level Amp Remote MCP Definition. Workers need
+  no per-client acdm installation; human/operator capabilities stay separate.
+  See `docs/amp.md` for role coverage, verification evidence and hosting limits.
 - `acdm service install|uninstall|status [--print]` runs the daemon under
   launchd (macOS) or `systemd --user` (Linux).
 - `acdm doctor` warns when no judge chain is configured, since every ask

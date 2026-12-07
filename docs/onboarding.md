@@ -8,6 +8,12 @@ recommended default; use the default if your human has no preference.
 Read [docs/judges.md](judges.md) and [docs/front-door.md](front-door.md) when
 you reach steps 5 and 9. They are the detailed references.
 
+**One installation across Amp:** start with [the Amp guide](amp.md). Install
+and manage acdm only on its central host, then add one personal Remote MCP
+Definition to the Amp account. Worker machines, projects and orbs do not run
+this installation runbook. A local `amp mcp add` entry is not an account-level
+connection and is not inherited by fresh managed orbs.
+
 ## 0. What you are setting up
 
 - `acdm` is a local daemon on this machine. Worker agents (asker agents) submit
@@ -480,7 +486,9 @@ tool your human uses. For Amp, Claude Code, and Codex the output is a command to
 run; for the others it is a JSON block to add to the named file. Record each
 config file you change.
 
-**Amp.** The output has this form, with `--env ACDM_HOME=...` only when set:
+**Amp, same-machine stdio only.** For the account-level single-install path,
+use [the Amp guide](amp.md) instead; do not run this command on every client.
+The local output has this form, with `--env ACDM_HOME=...` only when set:
 
 ```sh
 amp mcp add acdm --env ACDM_HOME=/absolute/acdm-home -- /absolute/acdm mcp

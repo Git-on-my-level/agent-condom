@@ -58,7 +58,9 @@ acdm mcp config --client claude-code     # prints the command that wires Claude 
 
 New installs start in `shadow` mode: asks are judged and recorded but never delivered. Run `acdm mode default live` only with your human's explicit approval, once `acdm report` looks right.
 
-For Amp askers, `acdm mcp config --client amp` prints an `amp mcp add acdm` command with the absolute binary path and optional `ACDM_HOME`. Review it before running: Amp defaults to global `~/.config/amp/settings.json`; add `--workspace` before `--` for workspace settings. Install the existing acdm asker skill and keep front-door instructions separate. See [onboarding step 8](docs/onboarding.md#8-wire-asker-agents) and [front-door integrations](docs/front-door.md). Amp is not a supported judge.
+For one acdm installation across Amp, run one daemon and authenticated HTTP MCP gateway on a managed host, then connect it once as a **personal Remote MCP Definition** in Amp. Local sessions and fresh managed orbs inherit that account connection, not a copy of acdm, its policy or its database. See [Amp setup, role coverage and verification status](docs/amp.md). A durable HTTPS host and the account connection are prerequisites, not supplied hosting. Amp is not a supported judge.
+
+`acdm mcp config --client amp` remains available for same-machine stdio use. It prints a local `amp mcp add` command; it does **not** configure fresh orbs or provide the single global installation described above. Do not install a daemon per orb to compensate.
 
 An acdm `auto_answer` never substitutes for explicit human approval required by Amp permissions, organization policy, or task instructions.
 

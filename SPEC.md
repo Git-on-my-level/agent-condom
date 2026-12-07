@@ -15,7 +15,7 @@ When an autonomous agent thinks it needs a human decision, it submits an escalat
 1. **One node per machine.** An escalation is owned by the node that accepted it. Only the owner mutates an escalation's lifecycle state.
 2. **Zero-peer independence (R1).** A node with zero reachable peers still accepts, judges, auto-answers, bounces, delivers on every channel it drives locally, and returns answers.
 3. **Local fallback guaranteed (R2).** Config load fails unless every route chain ends in a channel the local node can drive itself (`home` is this node or `"*"`). A chain may start with channels homed on peers; it may never end on one.
-4. **Local submission only (R3).** Agents submit only to `127.0.0.1` on their own machine (`acdm ask`, `acdm submit`, or `acdm mcp`). There is no cross-node submission fallback list; this prevents split-brain ownership and duplicate asks across nodes.
+4. **Owner-local intake (R3).** CLI and stdio agents submit only to `127.0.0.1` (`acdm ask`, `acdm submit`, or `acdm mcp`). An optional authenticated worker-only HTTP MCP gateway on the daemon's host can accept remote workers and submit to that same local daemon. It owns no policy or state and exposes no operator API. There is no cross-node submission fallback list; a gateway outage never creates a replacement node on a client. This optional central-service mode extends the original local-only submission boundary without changing single-owner lifecycle semantics.
 5. **Remote channels are just drivers over mTLS (R4).** Multi-machine support uses the exact same 5-verb `Driver` interface over mutual TLS (`httpPeerDriver`), not a replicated event log. Correctness never depends on background log sync.
 6. **Domain-agnostic core (R5).** Core Go code contains zero hardcoded reserved-class names, zero hardcoded issue trackers, and zero hardcoded human-surface prompt rules. All domain policy lives in composable Policy Packs and templates.
 
@@ -224,7 +224,7 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | Command / Endpoint | Purpose |
 | --- | --- |
 | `acdm serve` | Run local node daemon (`127.0.0.1:7465`, optional mTLS peer listener). |
-| `acdm ask` / `acdm submit` | Submit escalation; `--wait[=DURATION]` (or `--wait DURATION`) long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance, `6` shadowed: proceed as if acdm were absent). `acdm await` uses the same codes. |
+| `acdm ask` / `acdm submit` | Submit escalation; `--wait[=DURATION]` (or `--wait DURATION`) long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance, `6` shadowed: proceed as if acdm were absent). `acdm await` uses the same codes. Exception: `submit` without a positive wait exits `0` on admission only, even while pending; this is not approval. |
 | `acdm await <id>` | Long-poll for terminal decision. |
 | `acdm resolve <id> --token ...` | Surface records human decision (`--choice`, `--text`, `--by`, optional `--remember`). |
 | `acdm withdraw <id>` | Asker cancels open escalation & withdraws all deliveries. |
@@ -239,10 +239,13 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm service install\|uninstall\|status [--print]` | Manage a launchd (macOS) or `systemd --user` (Linux) service running `acdm serve`. |
 | `acdm mcp config [--client NAME]` | Print MCP wiring for Amp, Claude Code, Codex, Cursor, OpenCode, Gemini CLI or a generic `mcpServers` client. |
 | `acdm mcp` | Stdio MCP server exposing `acdm_ask`, `acdm_status`, `acdm_withdraw` (legacy `gatekeeper_*` names are accepted but not listed). No inbox or resolve tool is exposed, so askers never see answer tokens. |
+| `acdm mcp serve --origin HTTPS_ORIGIN --token-file FILE [--listen 127.0.0.1:PORT]` | Worker-only stateless Streamable HTTP MCP at `/mcp`, bound to loopback behind a same-host HTTPS proxy. Requires a private bearer-token file; shares the running local daemon, not a second state store. No operator, inbox or resolve route. |
 
 All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the working directory when it holds `node.toml`, else `$XDG_CONFIG_HOME/acdm` (default `~/.config/acdm`). Without a node config, asker commands use `127.0.0.1:7465`.
 
 The built-in `inbox` channel driver writes each delivery to `<data_dir>/inbox/<channel>/<delivery_id>.json` (dir `0700`, file `0600`); `options.dir` overrides the directory and `options.notify` runs a command with the packet on stdin after each new delivery. Alert notifications are stored as notices and do not count toward `max_open`.
+
+The HTTP gateway authenticates one trusted single-owner worker pool, not individual agents or tenants. Pool members can read or withdraw known pool asks, reuse project-scoped idempotency keys and supersede asks; `asker.id` is not authentication. Remote `preferred_handle` is cleared so only configured routes select token-bearing human surfaces. As with stdio, callbacks are stripped. Requests are limited to 128 KiB and eight concurrent calls; every nonempty Origin must match the configured HTTPS origin. The gateway supports JSON POST responses and notification acknowledgments, not SSE sessions. Human and operator capabilities remain host-local or in existing human channels. See [Amp coverage](docs/amp.md) for limits and evidence.
 
 ---
 
