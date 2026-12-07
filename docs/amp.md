@@ -71,9 +71,13 @@ attach full private transcripts or responder IDs to public evidence.
   and opened a native human-only dialog without installation/configuration.
   A subsequent automated "approved" message did not resolve it: the same
   `requiresHuman=true` request remained pending and was relayed to the owner.
-  At the last recorded check it still awaited a human. This proves inheritance
-  and reaching the human boundary, not a completed fresh-orb decline or durable
-  queue recovery.
+  The actual human subsequently answered; the completed native tool result
+  returned `mode=hostless`, `status=approved`, with human identity attributed
+  (value omitted). Exactly one ask ran, with no second ask, shell, install,
+  configuration, source/credential copying or action. This proves the inherited
+  hostless confirmation round trip, not durable queue recovery or action
+  authorization. The approval comes from the tool result, not the automated
+  negative-control message.
 - Those two calls used initial personal plugin revision `46a87f5`, whose tool
   name was `ask_human`. Revision `b5dbc8e` changes only the registered name to
   `acdm_ask_human` to avoid collisions. The final source matches
