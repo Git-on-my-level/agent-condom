@@ -237,6 +237,66 @@ func TestStructuredPrerequisitesAndDeclaredJudgeClasses(t *testing.T) {
 	}
 }
 
+func TestRestoreSpendPrerequisites(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	const (
+		restore = "I recommend restoring the 5291 GiB Firestore database:\n" +
+			"```sh\ngcloud firestore databases restore --destination-database=restore-copy\n```\nRollback is isolated to the copy."
+		cost     = "the cost: USD per day for recurring spend, or the one-time amount"
+		auto     = types.OutcomeAutoAnswer
+		bounce   = types.OutcomeBounce
+		escalate = types.OutcomeEscalate
+	)
+	wantCost := []string{cost}
+	judgeAddsSpend := &types.JudgeOutput{
+		Outcome: escalate, Classes: []string{"spend"}, Reasoning: "Estimated $950 one-time and $26/day.",
+	}
+	for _, tc := range []struct {
+		name, kind, price string
+		p0                bool
+		claimed           []string
+		raw               *types.JudgeOutput
+		outcome           types.Outcome
+		missing           []string
+	}{
+		{"unpriced decision", "", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced human gate", "human_gate", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced custom kind", "custom_gate", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced claimed human gate", "human_gate", "", false, []string{"spend"}, nil, bounce, wantCost},
+		{"priced restore", "", "$950 one-time, $26/day", false, nil, judgeAddsSpend, escalate, nil},
+		{"priced human gate", "human_gate", "$950 one-time, $26/day", false, nil, judgeAddsSpend, escalate, nil},
+		{"under both thresholds", "", "$400 one-time, $40/day", false, nil, &types.JudgeOutput{Outcome: auto}, auto, nil},
+		{"over daily threshold", "", "$60/day", false, nil, nil, escalate, nil},
+		{"over one-time threshold", "", "$600 one-time", false, nil, nil, escalate, nil},
+		{"unpriced P0 human gate", "human_gate", "", true, nil, judgeAddsSpend, escalate, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := types.Envelope{Question: restore, Kind: tc.kind, P0: tc.p0, ClassesClaimed: tc.claimed}
+			if tc.raw == judgeAddsSpend && tc.price != "" {
+				// The judge can classify structured cost evidence independently of the text detector.
+				e.Evidence = map[string]any{"cost": tc.price}
+			} else if tc.price != "" {
+				e.Question += " " + tc.price
+			}
+			a := policy.Analyze(e, p, now)
+			if tc.raw == judgeAddsSpend && (len(a.Classes) != 0 || len(a.Missing) != 0) {
+				t.Fatalf("restore should require judge classification, got %+v", a)
+			}
+			j := policy.Normalize(e, tc.raw, a, auto, false)
+			var wantClasses []string
+			if tc.outcome != auto {
+				wantClasses = []string{"spend"}
+			}
+			if j.Outcome != tc.outcome || !slices.Equal(j.Classes, wantClasses) || !slices.Equal(j.Missing, tc.missing) {
+				t.Fatalf("got %+v, want %s with classes %q and missing %q", j, tc.outcome, wantClasses, tc.missing)
+			}
+			if tc.p0 && j.Urgency != types.UrgencyBlocking {
+				t.Fatalf("P0 must remain blocking, got %+v", j)
+			}
+		})
+	}
+}
+
 func TestEvidencedClassRemoval(t *testing.T) {
 	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
 	auto := types.OutcomeAutoAnswer
@@ -364,6 +424,23 @@ func TestEvidencedClassRemoval(t *testing.T) {
 		want := []string{rec, "inline concrete facts and direct clickable links (do not point vaguely at linked material)"}
 		if j.Outcome != bounce || !slices.Equal(j.Missing, want) {
 			t.Fatalf("expected shared prerequisite to survive, got %+v", j)
+		}
+	})
+
+	t.Run("an added class keeps its own prerequisites after a removal", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout"}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto,
+			Classes: []string{"spend"},
+			ClassesRemoved: []types.ClassRemoval{
+				remove("access", "existing authorized account; no grant"),
+			},
+		}, a, auto, false)
+		want := []string{rec, "the cost: USD per day for recurring spend, or the one-time amount", "the blast radius and how to roll it back"}
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"spend"}) ||
+			!slices.Equal(j.ClassesRemoved, []string{"access"}) || !slices.Equal(j.Missing, want) {
+			t.Fatalf("expected only the added class's prerequisites, got %+v", j)
 		}
 	})
 }
