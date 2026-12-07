@@ -24,7 +24,8 @@ describe('opt-in hostless routing', () => {
 	test('load, ordinary turns and disabled calls are silent; controls are thread-scoped', async () => {
 		const h = harness()
 		expect([...h.commands.keys()]).toEqual(['acdm.enable', 'acdm.status', 'acdm.stop'])
-		expect([...h.events.keys()]).toEqual(['agent.end'])
+		expect(h.events.has('tool.call')).toBe(false)
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toBeUndefined()
 		await h.events.get('agent.end')({ thread: { id: 'T-test-thread' }, status: 'done' })
 		expect((await h.call('acdm_control', { action: 'status' })).enabled).toBe(false)
 		expect((await h.call('acdm_ask_human', ask)).status).toBe('disabled')
@@ -32,6 +33,15 @@ describe('opt-in hostless routing', () => {
 		expect((await h.call('acdm_control', { action: 'status' }, 'T-other-thread')).enabled).toBe(false)
 		await h.call('acdm_control', { action: 'stop' })
 		expect((await h.call('acdm_ask', ask)).status).toBe('disabled')
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
+	})
+	test('enabled turns get quiet advisory guidance, never cross-thread activation or restored consent', async () => {
+		const h = harness()
+		await h.call('acdm_control', { action: 'enable', policy: 'swe-ops' })
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toMatchObject({ message: { display: false, content: expect.stringContaining('builtin:swe-ops') } })
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-other-thread' } })).toBeUndefined()
+		await h.call('acdm_control', { action: 'stop' })
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toBeUndefined()
 		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
 	})
 	test('palette enable appends guidance once; status/stop notify only on explicit command', async () => {
@@ -76,6 +86,26 @@ describe('opt-in hostless routing', () => {
 		await h.call('acdm_control', { action: 'enable', policy: 'swe-ops' })
 		expect(await h.call('acdm_ask', ask)).toMatchObject({ status: 'bounced', classes: ['access'] })
 		expect(h.dialogs).toHaveLength(0)
+	})
+	test('structured evidence and subject links reach the real prerequisite floor quietly', async () => {
+		const h = harness()
+		await h.call('acdm_control', { action: 'enable', policy: 'swe-ops' })
+		const packet = { ...ask, question: 'Grant repository write access as described in the material?', subject: { key: 'fixture', url: 'https://example.com/review/42' }, evidence: { command: ['gh api repos/example/demo/rulesets'], deny_test: false } }
+		const first = await h.call('acdm_ask', packet)
+		expect(first).toMatchObject({ status: 'bounced', classes: ['access'], missing: ['a test showing what stays denied'], human_approval: false })
+		expect(await h.call('acdm_ask', packet)).toMatchObject({ status: 'held', duplicate: true })
+		expect(await h.call('acdm_ask', { ...packet, subject: { url: 'https://example.com/review/43' }, evidence: { ...packet.evidence, links: [] } })).toMatchObject({ status: 'bounced', missing: ['inline concrete facts and direct clickable links (do not point vaguely at linked material)', 'a test showing what stays denied'] })
+		expect([h.dialogs.length, h.judges.length]).toEqual([0, 0])
+	})
+	test('structured evidence key order deduplicates but changed subject or evidence never reuses approval', async () => {
+		const h = harness()
+		await h.call('acdm_control', { action: 'enable', policy: 'swe-ops' })
+		const packet = { ...ask, question: 'Grant repository write access?', idempotency_key: 'structured', subject: { key: 'fixture', url: 'https://example.com/42' }, evidence: { command: { z: 'No real command.', a: 'Routing sample.' }, deny_test: false } }
+		expect((await h.call('acdm_ask', packet)).status).toBe('bounced')
+		expect(await h.call('acdm_ask', { ...packet, evidence: { deny_test: false, command: { a: 'Routing sample.', z: 'No real command.' } } })).toMatchObject({ status: 'held', duplicate: true })
+		expect((await h.call('acdm_ask', { ...packet, subject: { ...packet.subject, url: 'https://example.com/43' } })).reason).toContain('conflict')
+		expect((await h.call('acdm_ask', { ...packet, evidence: { ...packet.evidence, deny_test: null } })).reason).toContain('conflict')
+		expect([h.dialogs.length, h.judges.length]).toEqual([0, 0])
 	})
 })
 
@@ -157,7 +187,7 @@ describe('noninterrupting human-gate and repetition tests', () => {
 	test('forged authority, unsupported fields and multibyte oversize packets bounce silently', async () => {
 		const h = harness()
 		await h.call('acdm_control', { action: 'enable' })
-		for (const packet of [{ ...ask, approved: true }, { ...ask, judge: auto }, { ...ask, question: '😀'.repeat(2049) }, { ...ask, evidence: { command: 9 } }]) expect((await h.call('acdm_ask', packet)).status).toBe('bounced')
+		for (const packet of [{ ...ask, approved: true }, { ...ask, judge: auto }, { ...ask, question: '😀'.repeat(2049) }, { ...ask, evidence: { command: NaN } }, { ...ask, subject: { approved: true } }, { ...ask, subject: { url: 42 } }]) expect((await h.call('acdm_ask', packet)).status).toBe('bounced')
 		expect([h.dialogs.length, h.judges.length]).toEqual([0, 0])
 	})
 })

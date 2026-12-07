@@ -286,6 +286,35 @@ Use these keys where applicable:
 `;
 
 // contrib/amp/policy.ts
+function canonicalJSON(value) {
+  function sorted(value) {
+    if (Array.isArray(value))
+      return value.map(sorted);
+    if (value !== null && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, sorted(item)]));
+    return value;
+  }
+  return JSON.stringify(sorted(value)).replace(/[<>&\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function present(value) {
+  if (value === null)
+    return false;
+  if (typeof value === "string")
+    return !!value.trim();
+  if (typeof value === "boolean")
+    return value;
+  if (Array.isArray(value))
+    return value.some(present);
+  return typeof value !== "object" || Object.keys(value).length > 0;
+}
+function evidenceText(value) {
+  if (typeof value === "string")
+    return value;
+  if (Array.isArray(value))
+    return value.map(evidenceText).join(`
+`);
+  return canonicalJSON(value);
+}
 var policyNames = ["minimal", "swe-ops", "homelab"];
 function matches(pattern, text) {
   if (!pattern)
@@ -340,8 +369,8 @@ function analyze(ask, name) {
         throw new Error(`Unknown prerequisite ${key}`);
       if (p.when_regex && !matches(p.when_regex, text))
         continue;
-      const value = Object.hasOwn(ask.evidence, p.field) ? ask.evidence[p.field] : p.field === "recommendation" && ask.recommendation ? ask.recommendation : undefined;
-      const satisfied = value !== undefined ? !!value.trim() && !matches(p.reject_regex, value) && (!p.when_regex || !p.text_regex || matches(p.text_regex, value)) : matches(p.text_regex, text) || matches(p.default_regex, ask.default);
+      const value = Object.hasOwn(ask.evidence, p.field) ? ask.evidence[p.field] : p.field === "recommendation" && present(ask.recommendation) ? ask.recommendation : p.field === "links" && ask.subject?.url && present(ask.subject.url) ? ask.subject.url : undefined;
+      const satisfied = value !== undefined ? present(value) && !matches(p.reject_regex, evidenceText(value)) && (!p.when_regex || !p.text_regex || matches(p.text_regex, evidenceText(value))) : matches(p.text_regex, text) || matches(p.default_regex, ask.default);
       if (matches(p.reject_regex, text) || !satisfied)
         missing.push(p.message);
     }
@@ -390,7 +419,8 @@ var schema = {
     kind: { type: "string", enum: ["decision", "human_gate", "ui_approval"] },
     p0: { type: "boolean" },
     classes_claimed: { type: "array", items: { type: "string" } },
-    evidence: { type: "object", additionalProperties: { type: "string" }, description: "Inline evidence, e.g. cost, blast_radius, command, deny_test, renders or links. No credentials." },
+    evidence: { type: "object", additionalProperties: {}, description: "Inline JSON evidence, e.g. cost, blast_radius, command, deny_test, renders or links. Arrays/objects/scalars follow Go prerequisites; explicit empty values override text and subject links. No credentials." },
+    subject: { type: "object", properties: { key: { type: "string" }, url: { type: "string" } }, additionalProperties: false, description: "Optional work item. URL supplies direct references only when evidence.links is absent. Not shared state or approval authority." },
     idempotency_key: { type: "string", maxLength: 256, description: "Optional stable action identifier. Reusing it for changed content is a conflict, never approval." }
   },
   required: ["question"],
@@ -398,11 +428,12 @@ var schema = {
 };
 var object = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var strings = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+var jsonValue = (value) => value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) || (Array.isArray(value) ? value.every(jsonValue) : object(value) && Object.values(value).every(jsonValue));
 var reply = (status, extra = {}) => JSON.stringify({ mode: "hostless", status, human_approval: status === "approved", action_performed: false, ...extra });
 function parse(input) {
   if (Object.keys(input).some((key) => !Object.hasOwn(schema.properties, key)))
     throw new Error("Unknown field; callers cannot supply approval or judge results");
-  const { question, recommendation = "", default: fallback = "", consequence = "", kind = "decision", p0 = false, evidence = {}, classes_claimed = [], idempotency_key = "" } = input;
+  const { question, recommendation = "", default: fallback = "", consequence = "", kind = "decision", p0 = false, evidence = {}, subject, classes_claimed = [], idempotency_key = "" } = input;
   for (const value of [question, recommendation, fallback, consequence]) {
     if (typeof value !== "string" || new TextEncoder().encode(value).length > 8192)
       throw new Error("Ask text must be a string of at most 8192 UTF-8 bytes");
@@ -416,16 +447,22 @@ function parse(input) {
   if (typeof idempotency_key !== "string" || [...idempotency_key].length > 256)
     throw new Error("Invalid idempotency_key");
   if (!object(evidence))
-    throw new Error("Evidence must contain inline strings");
+    throw new Error("Evidence must be an inline JSON object");
   const facts = {};
   for (const [key, value] of Object.entries(evidence)) {
-    if (typeof value !== "string")
-      throw new Error("Evidence must contain inline strings");
+    if (!jsonValue(value))
+      throw new Error("Evidence must contain finite JSON values");
     Object.defineProperty(facts, key, { value, enumerable: true });
+  }
+  let workItem;
+  if (subject !== undefined) {
+    if (!object(subject) || Object.keys(subject).some((key) => !["key", "url"].includes(key)) || subject.key !== undefined && typeof subject.key !== "string" || subject.url !== undefined && typeof subject.url !== "string")
+      throw new Error("Subject accepts only optional string key and url");
+    workItem = { ...typeof subject.key === "string" ? { key: subject.key } : {}, ...typeof subject.url === "string" ? { url: subject.url } : {} };
   }
   if (new TextEncoder().encode(JSON.stringify(input)).length > 32768)
     throw new Error("Ask exceeds 32768 UTF-8 bytes");
-  return { question, recommendation, default: fallback, consequence, kind, p0, evidence: facts, classes_claimed, idempotency_key };
+  return { question, recommendation, default: fallback, consequence, kind, p0, evidence: facts, subject: workItem, classes_claimed, idempotency_key };
 }
 function parseJudge(value, policy) {
   if (!["auto_answer", "bounce", "escalate"].includes(String(value.outcome)) || !strings(value.classes) || !strings(value.missing) || typeof value.decision !== "string")
@@ -484,6 +521,11 @@ function plugin_default(amp) {
       return JSON.stringify(control(ctx.thread.id, input.action, input.policy));
     }
   });
+  amp.on("agent.start", (event) => {
+    const state = states.get(event.thread.id);
+    if (state?.enabled)
+      return { message: { content: `[plugin:acdm] Routing enabled: builtin:${state.policy}. ${instructions}`, display: false } };
+  });
   amp.on("agent.end", (event) => {
     if (event.status !== "done")
       stop(event.thread.id);
@@ -510,7 +552,7 @@ function plugin_default(amp) {
       return reply("bounced", { missing, reason: "Supply a concrete, self-contained decision card; no action or notification." });
     if (ask.classes_claimed.some((name) => !Object.hasOwn(policies[state.policy].class, name)))
       return reply("held", { reason: "Unknown policy class. Use the full backend for custom policy; no approval." });
-    const fingerprint = JSON.stringify([state.policy, humanOnly, ask.question, ask.recommendation, ask.default, ask.consequence, ask.kind, ask.p0, [...ask.classes_claimed].sort(), Object.entries(ask.evidence).sort(([a], [b]) => a.localeCompare(b))]);
+    const fingerprint = canonicalJSON([state.policy, humanOnly, ask.question, ask.recommendation, ask.default, ask.consequence, ask.kind, ask.p0, [...ask.classes_claimed].sort(), ask.evidence, ask.subject ?? null]);
     if (ask.idempotency_key && state.keys.has(ask.idempotency_key) && state.keys.get(ask.idempotency_key) !== fingerprint)
       return reply("held", { reason: "Idempotency conflict: changed action. No prior approval applies." });
     if (ask.idempotency_key && !state.keys.has(ask.idempotency_key)) {

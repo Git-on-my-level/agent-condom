@@ -29,6 +29,10 @@ and this project uses semantic versioning once it reaches v1.
   No daemon, credentials or MCP. This subset does not claim arbitrary project
   policy, shared durable asks or universal tool interception.
   Full acdm hosting remains optional; see `docs/amp.md` and `docs/amp-hosting.md`.
+- Hostless Amp structured JSON evidence and subject URL prerequisite fallback,
+  matching Go's presence/override semantics with deep-key-order deduplication.
+  Enabled threads receive quiet advisory turn guidance, never tool interception
+  or restored approval authority.
 - Optional authenticated `acdm mcp serve` worker gateway for one centrally
   hosted daemon and one account-level Amp Remote MCP Definition. Workers need
   no per-client acdm installation; human/operator capabilities stay separate.

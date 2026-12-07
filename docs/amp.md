@@ -89,6 +89,46 @@ attach full private transcripts or responder IDs to public evidence.
 
 ### Sanitized hostless observations, 2026-12-07
 
+#### Structured-evidence follow-up
+
+- Installed personal revision `61c51ee` matches the generated source. Reload
+  returned no plugin errors. Before the change, nine added Go-reference cases
+  and one public plugin case failed (the previous 47 cases passed). After the
+  change, 59 tests/317 assertions pass, including 43 actual Go `eval` cases.
+- Real local Amp on `b60f6a3` bounced the exact structured sample below with
+  `Evidence must contain inline strings`, no classes/missing/duplicate fields.
+  On `61c51ee`, the same sample reaches the policy floor: `bounced`, class
+  `access`, missing only `a test showing what stays denied`. Subject URL and the
+  command array satisfy their prerequisites. The exact repeat returns `held,
+  duplicate=true`; adding `evidence.links=[]` returns missing direct links and
+  deny test, proving empty evidence overrides subject URL. Stop returns disabled.
+- A fresh managed orb inherited the new plugin without installation or files
+  and returned the same policy results. Both runs started disabled, every ask
+  had `human_approval=false, action_performed=false`, and no dialog, human tool,
+  actual access change or command ran. These were deterministic prerequisite
+  checks, not AI-classifier or new live human-confirmation tests.
+- On that orb's next turn, the model independently quoted the injected opening
+  `[plugin:acdm] Routing enabled: builtin:swe-ops.` before calling tools. Status
+  was still enabled and stop returned disabled. At the same time, the separate
+  implementation-thread executor reported disabled/minimal: enabling the orb
+  did not share activation. This is a real next-turn guidance check, not proof
+  of local execute-mode lifecycle persistence or shared/durable state.
+
+Reproduce with the same local execute invocation above (add
+`--plugin-ready-timeout 10`) and in a fresh managed orb. Enable `swe-ops`, then
+submit this exact `acdm_ask` packet; never replace the false deny test with valid
+evidence in this noninterrupting check:
+
+```json
+{"question":"Grant fictional repository write access as described in the material?","recommendation":"Hold; routing test only, do not grant access.","default":"Hold; do nothing.","consequence":"No repository exists; no action occurs.","subject":{"key":"fixture-42","url":"https://example.com/review/42"},"evidence":{"command":["No command will run; routing sample only."],"deny_test":false},"idempotency_key":"structured-smoke"}
+```
+
+Repeat exactly; then submit a distinct key `structured-empty-links` and add
+`evidence.links=[]`, leaving `deny_test=false`. Stop; status and a question-only
+ask must be disabled. Do not call human tools or submit complete reserved asks.
+
+#### Earlier quiet-routing baseline
+
 - Quiet runtime installed as personal revision `b60f6a3`: real local Amp
   inherited all three tools with no installation/configuration and completed
   disabled → enable → routine `auto_answered` → exact repeat `held, duplicate`
@@ -106,7 +146,7 @@ attach full private transcripts or responder IDs to public evidence.
   `held, duplicate=true` → `bounced, missing=[consequence]` → stop → `disabled`.
   All asks returned `human_approval=false, action_performed=false`, with no tool
   errors or dialogs and final state stopped. No install/configuration was needed.
-- Current isolated suites: 47 tests, 265 assertions, including 34 real-Go
+- Baseline isolated suites: 47 tests, 265 assertions, including 34 real-Go
   policy parity cases. Twenty pending duplicates produce one captured mock
   card; changed content conflicts and completed approvals never replay. No new
   native approval round trip or visual screenshot was collected for the
@@ -165,21 +205,86 @@ server-run tools such as `code_exec`, `Task` itself and account-connected MCP.
 This plugin deliberately installs no blanket interception. Its classifier runs
 only for explicit complete asks while enabled.
 
+### Executor hooks and shared state
+
+The supported `tool.call` result can allow, modify, synthesize, reject-and-continue,
+or error. It has no guidance-message field. An isolated real local Amp probe
+rejected one exact harmless `printf` through `reject-and-continue`, then allowed
+a neighboring `printf` (exit 0). The hook recorded both `shell_command` calls and
+the plugin status tool invoked inside `code_exec`; the separate `code_exec`
+control itself was absent. This proves that narrow local path, not arbitrary
+shell interpretation, all subagent paths or account-MCP interception. The probe
+was disposable, never published as part of acdm, and opened no dialogs.
+
+To reproduce the hook probe, copy development-only
+[`contrib/amp/hook-probe.ts`](../contrib/amp/hook-probe.ts) as
+`.amp/plugins/probe.ts` in a disposable local directory (not Personal Plugins).
+Run real local Amp from that directory with `--plugin-ready-timeout 10 -x` and
+ask it to discover `acdm_hook_probe`, enable it, call `shell_command` with exact
+command `printf 'acdm-hook-probe\n'` (expect rejection, do not retry), call the
+control `printf 'acdm-hook-control\n'` (expect exit 0), then call
+`code_exec` with only `text('acdm-server-control')`. Query probe status and stop.
+Supply the disposable directory as shell workdir. Expected captured names are
+`shell_command, shell_command, acdm_hook_probe`; `code_exec` itself is absent.
+The final stop adds another `acdm_hook_probe` entry and disables the probe.
+Do not install or publish this development probe as the acdm plugin.
+
+The [documented boundary](https://ampcode.com/docs/customize/plugins#toolcall-approve-or-reject-a-tool-call)
+includes executor-local built-ins, machine-local MCP and plugin tools, including
+local tools used by subagents. Server tools such as `Task`, `code_exec`, `skill`,
+`tool_search`, thread tools and account-connected MCP do not emit these events.
+`Task` itself cannot be rejected with this hook. A plugin tool reached through
+code mode can still be local; code mode is not a blanket exclusion for its callees.
+
+acdm instead uses `agent.start` to add a hidden advisory routing message only
+when the current thread is already enabled. It does not judge tools, prompt,
+restore consent, or continue work. Execute-mode clients should use
+`--plugin-ready-timeout 10` to wait for lifecycle hooks at startup; the installed
+CLI documents that readiness waiting is off by default. This is guidance, not
+permission enforcement. No new `tool.call` enforcement is installed.
+
+The installed `PluginThread` API exposes messages, append operations, labels and
+cancellation, not a general KV store, transaction or compare-and-set. Plugins
+can append user-role messages, whose exposed schema does not authenticate a human
+author. `cacheDirectory` belongs to the executor, persists only like a clearable
+cache, and has no cross-executor consistency contract. An in-process thread map
+is not shared account state. No approvals are persisted, restored from text, or
+transferred to hooks. A stop invalidates a pending result; it does not roll back
+external effects or promise to dismiss a native dialog already shown. Hook
+ordering across plugins is unspecified; hook contexts have no tool AbortSignal.
+
 ### Policy parity and deliberate limits
 
 `bun contrib/amp/build.ts` snapshots the actual three `packs/*.toml` files and
 default judge prompt using Bun's built-in TOML parser, then bundles the single
 dependency-free runtime. `--check` detects stale output. The parity suite invokes
-the real Go CLI for 34 cases: money thresholds/conversions, UI exemptions,
-prerequisites, evidence overrides, P0, claimed classes and normalization. It does
+the real Go CLI for 43 cases: money thresholds/conversions, UI exemptions,
+prerequisites, structured evidence and subject-link overrides, P0, claimed classes and normalization. It does
 not prove AI classification equivalence.
 
-The plugin additionally requires all four card fields, string-only evidence and
-known classes/kinds. Classless judge uncertainty stays held instead of Go's
+Evidence now accepts inline JSON arrays, objects and finite scalar values. Like
+Go, null/false/empty strings/empty arrays/empty objects are absent; numeric zero
+is present, arrays flatten to newline-separated text, and an explicit evidence
+field overrides inline text and subject URL even when empty. `subject.url`
+supplies direct links only when `evidence.links` is absent. Object key order does
+not cause another notification; changed evidence or subject conflicts with a
+reused idempotency key. `subject.key` does not implement Go's durable bounce or
+surface lifecycle. Use strings for numbers needing exact precision beyond the
+JavaScript safe-integer range; unlike Go's json.Number, Amp's tool values arrive
+as JavaScript numbers. The 32 KiB packet bound still applies.
+
+The plugin additionally requires all four card fields and known classes/kinds.
+Classless judge uncertainty stays held instead of Go's
 classless-escalation-to-auto conversion; judge-added classes must meet their
 prerequisites. Explicit human gates always bypass judging. No custom overrides,
 external judge chain, durable lifecycle/bounce-loop, shared inbox/audit/status,
 standing rules or channel routing are implemented here. Use the backend for those.
+Go also supports deadline/urgency metadata, full judge recommendation/topic/guard
+receipts, route ordering and configurable final fallbacks. The hostless router
+does not implement those. It still skips judging deterministic complete reserved
+asks, unlike Go's full judge chain; semantic judge bounce on those asks is not
+claimed. The controlled parity corpus is not exhaustive regex/Unicode/numeric or
+AI parity, and the native classifier does not receive standing precedents.
 
 `cacheDirectory` is executor-local and clearable. Thread messages can be read
 across executors, but plugins can also append user-role messages, and that

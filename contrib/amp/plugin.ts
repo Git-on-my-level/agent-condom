@@ -1,5 +1,5 @@
 import type { PluginAPI, PluginToolContext, ThreadID } from '@ampcode/plugin'
-import { analyze, normalize, policyNames, type Ask, type Judge } from './policy.ts'
+import { analyze, canonicalJSON, normalize, policyNames, type Ask, type Judge, type JSONValue } from './policy.ts'
 import { judgePrompt, policies } from './policy-data.ts'
 
 type Status = 'disabled' | 'bounced' | 'pending' | 'auto_answered' | 'approved' | 'held'
@@ -22,7 +22,8 @@ const schema = {
 		kind: { type: 'string', enum: ['decision', 'human_gate', 'ui_approval'] },
 		p0: { type: 'boolean' },
 		classes_claimed: { type: 'array', items: { type: 'string' } },
-		evidence: { type: 'object', additionalProperties: { type: 'string' }, description: 'Inline evidence, e.g. cost, blast_radius, command, deny_test, renders or links. No credentials.' },
+		evidence: { type: 'object', additionalProperties: {}, description: 'Inline JSON evidence, e.g. cost, blast_radius, command, deny_test, renders or links. Arrays/objects/scalars follow Go prerequisites; explicit empty values override text and subject links. No credentials.' },
+		subject: { type: 'object', properties: { key: { type: 'string' }, url: { type: 'string' } }, additionalProperties: false, description: 'Optional work item. URL supplies direct references only when evidence.links is absent. Not shared state or approval authority.' },
 		idempotency_key: { type: 'string', maxLength: 256, description: 'Optional stable action identifier. Reusing it for changed content is a conflict, never approval.' },
 	},
 	required: ['question'],
@@ -31,11 +32,12 @@ const schema = {
 
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item: unknown) => typeof item === 'string')
+const jsonValue = (value: unknown): value is JSONValue => value === null || typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || (Array.isArray(value) ? value.every(jsonValue) : object(value) && Object.values(value).every(jsonValue))
 const reply = (status: Status, extra: Record<string, unknown> = {}) => JSON.stringify({ mode: 'hostless', status, human_approval: status === 'approved', action_performed: false, ...extra })
 
 function parse(input: Record<string, unknown>): Ask {
 	if (Object.keys(input).some((key) => !Object.hasOwn(schema.properties, key))) throw new Error('Unknown field; callers cannot supply approval or judge results')
-	const { question, recommendation = '', default: fallback = '', consequence = '', kind = 'decision', p0 = false, evidence = {}, classes_claimed = [], idempotency_key = '' } = input
+	const { question, recommendation = '', default: fallback = '', consequence = '', kind = 'decision', p0 = false, evidence = {}, subject, classes_claimed = [], idempotency_key = '' } = input
 	for (const value of [question, recommendation, fallback, consequence]) {
 		if (typeof value !== 'string' || new TextEncoder().encode(value).length > 8192) throw new Error('Ask text must be a string of at most 8192 UTF-8 bytes')
 	}
@@ -43,14 +45,19 @@ function parse(input: Record<string, unknown>): Ask {
 	if (typeof kind !== 'string' || !['decision', 'human_gate', 'ui_approval'].includes(kind) || typeof p0 !== 'boolean') throw new Error('Invalid kind or p0')
 	if (!strings(classes_claimed) || classes_claimed.length > 20) throw new Error('classes_claimed must be a bounded string array')
 	if (typeof idempotency_key !== 'string' || [...idempotency_key].length > 256) throw new Error('Invalid idempotency_key')
-	if (!object(evidence)) throw new Error('Evidence must contain inline strings')
-	const facts: Record<string, string> = {}
+	if (!object(evidence)) throw new Error('Evidence must be an inline JSON object')
+	const facts: Record<string, JSONValue> = {}
 	for (const [key, value] of Object.entries(evidence)) {
-		if (typeof value !== 'string') throw new Error('Evidence must contain inline strings')
+		if (!jsonValue(value)) throw new Error('Evidence must contain finite JSON values')
 		Object.defineProperty(facts, key, { value, enumerable: true })
 	}
+	let workItem: Ask['subject']
+	if (subject !== undefined) {
+		if (!object(subject) || Object.keys(subject).some((key) => !['key', 'url'].includes(key)) || (subject.key !== undefined && typeof subject.key !== 'string') || (subject.url !== undefined && typeof subject.url !== 'string')) throw new Error('Subject accepts only optional string key and url')
+		workItem = { ...(typeof subject.key === 'string' ? { key: subject.key } : {}), ...(typeof subject.url === 'string' ? { url: subject.url } : {}) }
+	}
 	if (new TextEncoder().encode(JSON.stringify(input)).length > 32768) throw new Error('Ask exceeds 32768 UTF-8 bytes')
-	return { question, recommendation, default: fallback, consequence, kind, p0, evidence: facts, classes_claimed, idempotency_key }
+	return { question, recommendation, default: fallback, consequence, kind, p0, evidence: facts, subject: workItem, classes_claimed, idempotency_key }
 }
 
 function parseJudge(value: Record<string, unknown>, policy: string): Judge {
@@ -96,6 +103,10 @@ export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand'
 			return JSON.stringify(control(ctx.thread.id, input.action, input.policy))
 		},
 	})
+	amp.on('agent.start', (event) => {
+		const state = states.get(event.thread.id)
+		if (state?.enabled) return { message: { content: `[plugin:acdm] Routing enabled: builtin:${state.policy}. ${instructions}`, display: false } }
+	})
 	amp.on('agent.end', (event) => { if (event.status !== 'done') stop(event.thread.id) })
 	amp.onDispose(() => { for (const id of states.keys()) stop(id); states.clear() })
 
@@ -108,7 +119,7 @@ export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand'
 		const missing = ['question', 'recommendation', 'default', 'consequence'].filter((key) => !String(input[key] ?? '').trim())
 		if (missing.length) return reply('bounced', { missing, reason: 'Supply a concrete, self-contained decision card; no action or notification.' })
 		if (ask.classes_claimed.some((name) => !Object.hasOwn(policies[state.policy].class, name))) return reply('held', { reason: 'Unknown policy class. Use the full backend for custom policy; no approval.' })
-		const fingerprint = JSON.stringify([state.policy, humanOnly, ask.question, ask.recommendation, ask.default, ask.consequence, ask.kind, ask.p0, [...ask.classes_claimed].sort(), Object.entries(ask.evidence).sort(([a], [b]) => a.localeCompare(b))])
+		const fingerprint = canonicalJSON([state.policy, humanOnly, ask.question, ask.recommendation, ask.default, ask.consequence, ask.kind, ask.p0, [...ask.classes_claimed].sort(), ask.evidence, ask.subject ?? null])
 		if (ask.idempotency_key && state.keys.has(ask.idempotency_key) && state.keys.get(ask.idempotency_key) !== fingerprint) return reply('held', { reason: 'Idempotency conflict: changed action. No prior approval applies.' })
 		if (ask.idempotency_key && !state.keys.has(ask.idempotency_key)) {
 			if (state.keys.size >= 128) return reply('held', { reason: 'Thread session identifier limit reached; hold.' })

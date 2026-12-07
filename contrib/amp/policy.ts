@@ -13,9 +13,36 @@ export interface Ask {
 	consequence: string
 	kind: string
 	p0: boolean
-	evidence: Record<string, string>
+	evidence: Record<string, JSONValue>
+	subject?: { key?: string; url?: string }
 	classes_claimed: string[]
 	idempotency_key: string
+}
+
+export type JSONValue = null | boolean | number | string | JSONValue[] | { [key: string]: JSONValue }
+
+// Go's evidenceText uses encoding/json for objects: stable keys and HTML-safe strings.
+export function canonicalJSON(value: JSONValue): string {
+	function sorted(value: JSONValue): JSONValue {
+		if (Array.isArray(value)) return value.map(sorted)
+		if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, sorted(item)]))
+		return value
+	}
+	return JSON.stringify(sorted(value)).replace(/[<>&\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+function present(value: JSONValue): boolean {
+	if (value === null) return false
+	if (typeof value === 'string') return !!value.trim()
+	if (typeof value === 'boolean') return value
+	if (Array.isArray(value)) return value.some(present)
+	return typeof value !== 'object' || Object.keys(value).length > 0
+}
+
+function evidenceText(value: JSONValue): string {
+	if (typeof value === 'string') return value
+	if (Array.isArray(value)) return value.map(evidenceText).join('\n')
+	return canonicalJSON(value)
 }
 
 export interface Judge {
@@ -71,8 +98,8 @@ export function analyze(ask: Ask, name: string) {
 			const p = pack.prereq?.[key]
 			if (!p) throw new Error(`Unknown prerequisite ${key}`)
 			if (p.when_regex && !matches(p.when_regex, text)) continue
-			const value = Object.hasOwn(ask.evidence, p.field) ? ask.evidence[p.field] : p.field === 'recommendation' && ask.recommendation ? ask.recommendation : undefined
-			const satisfied = value !== undefined ? !!value.trim() && !matches(p.reject_regex, value) && (!p.when_regex || !p.text_regex || matches(p.text_regex, value)) : matches(p.text_regex, text) || matches(p.default_regex, ask.default)
+			const value = Object.hasOwn(ask.evidence, p.field) ? ask.evidence[p.field] : p.field === 'recommendation' && present(ask.recommendation) ? ask.recommendation : p.field === 'links' && ask.subject?.url && present(ask.subject.url) ? ask.subject.url : undefined
+			const satisfied = value !== undefined ? present(value) && !matches(p.reject_regex, evidenceText(value)) && (!p.when_regex || !p.text_regex || matches(p.text_regex, evidenceText(value))) : matches(p.text_regex, text) || matches(p.default_regex, ask.default)
 			if (matches(p.reject_regex, text) || !satisfied) missing.push(p.message)
 		}
 	}
