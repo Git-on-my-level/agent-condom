@@ -14,6 +14,9 @@ const (
 	OutcomeEscalate   Outcome = "escalate"
 )
 
+// GuardMissingPrerequisites marks a bounce required by the configured policy.
+const GuardMissingPrerequisites = "reserved-class request lacks prerequisites"
+
 // Urgency determines the routing rules and delivery priority.
 type Urgency string
 

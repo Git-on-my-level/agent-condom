@@ -261,9 +261,14 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 		return err
 	case types.OutcomeBounce:
 		if item.State == types.StateReceived {
-			count, err := e.db.RecentBounces(ctx, item.Envelope)
-			if err != nil {
-				return err
+			// Repeated submissions cannot waive a configured prerequisite.
+			count := 0
+			if item.Judged.Guard != types.GuardMissingPrerequisites {
+				var err error
+				count, err = e.db.RecentBounces(ctx, item.Envelope)
+				if err != nil {
+					return err
+				}
 			}
 			if count < 2 {
 				_, err := e.close(ctx, item.ID, types.ClosedInfo{
@@ -312,7 +317,7 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 	switch judged.Outcome {
 	case types.OutcomeAutoAnswer, types.OutcomeEscalate:
 	case types.OutcomeBounce:
-		if item.Envelope.P0 || item.Envelope.EffectiveKind() != types.DefaultKind {
+		if item.Envelope.P0 || (item.Envelope.EffectiveKind() != types.DefaultKind && judged.Guard != types.GuardMissingPrerequisites) {
 			judged.Outcome = types.OutcomeEscalate
 			judged.Guard = "bounce_ineligible"
 		}

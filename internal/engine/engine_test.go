@@ -17,6 +17,8 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/judge"
+	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -325,6 +327,45 @@ func TestBounceLoop(t *testing.T) {
 	fourth := intake(t, f, env)
 	tick(t, f)
 	assertClosed(t, f, fourth.ID, types.ClosedBounced)
+}
+
+func TestUnpricedHumanGateReturnsToAskerOnEveryAttempt(t *testing.T) {
+	p, err := policy.Load(config.ProjectConfig{Extends: "builtin:swe-ops"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"outcome":"auto_answer","classes":["spend"],"decision":"Proceed now."}`)
+	f := setup(t, t.TempDir(), cfg(), func(_ context.Context, req engine.EvaluationRequest) (types.Judged, error) {
+		return judge.EvalDeterministic(req.Escalation.Envelope, raw, p, testTime, types.OutcomeAutoAnswer, false)
+	})
+	env := packet("unused")
+	env.Kind = "human_gate"
+	env.Question = "I recommend running `gcloud firestore databases restore` for 5291 GiB. Rollback is isolated to the copy."
+	env.Subject = &types.Subject{Key: "restore"}
+	env.Asker = &types.Asker{ID: "agent", Kind: "agent"}
+	for i := range 3 {
+		env.IdempotencyKey = fmt.Sprintf("unpriced-%d", i)
+		item := intake(t, f, env)
+		tick(t, f)
+		closed := assertClosed(t, f, item.ID, types.ClosedBounced)
+		judged := escalation(t, f, item.ID).Judged
+		if judged == nil || judged.Outcome != types.OutcomeBounce || !slices.Equal(judged.Missing, []string{
+			"the cost: USD per day for recurring spend, or the one-time amount",
+		}) || closed.Text == "Proceed now." {
+			t.Fatalf("expected a bounce explaining the missing cost, got %+v and %+v", judged, closed)
+		}
+	}
+	if len(f.router.delivered) != 0 || len(f.router.alerts) != 0 {
+		t.Fatalf("unpriced asks reached human channels: %+v, %+v", f.router.delivered, f.router.alerts)
+	}
+	env.IdempotencyKey = "priced"
+	env.Question += " $950 one-time, $26/day."
+	item := intake(t, f, env)
+	tick(t, f)
+	if len(f.router.delivered) != 1 || f.router.delivered[0].channel != "operator" ||
+		escalation(t, f, item.ID).State != types.StateDelivered {
+		t.Fatalf("priced ask did not reach the operator: %+v", f.router.delivered)
+	}
 }
 
 func TestUndeliverableAlertRetryKeepsOpen(t *testing.T) {
