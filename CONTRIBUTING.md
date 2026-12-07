@@ -17,10 +17,15 @@ gofmt -l .      # must print nothing
 
 CI runs the same checks, plus `sh -n install.sh` and the gofmt check.
 
-For changes to the hostless Amp plugin, also run
-`bun test contrib/amp/acdm.test.js`. These dependency-free tests cover its
-confirmation result contract; real Amp dialogs must be checked separately.
-The Go daemon does not require Bun. Amp supplies its plugin runtime.
+For changes to the hostless Amp plugin, use Bun 1.4.4 (matching CI) and edit `contrib/amp/plugin.ts` or
+`policy.ts`, then run `bun contrib/amp/build.ts` to regenerate the single-file
+distribution and snapshots from the authoritative built-in TOML and judge prompt.
+Run `bun contrib/amp/build.ts --check` and `bun test contrib/amp/*.test.js`.
+The parity suite builds real Go acdm and evaluates disposable local fixtures;
+the plugin suite uses isolated UI adapters and opens no human dialogs. Real Amp
+smoke checks must remain noninterrupting unless a human explicitly requests a
+live approval sample. The Go daemon does not require Bun; Amp supplies the
+installed plugin's runtime. No runtime dependency or local daemon is installed.
 
 ## Expectations
 

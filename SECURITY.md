@@ -26,14 +26,20 @@ security properties are narrower than a sandbox, so read this section before
 relying on it.
 
 - **Hostless Amp subset.** The optional personal plugin is a cooperative
-  explicit-ask tool, not the Go policy engine or universal interception. It
-  always requests `requireHuman` native confirmation; only an affirmative
+  explicit-ask router, not universal interception. It is off until enabled
+  for the thread, uses snapshots of built-in packs, and quietly judges routine
+  asks through Amp's native AI. Auto-answers are advisory, never human consent.
+  Reserved and explicit human-only decisions use `requireHuman`; only an affirmative
   response with attributed human identity approves the exact ask. Contributors
   can answer in multiplayer, so it is not owner-only. No action runs, and
   caller fields, transcript markers, local caches and cancellation never
-  establish approval. It has no secrets, backend, persistent shared queue,
-  policy packs, automatic judge or remembered authority. Existing mandatory
-  approvals still apply; the result is not a transferable authorization token.
+  establish approval. Exact pending repeats do not add dialogs; completed
+  approval is never returned to a retry. Changed idempotent content conflicts.
+  Stop, cancellation, disposal and judge/UI errors cannot produce approval.
+  Ask content goes to Amp's native classifier only when needed; do not include
+  secrets. It has no backend, persistent shared queue, arbitrary project policy
+  or remembered authority. Existing mandatory approvals still apply; the result
+  is not a transferable authorization token. State resets on executor reload.
 - **Local API.** The daemon binds to loopback (`127.0.0.1`) for the local API.
   It is not meant to be exposed on a network interface.
 - **Optional remote workers.** `acdm mcp serve` is a separate worker-only

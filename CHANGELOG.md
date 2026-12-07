@@ -23,9 +23,11 @@ and this project uses semantic versioning once it reaches v1.
 - Amp MCP asker setup and instruction-based `AGENTS.md` front-door integration,
   with explicit config scope review and human approval boundaries. Amp is not
   a supported judge.
-- Default hostless Amp personal plugin for explicit native human confirmations,
-  with no daemon, credentials or MCP. This conservative subset does not claim
-  automatic policy/judging, shared durable asks or universal tool interception.
+- Default hostless Amp personal plugin with Goal-style per-thread Enable/Status/
+  Stop, quiet native judging, built-in policy routing, incomplete-ask bounce,
+  concise human-only decision cards and pending-notification deduplication.
+  No daemon, credentials or MCP. This subset does not claim arbitrary project
+  policy, shared durable asks or universal tool interception.
   Full acdm hosting remains optional; see `docs/amp.md` and `docs/amp-hosting.md`.
 - Optional authenticated `acdm mcp serve` worker gateway for one centrally
   hosted daemon and one account-level Amp Remote MCP Definition. Workers need

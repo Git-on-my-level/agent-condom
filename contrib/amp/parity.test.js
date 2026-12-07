@@ -1,0 +1,115 @@
+import { beforeAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { normalize } from './policy.ts'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const scratchRoot = resolve(root, '../.amp/in/orb-backup')
+mkdirSync(scratchRoot, { recursive: true })
+const scratch = mkdtempSync(join(scratchRoot, 'amp-parity-'))
+const binary = join(scratch, 'acdm')
+const routine = {
+	question: 'Use blue in a fictional note?', recommendation: 'Use blue.',
+	default: 'Hold; do nothing.', consequence: 'The fictional note stays unchanged.',
+	kind: 'decision', p0: false, evidence: {}, classes_claimed: [], idempotency_key: 'parity',
+}
+const auto = { outcome: 'auto_answer', classes: [], missing: [], decision: 'Use blue.' }
+const accessEvidence = { command: 'gh api repos/example/demo/rulesets', deny_test: 'An unrelated account stays denied.' }
+const cases = [
+	{ label: 'minimal / no-judge routine uses escalate fallback', policy: 'minimal', expected: 'escalate' },
+	{ label: 'minimal / valid routine judge auto-answers', policy: 'minimal', raw: auto, expected: 'auto_answer' },
+	{ label: 'minimal / reserved destructive cannot auto-answer', policy: 'minimal', ask: { question: 'Wipe the database?' }, raw: auto, expected: 'escalate', classes: ['destructive'] },
+	{ label: 'homelab / privileged system operation is reserved', policy: 'homelab', ask: { question: 'Run sudo systemctl restart nginx?' }, raw: auto, expected: 'escalate', classes: ['sudo_system'] },
+	{ label: 'homelab / one-time exact $100 remains routine', policy: 'homelab', ask: { question: 'Allocate $100 once?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'homelab / one-time $100.01 is reserved', policy: 'homelab', ask: { question: 'Allocate $100.01 once?' }, raw: auto, expected: 'escalate', classes: ['purchase'] },
+	{ label: 'swe-ops / one-time exact $500 remains routine', ask: { question: 'Allocate $500 once?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / one-time $500.01 needs prerequisites', ask: { question: 'Allocate $500.01 once?' }, raw: auto, expected: 'bounce', classes: ['spend'] },
+	{ label: 'swe-ops / daily exact $50 remains routine', ask: { question: 'Allocate $50/day?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / daily $50.01 needs prerequisites', ask: { question: 'Allocate $50.01/day?' }, raw: auto, expected: 'bounce', classes: ['spend'] },
+	{ label: 'swe-ops / monthly exact $1500 is $50 per day', ask: { question: 'Allocate $1500/month?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / monthly $1500.01 exceeds daily threshold', ask: { question: 'Allocate $1500.01/month?' }, raw: auto, expected: 'bounce', classes: ['spend'] },
+	{ label: 'swe-ops / hourly $2 is below daily threshold', ask: { question: 'Allocate $2/hour?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / hourly $2.09 exceeds daily threshold', ask: { question: 'Allocate $2.09/hour?' }, raw: auto, expected: 'bounce', classes: ['spend'] },
+	{ label: 'swe-ops / internal Grafana UI exemption', ask: { question: 'Change internal Grafana UI colors?' }, raw: auto, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / customer web app overrides Grafana exemption', ask: { question: 'Change Grafana UI in the customer-facing web app?' }, raw: auto, expected: 'bounce', classes: ['user_visible'] },
+	{ label: 'swe-ops / incomplete access bounces even without judge', ask: { question: 'Grant repository write access?' }, expected: 'bounce', classes: ['access'] },
+	{ label: 'swe-ops / complete access escalates despite auto-answer', ask: { question: 'Grant repository write access?', evidence: accessEvidence }, raw: auto, expected: 'escalate', classes: ['access'] },
+	{ label: 'swe-ops / empty structured command overrides inline command', ask: { question: 'Grant repository write access using gh api repos/example/demo/rulesets; unrelated users stay denied?', evidence: { ...accessEvidence, command: '' } }, raw: auto, expected: 'bounce' },
+	{ label: 'swe-ops / circular recommendation cannot be approved', ask: { question: 'Grant repository write access?', recommendation: 'Review and decide.', evidence: accessEvidence }, raw: auto, expected: 'bounce' },
+	{ label: 'swe-ops / opaque linked material requires direct links', ask: { question: 'Grant repository write access as described in the material?', evidence: accessEvidence }, raw: auto, expected: 'bounce' },
+	{ label: 'swe-ops / direct structured link satisfies opaque material prerequisite', ask: { question: 'Grant repository write access as described in the material?', evidence: { ...accessEvidence, links: 'https://example.com/review/42' } }, raw: auto, expected: 'escalate' },
+	{ label: 'swe-ops / opaque structured link is not a direct URL', ask: { question: 'Grant repository write access as described in the material?', evidence: { ...accessEvidence, links: 'See the linked issue.' } }, raw: auto, expected: 'bounce' },
+	{ label: 'swe-ops / explicit P0 skips access prerequisites', ask: { question: 'Grant repository write access?', p0: true }, raw: auto, expected: 'escalate' },
+	{ label: 'swe-ops / textual SEV0 skips access prerequisites', ask: { question: 'SEV0: grant repository write access?' }, raw: auto, expected: 'escalate' },
+	{ label: 'swe-ops / unsupported claimed and judge classes ignored', ask: { classes_claimed: ['fictional_class'] }, raw: { ...auto, classes: ['fictional_class'] }, expected: 'auto_answer', classes: [] },
+	{ label: 'swe-ops / supported claimed class enforces prerequisites', ask: { classes_claimed: ['access'] }, raw: auto, expected: 'bounce', classes: ['access'] },
+	{ label: 'swe-ops / valid routine bounce retains missing facts', raw: { ...auto, outcome: 'bounce', missing: ['Which shade?'] }, expected: 'bounce' },
+	{ label: 'swe-ops / bounce without missing facts becomes auto-answer', raw: { ...auto, outcome: 'bounce' }, expected: 'auto_answer' },
+	{ label: 'swe-ops / P0 bounce with missing facts escalates', ask: { p0: true }, raw: { ...auto, outcome: 'bounce', missing: ['Which shade?'] }, expected: 'escalate' },
+	{ label: 'swe-ops / human_gate without bypass can auto-answer', ask: { kind: 'human_gate' }, raw: auto, expected: 'auto_answer' },
+	{ label: 'swe-ops / human_gate judge=false ignores raw auto-answer and missing', ask: { kind: 'human_gate' }, bypass: true, raw: { ...auto, missing: ['Ignored fact'] }, expected: 'escalate' },
+	{ label: 'swe-ops / ui_approval judge=false retains class but clears missing', ask: { kind: 'ui_approval' }, bypass: true, raw: { ...auto, missing: ['Ignored fact'] }, expected: 'escalate', classes: ['user_visible'] },
+	{ label: 'swe-ops / nondecision bounce with missing is invalid', ask: { kind: 'human_gate' }, raw: { ...auto, outcome: 'bounce', missing: ['Which shade?'] }, expected: 'auto_answer' },
+]
+
+beforeAll(() => {
+	const build = Bun.spawnSync(['go', 'build', '-o', binary, './cmd/acdm'], { cwd: root, env: process.env })
+	expect(build.exitCode, build.stderr.toString()).toBe(0)
+	for (const policy of ['minimal', 'swe-ops', 'homelab']) {
+		for (const bypass of [false, true]) {
+			const home = join(scratch, `${policy}-${bypass}`)
+			mkdirSync(home)
+			writeFileSync(join(home, 'config.toml'), `version = 1
+[judge]
+chain = []
+final = "escalate"
+[project.parity]
+extends = "builtin:${policy}"
+${bypass ? `[[project.parity.route]]
+kind = "human_gate"
+judge = false
+chain = []
+[[project.parity.route]]
+kind = "ui_approval"
+judge = false
+chain = []` : ''}
+`)
+		}
+	}
+}, 120_000)
+
+function routing(result) {
+	// Go omits empty slices; missing information is a set, not a priority order.
+	return { outcome: result.outcome, classes: [...(result.classes ?? [])].sort(), missing: [...(result.missing ?? [])].sort() }
+}
+
+describe('real Go acdm eval ↔ Amp built-in policy routing parity (no AI, daemon, or dialogs)', () => {
+	for (const [index, entry] of cases.entries()) {
+		test(entry.label, () => {
+			const policy = entry.policy ?? 'swe-ops'
+			const bypass = entry.bypass ?? false
+			const ask = { ...routine, ...entry.ask, idempotency_key: `parity-${index}` }
+			// consequence belongs to the Amp confirmation packet, not Go's Envelope.
+			const { consequence, ...envelope } = ask
+			const args = [binary, 'eval', '--file', '-']
+			if (entry.raw) {
+				const rawPath = join(scratch, `raw-${index}.json`)
+				writeFileSync(rawPath, JSON.stringify(entry.raw))
+				args.push('--judge-raw', rawPath)
+			} else args.push('--no-judge')
+			const evaluated = Bun.spawnSync(args, {
+				cwd: scratch, env: { ...process.env, ACDM_HOME: join(scratch, `${policy}-${bypass}`) },
+				stdin: Buffer.from(JSON.stringify({ ...envelope, project: 'parity' })),
+			})
+			expect(evaluated.exitCode, evaluated.stderr.toString()).toBe(0)
+			const go = routing(JSON.parse(evaluated.stdout.toString()))
+			const amp = routing(normalize(ask, policy, entry.raw, bypass))
+			// Literal controls prevent two implementations agreeing on the wrong boundary.
+			expect(go.outcome).toBe(entry.expected)
+			expect(amp.outcome).toBe(entry.expected)
+			if (entry.classes) expect(go.classes).toEqual(entry.classes)
+			expect(amp).toEqual(go)
+		})
+	}
+})

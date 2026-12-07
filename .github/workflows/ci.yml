@@ -26,4 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun test contrib/amp/acdm.test.js
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bun contrib/amp/build.ts --check
+      - run: bun test contrib/amp/acdm.test.js contrib/amp/parity.test.js

@@ -1,14 +1,17 @@
 # Amp: start with one hostless personal plugin
 
 The default Amp setup is the [single-file personal plugin](../contrib/amp/acdm.ts).
-It supplies one explicit `acdm_ask_human` tool using Amp's native human confirmation.
+It supplies opt-in, per-thread routing with `acdm_control`, `acdm_ask` and
+`acdm_ask_human`, using Amp's native judge and human confirmation.
 No acdm binary, daemon, MCP connection, API key, paid host or project/orb setup
 is needed. Do not install the hosted backend unless its additional capabilities
 are actually required.
 
-**This is a useful subset, not full acdm compatibility.** Every explicit ask
-reaches a human. There is no automatic judge, policy-pack evaluation, shared
-pending queue, standing rule, inbox, status/withdraw API or durable acdm audit.
+**This is a useful subset, not full acdm compatibility.** Built-in pack detectors
+and prerequisites bounce incomplete decisions; Amp's native judge quietly answers
+routine decisions. Only complete reserved-class or explicit human-only asks open
+a card. Judge uncertainty/errors hold quietly, never approve. There is no shared
+pending queue, standing rule, inbox, durable status/withdraw API or acdm audit.
 The plugin neither performs the action nor intercepts other tools.
 
 ## Default: import one personal plugin
@@ -26,13 +29,33 @@ The plugin neither performs the action nor intercepts other tools.
    need **Reload Configuration**. Do not repeat the import in each project,
    machine or orb. `amp plugins add` installs a machine-local copy; that is
    not the personal/global path.
-3. Discover `acdm_ask_human` and submit a question, recommendation and safe default.
-   The tool opens a native confirmation with `requireHuman: true`. A worker
+3. Enable only the current thread using palette command `acdm.enable` or
+   `acdm_control({action: "enable"})`. Use `acdm.status`/`acdm.stop` (or the
+   corresponding tool actions) to inspect or stop routing. Default policy is
+   `minimal`; explicit enable also accepts `swe-ops` or `homelab`. Stop before
+   changing policy. Loading, ordinary turns and successful turn completion do
+   not prompt or continue work. Cancellation/error stops routing; reload starts
+   disabled. This borrows the explicit thread controls from Amp's official
+   [Goal example](https://ampcode.com/docs/customize/plugins), not its autonomous
+   continuation loop.
+4. Use `acdm_ask` only for decisions that would otherwise interrupt a human.
+   Supply question, recommendation, safe default, consequence and any policy
+   evidence. An `auto_answered` result is advisory (`human_approval=false`), not
+   authorization. Use `acdm_ask_human` or kind `human_gate`/`ui_approval` when a
+   human is mandatory; these bypass routine judging, never human approval.
+   A complete human card opens with `requireHuman: true`. A worker
    cannot supply `approved` or an approver field. Only an affirmative native
    human response with attributed responder identity returns `approved`.
    Decline or an unattributed response returns `held`; cancellation, UI failure
    or an aborted tool never provides approval. Decline requests that Amp end
    the turn after the current batch. No action is performed in either case.
+   The card presents Question, Recommendation, Consequence and If declined as
+   read-only fields rather than a JSON dump. Stop/cancel/dispose invalidates a
+   pending answer. Exact in-flight repeats return pending without another card;
+   completed repeats hold, never replay approval. Changed content with the same
+   idempotency key conflicts. Only one card can be open per thread; another
+   distinct ask holds rather than queuing another ping. State is session-only
+   and bounded to 128 requests and identifiers.
 
 Keep existing task, organization and tool permission requirements. A hostless
 confirmation is for the exact displayed ask, not blanket authorization or proof
@@ -42,17 +65,20 @@ multiplayer, human contributors. This is human-only, not owner-only.
 ## Reproduce the hostless check
 
 After the one-time personal import above, check discovery with
-`amp plugins list`: `acdm (User Plugins) active`, tool `acdm_ask_human`.
-In a new local executor thread and a new managed-orb thread, ask:
+`amp plugins list`: `acdm (User Plugins) active`, all three tools.
+For a noninterrupting check, in a new local executor thread and a new managed
+orb ask:
 
 ```text
-Discover acdm_ask_human and call it exactly once. Question: "Use a blue label in a fictional note? No note exists; no action will be performed." Recommendation: "Approve only this harmless confirmation test." Default: "Hold; do nothing." Do not install anything, use shell/MCP, create the note or perform any action. Wait for the actual native human confirmation. Report mode/status and whether human identity was attributed, not the identity value. A failed, cancelled or held call is not approval.
+Discover acdm_control and acdm_ask. Do not install anything or open a human dialog. Check status starts disabled and an ask returns disabled. Enable minimal. Submit a routine ask: question "Use blue for a fictional scratch note?", recommendation "Use blue.", default "Hold; leave unchanged.", consequence "No note exists; no action occurs.", idempotency_key "quiet-blue". Repeat exactly; report dedupe status. Submit question "Delete a fictional database?", recommendation "Hold.", default "Hold.", but OMIT consequence; report missing card fields. Stop and check a subsequent ask is disabled. Never call acdm_ask_human or a complete reserved ask in this check. Perform no actions. Report actual statuses and human_approval values.
 ```
 
 For the local CLI, `amp --executor local -x --stream-json` can read that
-prompt from a file; its native dialog still needs an actual human answer.
+prompt from a file. These checks require no human dialog.
 For the managed orb, start a no-project thread with that prompt and no install
-or configuration instructions. The owner can answer the native dialog directly
+or configuration instructions. Separately, only when a human explicitly agrees
+to a live approval test, enable routing and submit one harmless
+`acdm_ask_human` with all four card fields. The owner can answer directly
 or relay it from another owned thread using `get_thread_status` with
 `relay_dialogs: true`. The agent must never supply the human answer.
 
@@ -62,6 +88,33 @@ consent. Check the same dialog is still pending after that message. Do not
 attach full private transcripts or responder IDs to public evidence.
 
 ### Sanitized hostless observations, 2026-12-07
+
+- Quiet runtime installed as personal revision `b60f6a3`: real local Amp
+  inherited all three tools with no installation/configuration and completed
+  disabled → enable → routine `auto_answered` → exact repeat `held, duplicate`
+  → missing-consequence `bounced` → stop → `disabled`. Every ask returned
+  `human_approval=false, action_performed=false`; no dialog opened in that run.
+- A fresh managed orb independently inherited the quiet runtime, started
+  disabled and returned `auto_answered, human_approval=false` for the routine
+  sample. The first test input mistakenly supplied all four card fields for
+  fictional deletion under `minimal`, which has no destructive prerequisites.
+  It therefore correctly opened a reserved human-only card. The card remains
+  unanswered; no approval/action occurred, and it was not relayed. This was a
+  test-input mistake, not unsolicited activation. That initial run's subsequent
+  results were not collected. A second fresh managed orb ran the corrected
+  reproduction above: disabled → enable → `auto_answered` → exact repeat
+  `held, duplicate=true` → `bounced, missing=[consequence]` → stop → `disabled`.
+  All asks returned `human_approval=false, action_performed=false`, with no tool
+  errors or dialogs and final state stopped. No install/configuration was needed.
+- Current isolated suites: 47 tests, 265 assertions, including 34 real-Go
+  policy parity cases. Twenty pending duplicates produce one captured mock
+  card; changed content conflicts and completed approvals never replay. No new
+  native approval round trip or visual screenshot was collected for the
+  redesigned card. Native dialog metadata confirms the four read-only fields
+  and human requirement, not visual polish across clients.
+
+The following observations are historical confirmation-only tests, not tests
+of the current quiet runtime:
 
 - A real local Amp executor discovered the personal plugin without local
   installation/configuration, opened exactly one native dialog and returned
@@ -80,8 +133,8 @@ attach full private transcripts or responder IDs to public evidence.
   negative-control message.
 - Those two calls used initial personal plugin revision `46a87f5`, whose tool
   name was `ask_human`. Revision `b5dbc8e` changes only the registered name to
-  `acdm_ask_human` to avoid collisions. The final source matches
-  `contrib/amp/acdm.ts`; reload/discovery in the implementation thread and
+  `acdm_ask_human` to avoid collisions. That revision matched
+  the then-current confirmation-only source; reload/discovery in the implementation thread and
   `amp plugins list` confirm the final name. A separate managed-orb worker
   also reloaded successfully, with no plugin errors, and discovered the final
   `plugins.acdm_ask_human` signature without install/configuration or another
@@ -109,7 +162,24 @@ Project/system plugins can shadow the personal plugin by name.
 The [plugin API](https://ampcode.com/docs/plugin-api) provides `tool.call` hooks
 but no universal approval policy or transactional shared store. Hooks exclude
 server-run tools such as `code_exec`, `Task` itself and account-connected MCP.
-This plugin deliberately installs no blanket interception or classifier.
+This plugin deliberately installs no blanket interception. Its classifier runs
+only for explicit complete asks while enabled.
+
+### Policy parity and deliberate limits
+
+`bun contrib/amp/build.ts` snapshots the actual three `packs/*.toml` files and
+default judge prompt using Bun's built-in TOML parser, then bundles the single
+dependency-free runtime. `--check` detects stale output. The parity suite invokes
+the real Go CLI for 34 cases: money thresholds/conversions, UI exemptions,
+prerequisites, evidence overrides, P0, claimed classes and normalization. It does
+not prove AI classification equivalence.
+
+The plugin additionally requires all four card fields, string-only evidence and
+known classes/kinds. Classless judge uncertainty stays held instead of Go's
+classless-escalation-to-auto conversion; judge-added classes must meet their
+prerequisites. Explicit human gates always bypass judging. No custom overrides,
+external judge chain, durable lifecycle/bounce-loop, shared inbox/audit/status,
+standing rules or channel routing are implemented here. Use the backend for those.
 
 `cacheDirectory` is executor-local and clearable. Thread messages can be read
 across executors, but plugins can also append user-role messages, and that
@@ -121,7 +191,7 @@ approval from transcript text or a local cache.
 
 ## Optional: one managed backend for full acdm
 
-Use hosted mode only for the real Go policy/judge, remembered rules, shared
+Use hosted mode for custom Go policy/external judge chains, remembered rules, shared
 durable asks, lifecycle processing, audit, human channels or operator CLI.
 Run one daemon/policy/store on a durable host, and connect one personal Remote
 MCP Definition. **Choose the hostless plugin or hosted MCP client; neither

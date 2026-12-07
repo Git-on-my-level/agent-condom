@@ -29,7 +29,7 @@ Do not ask:
 
 ## 2. How to ask
 
-For Amp's default hostless personal plugin, use `acdm_ask_human` when available. Every such ask waits for native human confirmation; it has no automatic judge, policy packs, shared queue, status/withdraw or front-door role. A held/error/cancelled call is not approval. Do not install a daemon or MCP just to use this subset.
+For Amp's hostless personal plugin, let the human explicitly enable it for this thread with `acdm: Enable` or `acdm_control`. Use `acdm_ask` only for a decision that would otherwise interrupt the human, not routine progress or ordinary tool calls. Supply question, recommendation, safe default, consequence and policy evidence. Built-in packs and native judging quietly answer routine asks, bounce incomplete ones and surface complete reserved asks. Use `acdm_ask_human` or kind `human_gate` when human approval is mandatory. Never treat an auto-answer as human consent. Exact retries do not add notifications or reuse approvals; changed actions need their own decision. Held/error/cancelled/disabled calls mean hold the gated action. `acdm: Stop` disables this thread session. No shared durable queue, custom project policy, status/withdraw API or front-door role is supplied. Do not install a daemon or MCP for this subset.
 
 For full acdm, use the MCP tool `acdm_ask` if your tool list has it. For a centrally managed Amp connection, use `acdm_status` and `acdm_withdraw` for follow-up; if the connection is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. The remote worker credential provides no inbox or resolution access.
 
