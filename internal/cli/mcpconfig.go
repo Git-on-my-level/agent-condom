@@ -37,7 +37,7 @@ type mcpSetup struct {
 }
 
 // mcpClientNames lists the --client values in the order "print all" uses.
-var mcpClientNames = []string{"claude-code", "codex", "cursor", "opencode", "gemini", "json"}
+var mcpClientNames = []string{"claude-code", "codex", "amp", "cursor", "opencode", "gemini", "json"}
 
 type stdioServer struct {
 	Command string            `json:"command"`
@@ -85,8 +85,8 @@ func renderMCPClient(client string, s mcpSetup) (string, error) {
 		}
 		argv = append(argv, "acdm", "--", s.Binary, "mcp")
 		return shellJoin(argv), nil
-	case "codex":
-		argv := []string{"codex", "mcp", "add", "acdm"}
+	case "codex", "amp":
+		argv := []string{client, "mcp", "add", "acdm"}
 		if s.Home != "" {
 			argv = append(argv, "--env", "ACDM_HOME="+s.Home)
 		}

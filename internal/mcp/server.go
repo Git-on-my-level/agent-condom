@@ -50,7 +50,7 @@ type tool struct {
 const idSchema = `{"type":"object","required":["id"],"properties":{"id":{"type":"string","minLength":1}},"additionalProperties":false}`
 
 var toolList = []tool{
-	{"acdm_ask", "Ask your human firewall before any action that might need human approval (destructive changes, credentials or access, spending money, messaging customers, user-visible changes) or whenever you are unsure. Returns a decision, a bounce listing missing info to fix and resubmit, or pending/escalated status. Never wait on a human directly.", json.RawMessage(`{
+	{"acdm_ask", "Ask your human firewall about destructive, credential, spending, customer-facing or user-visible actions, or when unsure. Returns a decision, missing info to fix, or pending/escalated status. Use the front door for escalations. An auto-answer does not replace explicit human approval required by tool permissions, task instructions or organisation policy.", json.RawMessage(`{
 		"type":"object",
 		"required":["idempotency_key","project","question"],
 		"properties":{

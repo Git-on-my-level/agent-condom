@@ -18,8 +18,11 @@ and this project uses semantic versioning once it reaches v1.
   `shadow` mode, and prints numbered next steps.
 - Config home resolution: `$ACDM_HOME`, then `./node.toml` if present, then
   `$XDG_CONFIG_HOME/acdm`, then `~/.config/acdm`.
-- `acdm mcp config [--client claude-code|codex|cursor|opencode|gemini|json]`
+- `acdm mcp config [--client amp|claude-code|codex|cursor|opencode|gemini|json]`
   prints the install command or snippet for each agent client.
+- Amp MCP asker setup and instruction-based `AGENTS.md` front-door integration,
+  with explicit config scope review and human approval boundaries. Amp is not
+  a supported judge.
 - `acdm service install|uninstall|status [--print]` runs the daemon under
   launchd (macOS) or `systemd --user` (Linux).
 - `acdm doctor` warns when no judge chain is configured, since every ask

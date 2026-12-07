@@ -162,7 +162,7 @@ func printNextSteps(w io.Writer, configPath string, detected []string) {
 	}
 	fmt.Fprintln(w, "2. Run acdm as a service so asks never hit exit 5: acdm service install (or acdm serve in a terminal).")
 	fmt.Fprintln(w, "3. Check the setup: acdm doctor")
-	fmt.Fprintln(w, "4. Wire your agents: acdm mcp config --client <claude-code|codex|cursor|opencode|gemini|json>")
+	fmt.Fprintln(w, "4. Wire your agents: acdm mcp config --client <claude-code|codex|amp|cursor|opencode|gemini|json>")
 	fmt.Fprintln(w, "5. Stay in shadow for a few days and review acdm report, then: acdm mode default live")
 	fmt.Fprintln(w, "Full guide: https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md")
 }

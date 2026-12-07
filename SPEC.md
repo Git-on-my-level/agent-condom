@@ -237,7 +237,7 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |
 | `acdm inbox [--json] [--hook] [--all]` | List open escalations delivered to local `inbox` channels and prune closed ones. `--hook` prints nothing when empty and never includes answer tokens. |
 | `acdm service install\|uninstall\|status [--print]` | Manage a launchd (macOS) or `systemd --user` (Linux) service running `acdm serve`. |
-| `acdm mcp config [--client NAME]` | Print MCP wiring for Claude Code, Codex, Cursor, OpenCode, Gemini CLI or a generic `mcpServers` client. |
+| `acdm mcp config [--client NAME]` | Print MCP wiring for Amp, Claude Code, Codex, Cursor, OpenCode, Gemini CLI or a generic `mcpServers` client. |
 | `acdm mcp` | Stdio MCP server exposing `acdm_ask`, `acdm_status`, `acdm_withdraw` (legacy `gatekeeper_*` names are accepted but not listed). No inbox or resolve tool is exposed, so askers never see answer tokens. |
 
 All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the working directory when it holds `node.toml`, else `$XDG_CONFIG_HOME/acdm` (default `~/.config/acdm`). Without a node config, asker commands use `127.0.0.1:7465`.

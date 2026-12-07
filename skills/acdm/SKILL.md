@@ -5,7 +5,7 @@ description: Ask your human firewall (acdm) before destructive, credential, spen
 
 # acdm: human firewall
 
-acdm (`agent-condom`) decides routine asks itself. It escalates only reserved classes, and it delivers those to the human's front-door agent. Use it instead of stopping to ask the human directly.
+acdm (`agent-condom`) decides routine asks itself. It escalates only reserved classes, and it delivers those to the human's front-door agent. Use it instead of stopping to ask the human directly, except where an explicit human approval is mandatory under your tool permissions, task instructions or organisation policy. An acdm auto-answer does not satisfy that requirement; obtain the human's approval before acting and keep the existing permission controls enabled.
 
 Reference files in this skill:
 - `references/envelope.md`: every envelope field, limits, pack evidence keys.
@@ -91,7 +91,7 @@ Exit codes from `acdm ask` (and `acdm await ID`):
 Rules:
 - **Never self-approve.** Do not run `acdm resolve`, and do not read answer tokens from inbox or delivery files. Only the front-door agent resolves asks.
 - **Exit 4 is not a yes.** Keep working on reversible things, then `acdm await <id>`. Do not poll in a tight loop.
-- **Reserved classes stay in acdm.** Do not contact the human directly about a reserved class when acdm is reachable. The one exception is exit 5 with a reversible action.
+- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. The other exception is exit 5 with a reversible action.
 - **Follow the human's words.** If the closed answer text differs from your recommendation, follow the answer.
 - **Record the outcome.** Note the escalation id and the decision in your report.
 
@@ -120,7 +120,7 @@ acdm rule expire ID
 acdm eval --file ask.json [--no-judge]       # dry-run one judgment; writes nothing
 acdm replay --corpus DIR --config FILE --fail-on-leak   # leak test before a policy or judge change
 acdm withdraw ID                             # cancel an open ask you no longer need
-acdm mcp config --client claude-code|codex|cursor|opencode|gemini|json
+acdm mcp config --client claude-code|codex|amp|cursor|opencode|gemini|json
 ```
 
 - Modes are `off`, `shadow` and `live`. New installs start in `shadow`: acdm judges and records, never delivers, and asks exit 6. Stay in shadow for several days and check `acdm report` before going live.
