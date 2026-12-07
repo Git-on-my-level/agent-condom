@@ -58,7 +58,9 @@ acdm mcp config --client claude-code     # prints the command that wires Claude 
 
 New installs start in `shadow` mode: asks are judged and recorded but never delivered. Run `acdm mode default live` only with your human's explicit approval, once `acdm report` looks right.
 
-For one acdm installation across Amp, run one daemon and authenticated HTTP MCP gateway on a managed host, then connect it once as a **personal Remote MCP Definition** in Amp. Local sessions and fresh managed orbs inherit that account connection, not a copy of acdm, its policy or its database. See [Amp setup, role coverage and verification status](docs/amp.md). A durable HTTPS host and the account connection are prerequisites, not supplied hosting. Amp is not a supported judge.
+**Amp default:** import the [single hostless personal plugin](contrib/amp/acdm.ts) once. Its explicit `acdm_ask_human` tool uses native human-only confirmation: no daemon, MCP, secrets, paid host or per-orb setup. This is a conservative subset, not the automatic judge, policy engine or shared durable acdm queue. Puck/Spaces themselves do not load plugins. See [Amp setup, role coverage and verification status](docs/amp.md).
+
+For full acdm across Amp, optionally host one daemon/policy/store and authenticated worker gateway, then connect one personal Remote MCP Definition. Choose this client **instead of** the hostless plugin when shared durable asks, remembered rules, judge, audit or channels are required. Hosting is not supplied by the plugin; [Cloudflare Workers standalone needs a port](docs/amp-hosting.md), not a proxy labeled as hosting. Amp is not a supported judge.
 
 `acdm mcp config --client amp` remains available for same-machine stdio use. It prints a local `amp mcp add` command; it does **not** configure fresh orbs or provide the single global installation described above. Do not install a daemon per orb to compensate.
 

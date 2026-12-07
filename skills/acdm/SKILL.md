@@ -29,7 +29,9 @@ Do not ask:
 
 ## 2. How to ask
 
-Use the MCP tool `acdm_ask` if your tool list has it. For a centrally managed Amp connection, use `acdm_status` and `acdm_withdraw` for follow-up; if the connection is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. The remote worker credential provides no inbox or resolution access.
+For Amp's default hostless personal plugin, use `acdm_ask_human` when available. Every such ask waits for native human confirmation; it has no automatic judge, policy packs, shared queue, status/withdraw or front-door role. A held/error/cancelled call is not approval. Do not install a daemon or MCP just to use this subset.
+
+For full acdm, use the MCP tool `acdm_ask` if your tool list has it. For a centrally managed Amp connection, use `acdm_status` and `acdm_withdraw` for follow-up; if the connection is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. The remote worker credential provides no inbox or resolution access.
 
 For a local installation, otherwise pipe a JSON envelope to the CLI:
 

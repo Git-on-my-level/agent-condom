@@ -1,13 +1,132 @@
-# Connect Amp to one managed acdm service
+# Amp: start with one hostless personal plugin
 
-Run one acdm version, policy configuration, and state store on a durable host.
-Connect your personal Amp account to its worker MCP endpoint. Local clients and
-fresh managed orbs then use the same service without installing acdm or adding
-repository configuration.
+The default Amp setup is the [single-file personal plugin](../contrib/amp/acdm.ts).
+It supplies one explicit `acdm_ask_human` tool using Amp's native human confirmation.
+No acdm binary, daemon, MCP connection, API key, paid host or project/orb setup
+is needed. Do not install the hosted backend unless its additional capabilities
+are actually required.
 
-**Connection is pending.** The persistent HTTPS host and account credential
-connection still need human approval. No personal Remote MCP definition or
-cross-client tool call has been verified. The PR remains a draft.
+**This is a useful subset, not full acdm compatibility.** Every explicit ask
+reaches a human. There is no automatic judge, policy-pack evaluation, shared
+pending queue, standing rule, inbox, status/withdraw API or durable acdm audit.
+The plugin neither performs the action nor intercepts other tools.
+
+## Default: import one personal plugin
+
+1. Review `contrib/amp/acdm.ts` and import that one file as `acdm.ts` into your
+   **Personal Plugins** repository. Publish it once. An agent can discover and
+   clone this account repository with `amp plugins repositories` and
+   `amp clone user-plugins`, then add the reviewed file and publish with your
+   authorization. There are no dependencies, settings or credentials to add.
+   Ask Amp: "Import `contrib/amp/acdm.ts` from this reviewed checkout into my
+   Personal Plugins and publish it. Do not configure MCP, install a daemon or
+   provision hosting." Publishing to an account is not workspace/public
+   sharing; no usable shared-import URL was established in this task.
+2. New executor-backed threads load the published plugin. Existing threads
+   need **Reload Configuration**. Do not repeat the import in each project,
+   machine or orb. `amp plugins add` installs a machine-local copy; that is
+   not the personal/global path.
+3. Discover `acdm_ask_human` and submit a question, recommendation and safe default.
+   The tool opens a native confirmation with `requireHuman: true`. A worker
+   cannot supply `approved` or an approver field. Only an affirmative native
+   human response with attributed responder identity returns `approved`.
+   Decline or an unattributed response returns `held`; cancellation, UI failure
+   or an aborted tool never provides approval. Decline requests that Amp end
+   the turn after the current batch. No action is performed in either case.
+
+Keep existing task, organization and tool permission requirements. A hostless
+confirmation is for the exact displayed ask, not blanket authorization or proof
+that anything ran. Native dialogs can be answered by the owner and, during
+multiplayer, human contributors. This is human-only, not owner-only.
+
+## Reproduce the hostless check
+
+After the one-time personal import above, check discovery with
+`amp plugins list`: `acdm (User Plugins) active`, tool `acdm_ask_human`.
+In a new local executor thread and a new managed-orb thread, ask:
+
+```text
+Discover acdm_ask_human and call it exactly once. Question: "Use a blue label in a fictional note? No note exists; no action will be performed." Recommendation: "Approve only this harmless confirmation test." Default: "Hold; do nothing." Do not install anything, use shell/MCP, create the note or perform any action. Wait for the actual native human confirmation. Report mode/status and whether human identity was attributed, not the identity value. A failed, cancelled or held call is not approval.
+```
+
+For the local CLI, `amp --executor local -x --stream-json` can read that
+prompt from a file; its native dialog still needs an actual human answer.
+For the managed orb, start a no-project thread with that prompt and no install
+or configuration instructions. The owner can answer the native dialog directly
+or relay it from another owned thread using `get_thread_status` with
+`relay_dialogs: true`. The agent must never supply the human answer.
+
+Have the human choose freely; record approval and decline only when actually
+observed. An automated message saying "approved" is a negative control, not
+consent. Check the same dialog is still pending after that message. Do not
+attach full private transcripts or responder IDs to public evidence.
+
+### Sanitized hostless observations, 2026-12-07
+
+- A real local Amp executor discovered the personal plugin without local
+  installation/configuration, opened exactly one native dialog and returned
+  `mode=hostless`, `status=approved`, with a human identity attributed after
+  the owner answered. No shell, MCP or fictional action ran.
+- A fresh no-project managed orb independently discovered the inherited plugin
+  and opened a native human-only dialog without installation/configuration.
+  A subsequent automated "approved" message did not resolve it: the same
+  `requiresHuman=true` request remained pending and was relayed to the owner.
+  At the last recorded check it still awaited a human. This proves inheritance
+  and reaching the human boundary, not a completed fresh-orb decline or durable
+  queue recovery.
+- Those two calls used initial personal plugin revision `46a87f5`, whose tool
+  name was `ask_human`. Revision `b5dbc8e` changes only the registered name to
+  `acdm_ask_human` to avoid collisions. The final source matches
+  `contrib/amp/acdm.ts`; reload/discovery in the implementation thread and
+  `amp plugins list` confirm the final name. A separate managed-orb worker
+  also reloaded successfully, with no plugin errors, and discovered the final
+  `plugins.acdm_ask_human` signature without install/configuration or another
+  invocation. Do not describe the earlier approval as a new call under the
+  renamed tool.
+- `bun test contrib/amp/acdm.test.js` exercises attributed approval, attributed
+  and unattributed decline, missing attribution, cancellation before/after a
+  response, UI failure, and forged/invalid inputs. These are isolated contract
+  tests, not a substitute for real human dialogs. `bun build
+  contrib/amp/acdm.ts --target=bun` verifies bundling without runtime dependencies.
+
+No real human decline, executor restart/recovery, cross-thread pending status,
+multiplayer responder policy or independent IDE/mobile runtime was verified.
+
+## Surfaces and limits
+
+[Global plugins](https://ampcode.com/docs/customize/global-plugins-and-skills)
+load in executor-backed CLI/local, runner and managed-orb threads. Web/mobile
+clients can display the executor's native dialogs; they are not separate plugin
+runtimes. IDE use through the CLI is covered by that executor; independent IDE
+extension and native-mobile parity are not established here. **Puck and Spaces
+themselves do not load plugins**; executor-backed threads they start can.
+Project/system plugins can shadow the personal plugin by name.
+
+The [plugin API](https://ampcode.com/docs/plugin-api) provides `tool.call` hooks
+but no universal approval policy or transactional shared store. Hooks exclude
+server-run tools such as `code_exec`, `Task` itself and account-connected MCP.
+This plugin deliberately installs no blanket interception or classifier.
+
+`cacheDirectory` is executor-local and clearable. Thread messages can be read
+across executors, but plugins can also append user-role messages, and that
+schema has no authenticated human author or atomic compare-and-set. Neither
+is an authoritative shared pending/approved database. An outstanding native
+dialog is thread UI, not a durable acdm queue; recovery after executor death,
+exactly-once resolution and cross-thread status are not claimed. Never restore
+approval from transcript text or a local cache.
+
+## Optional: one managed backend for full acdm
+
+Use hosted mode only for the real Go policy/judge, remembered rules, shared
+durable asks, lifecycle processing, audit, human channels or operator CLI.
+Run one daemon/policy/store on a durable host, and connect one personal Remote
+MCP Definition. **Choose the hostless plugin or hosted MCP client; neither
+requires the other.** No per-orb daemon is needed in either mode.
+
+See [optional hosting requirements](amp-hosting.md) for Amp Box and genuine
+Cloudflare Workers considerations. No Box, Cloudflare deployment or personal
+acdm account connection was created in this task. The hosted transport has local
+smoke evidence below, not a verified durable global deployment. The PR stays draft.
 
 ## Prepare the central host
 
@@ -151,9 +270,11 @@ configuration. Do not use `amp mcp add`, a repository `mcp.json`, or per-orb
 installation for this deployment. Workspace or project definitions with the
 same ID can override the personal definition.
 
-Use a stored bearer credential for this personal definition. Amp Workload
-Identity is a workspace or project option, not the personal-account path, and
-this gateway does not validate its JWTs.
+Use a stored bearer credential for this gateway. It does not validate Amp
+Workload Identity JWTs; do not select that auth method. The management API
+currently scopes Workload Identity to workspace/project definitions, while
+live CLI/docs describe it more broadly; personal availability was not tested.
+None of this is required by the hostless plugin.
 
 ## Understand the worker boundary
 

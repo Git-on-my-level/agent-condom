@@ -8,11 +8,13 @@ recommended default; use the default if your human has no preference.
 Read [docs/judges.md](judges.md) and [docs/front-door.md](front-door.md) when
 you reach steps 5 and 9. They are the detailed references.
 
-**One installation across Amp:** start with [the Amp guide](amp.md). Install
-and manage acdm only on its central host, then add one personal Remote MCP
-Definition to the Amp account. Worker machines, projects and orbs do not run
-this installation runbook. A local `amp mcp add` entry is not an account-level
-connection and is not inherited by fresh managed orbs.
+**Amp default: import one personal plugin.** Start with [the Amp guide](amp.md),
+not the machine-install steps below. Its hostless subset always asks a human
+through native confirmation and needs no daemon, MCP, credentials or per-orb
+setup. Stop after importing it unless the human needs full acdm's shared durable
+queue, judge, policy or audit; those require the optional single hosted backend.
+The plugin is not full acdm, and Puck/Spaces themselves do not load plugins.
+A local `amp mcp add` entry is not an account-level connection.
 
 ## 0. What you are setting up
 

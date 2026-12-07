@@ -20,3 +20,10 @@ jobs:
       - run: CGO_ENABLED=0 go build ./cmd/acdm
       - run: sh -n install.sh
       - run: test -z "$(gofmt -l .)"
+
+  amp-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test contrib/amp/acdm.test.js

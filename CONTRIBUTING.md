@@ -17,6 +17,11 @@ gofmt -l .      # must print nothing
 
 CI runs the same checks, plus `sh -n install.sh` and the gofmt check.
 
+For changes to the hostless Amp plugin, also run
+`bun test contrib/amp/acdm.test.js`. These dependency-free tests cover its
+confirmation result contract; real Amp dialogs must be checked separately.
+The Go daemon does not require Bun. Amp supplies its plugin runtime.
+
 ## Expectations
 
 - **Tests are required** for behaviour changes and bug fixes. A bug fix should
