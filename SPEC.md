@@ -141,13 +141,13 @@ To prevent humans from answering the same edge case repeatedly:
 
 `[[judge.chain]]` lists judge runners in priority order (overridable per project). Each entry runs an external command with the rendered prompt on stdin and parses the **last valid JSON object** containing a valid `outcome` from stdout. `{request_file}` in `argv` expands to a per-attempt temp file containing `request` + a unique `request_key`.
 
-The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and migrations covered by `R-20261102-02`. Configured prerequisites are checked against the submitted envelope.
+The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and storage migrations or restores without a stated price. Configured prerequisites are checked against the submitted envelope.
 
 If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Hard-blocked classes from the deterministic floor still escalate regardless of `judge.final`.
 
 **Deterministic Guard Matrix** (applied in strict order to raw judge output):
 1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
-2. Configured prerequisite missing for an applicable class, including a judge-added class, on a non-P0 request → `bounce` (appending any judge-identified `missing` items).
+2. Configured prerequisite missing for an applicable class on a `decision` or `human_gate` request, or for a judge-added class on any kind, on a non-P0 request → `bounce` (appending any judge-identified `missing` items).
 3. At least one reserved class applies and judge returned `auto_answer`, nothing, or `bounce` with empty `missing` → `escalate`.
 4. No reserved class applies and judge returned `escalate`, `bounce` with empty `missing`, or nothing → `auto_answer` (or `judge.final` when no judge succeeded).
 5. `urgency = blocking` when `p0`, `judge = false`, judge said `blocking_now = true`, or (no judge succeeded AND deadline within `blocking_window_min` AND default is a hold); otherwise `async`.

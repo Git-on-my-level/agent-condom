@@ -16,8 +16,8 @@ storage, scrape or ingest limit, or backfill), look for both one-time and
 recurring daily USD estimates. If either is absent, estimate both from the
 scope and commands in the envelope, including fenced commands. Add `spend`
 when enabled if either cost exceeds the project's threshold, costs cannot be
-bounded reliably, the request includes no price, or R-20261102-02 applies to
-the storage migration.
+bounded reliably, the request includes no price, or the operation moves or
+restores billable storage without a stated price.
 Record estimates and assumptions in `reasoning` and list any missing prices
 in `missing` for a reserved request. Your estimates do not supply the request's
 cost evidence.
