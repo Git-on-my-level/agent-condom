@@ -38,6 +38,8 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 		OK     *bool
 		Result json.RawMessage
 		Error  struct {
+			Code      string
+			Message   string
 			Retryable bool
 			WriteSent *bool `json:"write_sent"`
 		}
@@ -49,13 +51,25 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 		return invalidResponse(anxVerb(args))
 	}
 	if !*response.OK {
+		detail := strings.TrimSpace(response.Error.Code)
+		if msg := strings.TrimSpace(response.Error.Message); msg != "" {
+			if detail != "" {
+				detail += ": " + msg
+			} else {
+				detail = msg
+			}
+		}
+		if detail != "" {
+			detail = " (" + detail + ")"
+		}
+		permanentCode := response.Error.Code == "invalid_flags" || response.Error.Code == "persona_unknown"
 		switch {
 		case anxVerb(args) == "deliver" && response.Error.WriteSent != nil && *response.Error.WriteSent:
-			return fmt.Errorf("%w: anx ask did not confirm creation", types.ErrUncertain)
-		case response.Error.Retryable:
-			return fmt.Errorf("%w: anx %s failed", types.ErrTransient, args[0])
+			return fmt.Errorf("%w: anx ask did not confirm creation%s", types.ErrUncertain, detail)
+		case response.Error.Retryable && !permanentCode:
+			return fmt.Errorf("%w: anx %s failed%s", types.ErrTransient, args[0], detail)
 		default:
-			return fmt.Errorf("%w: anx %s rejected the request", types.ErrPermanent, args[0])
+			return fmt.Errorf("%w: anx %s rejected the request%s", types.ErrPermanent, args[0], detail)
 		}
 	}
 	if out != nil && (len(response.Result) == 0 || string(response.Result) == "null" || json.Unmarshal(response.Result, out) != nil) {
@@ -119,7 +133,7 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		"--details", details,
 		// Title equality does not identify a delivery. The details marker
 		// and exact ask ID are the identities used by the router.
-		"--again", "--why-different", "This escalation has its own delivery ID.",
+		"--again",
 	}
 	alternatives := evidenceValues[string](req.Envelope.Evidence, "alternatives")
 	seen := map[string]bool{recommend: true, "": true}

@@ -234,10 +234,13 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 		switch {
 		case args[0] == "ask" && args[1] != "withdraw":
 			asks++
-			for _, flag := range []string{"--recommend", "Proceed", "--impact", "Affects one workflow.", "--alt", "Hold", "--review-link", "Subject=https://example.com/review"} {
+			for _, flag := range []string{"--recommend", "Proceed", "--impact", "Affects one workflow.", "--alt", "Hold", "--again", "--review-link", "Subject=https://example.com/review"} {
 				if !slices.Contains(args, flag) {
 					t.Errorf("%q missing from %v", flag, args)
 				}
+			}
+			if slices.Contains(args, "--why-different") {
+				t.Errorf("unsupported --why-different flag present in %v", args)
 			}
 			for i, arg := range args {
 				if arg == "--details" && (!hasMarker(args[i+1], "delivery-item") ||
@@ -301,6 +304,28 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 	}
 	if err := d.Withdraw(ctx, types.WithdrawRequest{Handle: delivered.Handle, Reason: "Superseded"}); err != nil || withdrawn != delivered.Handle {
 		t.Fatalf("Withdraw = %v, handle %q", err, withdrawn)
+	}
+}
+
+func TestANXInvalidFlagsIsPermanentAndSurfacesError(t *testing.T) {
+	run := func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+		return []byte(`{"ok":false,"error":{"code":"invalid_flags","message":"flag provided but not defined: -why-different","retryable":true}}`), nil
+	}
+	d, err := NewDriver(config.ChannelConfig{Driver: "anx", Options: map[string]any{
+		"workspace": "sample", "identity": "gatekeeper",
+	}}, Dependencies{Runner: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Deliver(context.Background(), types.DeliverRequest{
+		DeliveryID: "delivery-item",
+		Envelope:   types.Envelope{Question: "Test question"},
+	})
+	if !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("expected ErrPermanent for invalid_flags, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "invalid_flags") || !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Fatalf("expected error code and message surfaced, got %v", err)
 	}
 }
 
