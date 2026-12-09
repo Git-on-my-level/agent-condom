@@ -10,7 +10,8 @@ are actually required.
 **This is a useful subset, not full acdm compatibility.** Built-in pack detectors
 and prerequisites bounce incomplete decisions; Amp's native judge quietly answers
 routine decisions. Only complete reserved-class or explicit human-only asks open
-a card. Judge uncertainty/errors hold quietly, never approve. There is no shared
+a card. Judge uncertainty/errors never approve: classless asks hold quietly,
+and reserved asks fall back to the deterministic policy floor. There is no shared
 pending queue, standing rule, inbox, durable status/withdraw API or acdm audit.
 The plugin neither performs the action nor intercepts other tools.
 
@@ -42,7 +43,8 @@ The plugin neither performs the action nor intercepts other tools.
    Supply question, recommendation, safe default, consequence and any policy
    evidence. An `auto_answered` result is advisory (`human_approval=false`), not
    authorization. Use `acdm_ask_human` or kind `human_gate`/`ui_approval` when a
-   human is mandatory; these bypass routine judging, never human approval.
+   human is mandatory; these bypass routine judging, never human approval or
+   the policy floor: an incomplete reserved ask still bounces before any card.
    A complete human card opens with `requireHuman: true`. A worker
    cannot supply `approved` or an approver field. Only an affirmative native
    human response with attributed responder identity returns `approved`.
@@ -203,7 +205,8 @@ The [plugin API](https://ampcode.com/docs/plugin-api) provides `tool.call` hooks
 but no universal approval policy or transactional shared store. Hooks exclude
 server-run tools such as `code_exec`, `Task` itself and account-connected MCP.
 This plugin deliberately installs no blanket interception. Its classifier runs
-only for explicit complete asks while enabled.
+only for explicit complete `acdm_ask` packets while enabled, never for
+human-only asks.
 
 ### Executor hooks and shared state
 
@@ -257,10 +260,18 @@ ordering across plugins is unspecified; hook contexts have no tool AbortSignal.
 
 `bun contrib/amp/build.ts` snapshots the actual three `packs/*.toml` files and
 default judge prompt using Bun's built-in TOML parser, then bundles the single
-dependency-free runtime. `--check` detects stale output. The parity suite invokes
-the real Go CLI for 43 cases: money thresholds/conversions, UI exemptions,
-prerequisites, structured evidence and subject-link overrides, P0, claimed classes and normalization. It does
-not prove AI classification equivalence.
+dependency-free runtime. `--check` (run in CI, and by `make amp-check`) detects
+stale output; the bundle is byte-reproducible only with the pinned Bun 1.4.4.
+The parity suite drives the shipped `acdm.ts` through its own enable/ask call
+sequence and compares each result with the real Go CLI's `acdm eval`: money
+thresholds/conversions, UI exemptions, prerequisites, structured evidence and
+subject-link overrides, P0, claimed classes, evidenced judge class removals,
+`human_gate` prerequisites, judge-added classes with merged missing items and
+the guard matrix. A differential test also checks every built-in pack regex
+against Go's `regexp` on adversarial Unicode text. Go's RE2 semantics are
+translated, not borrowed from JavaScript: ASCII-only `\s`, `.` excluding only
+`\n`, rune-counted repeats and Go's case folding (for example `\u212a` matches
+`k`). It does not prove AI classification equivalence.
 
 Evidence now accepts inline JSON arrays, objects and finite scalar values. Like
 Go, null/false/empty strings/empty arrays/empty objects are absent; numeric zero
@@ -273,18 +284,32 @@ surface lifecycle. Use strings for numbers needing exact precision beyond the
 JavaScript safe-integer range; unlike Go's json.Number, Amp's tool values arrive
 as JavaScript numbers. The 32 KiB packet bound still applies.
 
-The plugin additionally requires all four card fields and known classes/kinds.
-Classless judge uncertainty stays held instead of Go's
-classless-escalation-to-auto conversion; judge-added classes must meet their
-prerequisites. Explicit human gates always bypass judging. No custom overrides,
+Like Go, every enabled `acdm_ask` is judged, even when the floor already found a
+reserved class: the judge may add enabled classes (which bring their
+prerequisites, and its missing items are kept), and it may remove a class
+matched only by a keyword regex with a `classes_removed` entry quoting the
+exempting evidence. Claimed or structurally detected classes (kind, money
+threshold), undetected classes, blank names and removals without evidence are
+ignored, as is a malformed `classes_removed` field or entry. `human_gate` and
+`acdm_ask_human` asks never reach the judge; like Go's no-judge path, an
+incomplete reserved `decision` or `human_gate` ask still bounces, and every
+other human-only ask opens a card.
+
+Deliberate fail-closed divergences: the plugin additionally requires all four
+card fields and known claimed classes/kinds; a malformed judge result (other
+than `classes_removed`) or a judge-named unknown class is rejected as a whole;
+classless judge uncertainty and a classless judge failure stay held instead of
+Go's auto-answer and final-fallback escalation; and an auto-answer without a
+decision holds instead of receiving Go's generic decision text. No custom overrides,
 external judge chain, durable lifecycle/bounce-loop, shared inbox/audit/status,
 standing rules or channel routing are implemented here. Use the backend for those.
 Go also supports deadline/urgency metadata, full judge recommendation/topic/guard
 receipts, route ordering and configurable final fallbacks. The hostless router
-does not implement those. It still skips judging deterministic complete reserved
-asks, unlike Go's full judge chain; semantic judge bounce on those asks is not
-claimed. The controlled parity corpus is not exhaustive regex/Unicode/numeric or
-AI parity, and the native classifier does not receive standing precedents.
+does not implement those. Numeric evidence arrives as JavaScript numbers, so
+`1e3`/`1000` and `-0`/`0` are the same value to the plugin, unlike Go's
+`json.Number`; text-regex matching on such evidence may differ. The controlled
+parity corpus is not exhaustive numeric or AI parity, and the native classifier
+does not receive standing precedents.
 
 `cacheDirectory` is executor-local and clearable. Thread messages can be read
 across executors, but plugins can also append user-role messages, and that

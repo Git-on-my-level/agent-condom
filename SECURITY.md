@@ -36,8 +36,10 @@ relying on it.
   establish approval. Exact pending repeats do not add dialogs; completed
   approval is never returned to a retry. Changed idempotent content conflicts.
   Stop, cancellation, disposal and judge/UI errors cannot produce approval.
-  Ask content goes to Amp's native classifier only when needed; do not include
-  secrets. It has no backend, persistent shared queue, arbitrary project policy
+  Every complete `acdm_ask` packet goes to Amp's native classifier (human-only
+  asks do not); do not include secrets. As in Go, the classifier can clear a
+  keyword-only reserved class only by quoting request evidence; claimed and
+  structurally detected classes stay. It has no backend, persistent shared queue, arbitrary project policy
   or remembered authority. Existing mandatory approvals still apply; the result
   is not a transferable authorization token. State resets on executor reload.
 - **Local API.** The daemon binds to loopback (`127.0.0.1`) for the local API.

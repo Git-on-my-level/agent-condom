@@ -37,6 +37,13 @@ and this project uses semantic versioning once it reaches v1.
   hosted daemon and one account-level Amp Remote MCP Definition. Workers need
   no per-client acdm installation; human/operator capabilities stay separate.
   See `docs/amp.md` for role coverage, verification evidence and hosting limits.
+- Hostless Amp policy now matches current Go: evidenced judge class removals,
+  `human_gate` prerequisite bounces, judge-added class prerequisites with merged
+  missing items, Go TrimSpace semantics, and RE2-equivalent regex matching
+  (ASCII `\s`, rune-counted repeats, Go case folding, 28-byte period window),
+  with a differential regex test against Go. Every enabled `acdm_ask` is now
+  judged, as in Go; human-only asks still never reach the judge. Ask text can no
+  longer corrupt the judge prompt through `$&`-style replacement patterns.
 - `acdm service install|uninstall|status [--print]` runs the daemon under
   launchd (macOS) or `systemd --user` (Linux).
 - `acdm doctor` warns when no judge chain is configured, since every ask
