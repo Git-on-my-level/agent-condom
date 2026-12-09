@@ -387,6 +387,7 @@ func autoPrecedentText(e types.Escalation, answer Resolution) string {
 	if e.Judged != nil && strings.TrimSpace(e.Judged.Topic) != "" {
 		topic = " (" + strings.TrimSpace(e.Judged.Topic) + ")"
 	}
-	return fmt.Sprintf("Prior human decision on %s%s: asked %q; %s decided %q. Apply only to the same kind of request.",
+	return fmt.Sprintf("Context, not a standing rule: on %s%s, asked %q, %s decided %q. "+
+		"Use it only for the same kind of request under the same circumstances; a time-bound or situational answer does not carry over.",
 		e.ID, topic, question, by, decision)
 }

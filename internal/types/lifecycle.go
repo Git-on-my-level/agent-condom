@@ -219,7 +219,7 @@ type PendingAnswer struct {
 const RememberAuto = "@auto"
 
 // AutoRememberDays is the lifetime of an automatically recorded precedent.
-const AutoRememberDays = 30
+const AutoRememberDays = 14
 
 // Precedent is a standing rule associated with a project and its classes.
 type Precedent struct {

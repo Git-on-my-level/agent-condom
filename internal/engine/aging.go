@@ -33,7 +33,9 @@ func (e *Engine) ageStale(ctx context.Context) error {
 			continue
 		}
 		after, err := time.ParseDuration(ch.StaleAfter)
-		if err != nil || after <= 0 || now.Sub(d.CreatedAt) < after {
+		// UpdatedAt is when the row became delivered; CreatedAt would count
+		// time spent deferred behind max_open.
+		if err != nil || after <= 0 || now.Sub(d.UpdatedAt) < after {
 			continue
 		}
 		item, err := e.db.GetEscalation(ctx, d.EscalationID)

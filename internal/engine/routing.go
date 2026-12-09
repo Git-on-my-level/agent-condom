@@ -38,8 +38,10 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			// A pending retry follows a known transient failure. Once the
 			// home is deaf, advance without waiting for its retry deadline.
 			// Uncertain deliveries still need reconciliation.
+			// The last channel always waits out its retry, so a requeued
+			// chain cannot spend its rounds in consecutive ticks.
 			health, ok := e.router.(interface{ Deaf(string) bool })
-			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) {
+			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) || i == len(chain)-1 {
 				return nil
 			}
 			d.Status, d.NextRetryAt = types.DeliveryFailed, nil
@@ -310,7 +312,7 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 	if current.Handle != "" {
 		callCtx, cancel := e.channelContext(ctx, current.Channel)
 		err := e.router.Withdraw(callCtx, current.Channel, types.WithdrawRequest{
-			Handle: current.Handle, Reason: reason, Options: channel.Options,
+			Handle: current.Handle, Reason: reason, Options: channel.Options, DeliveryID: current.DeliveryID,
 		})
 		cancel()
 		if err != nil {

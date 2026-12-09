@@ -145,7 +145,7 @@ func TestResolveAutoRememberRecordsPrecedent(t *testing.T) {
 		t.Fatalf("precedents = %+v, %v", rules, err)
 	}
 	rule := rules[0]
-	if !strings.Contains(rule.RuleText, "Proceed with the example?") || !strings.Contains(rule.RuleText, "approve the smaller change") ||
+	if !strings.Contains(rule.RuleText, "Context, not a standing rule") || !strings.Contains(rule.RuleText, "Proceed with the example?") || !strings.Contains(rule.RuleText, "approve the smaller change") ||
 		!strings.Contains(rule.RuleText, "David") || rule.ExpiresAt == nil ||
 		rule.ExpiresAt.Sub(testTime) != time.Duration(types.AutoRememberDays)*24*time.Hour {
 		t.Fatalf("auto precedent = %+v", rule)
@@ -192,5 +192,40 @@ func TestDeferredStaleHandoffDoesNotResendPrimary(t *testing.T) {
 	tick(t, f)
 	if len(f.router.withdrawn) != 1 || escalation(t, f, item.ID).Closed != nil {
 		t.Fatalf("handoff after deferral: withdrawn %v", f.router.withdrawn)
+	}
+}
+
+// A deaf peer on the last channel must not skip the requeue wait.
+type deafRouter struct{ *fakeRouter }
+
+func (deafRouter) Deaf(string) bool { return true }
+
+func TestDeafLastChannelWaitsOutRequeue(t *testing.T) {
+	options := cfg()
+	options.Alerts.UndeliverableRequeue = []string{"30m", "2h"}
+	clock := types.NewFakeClock(testTime)
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), store.Options{DataDir: dir, CorpusDir: dir + "/corpus", Node: "node", Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	fr := &fakeRouter{deliverErr: map[string]error{"operator": types.ErrPermanent}}
+	eng, err := engine.New(db, judgment(types.OutcomeEscalate), deafRouter{fr}, engine.Options{Config: options, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := eng.Intake(t.Context(), packet("deaf-requeue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := eng.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item, _ := db.GetEscalation(t.Context(), result.Escalation.ID)
+	if item.Closed != nil || len(fr.delivered) != 1 {
+		t.Fatalf("deaf channel spent requeue rounds without waiting: %+v, deliveries %d", item.Closed, len(fr.delivered))
 	}
 }

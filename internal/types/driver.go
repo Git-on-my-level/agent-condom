@@ -63,6 +63,10 @@ type WithdrawRequest struct {
 	Handle  string         `json:"handle"`
 	Reason  string         `json:"reason"`
 	Options map[string]any `json:"options"`
+	// DeliveryID names the local delivery being withdrawn so the shared-handle
+	// check does not count that delivery as another live user. Never sent to
+	// drivers or peers.
+	DeliveryID string `json:"-"`
 }
 
 // WithdrawResponse is the JSON acknowledgement. Go drivers return an error on
