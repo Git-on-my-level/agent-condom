@@ -76,20 +76,22 @@ Startup fails, without printing the token, unless:
 1. Install acdm, run `acdm init`, and run the daemon under a supervisor
    (`acdm service install`) as in [onboarding](onboarding.md). Configure the
    judge and human channel there.
-2. Create the token without printing it:
+2. Create the token without printing it (using your `ACDM_HOME` or the default
+   config home from [onboarding](onboarding.md)):
 
    ```sh
-   install -d -m 700 "$ACDM_HOME/secrets"
-   (umask 077; openssl rand -hex 32 > "$ACDM_HOME/secrets/worker-token")
+   ACDM_CFG="${ACDM_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/acdm}"
+   install -d -m 700 "$ACDM_CFG/secrets"
+   (umask 077; openssl rand -hex 32 > "$ACDM_CFG/secrets/worker-token")
    ```
 
-3. Run the gateway with the same binary and `ACDM_HOME` as the daemon, under
-   the host's supervisor as a separate service:
+3. Run the gateway with the same binary and `ACDM_HOME` (if set) as the daemon,
+   under the host's supervisor as a separate service:
 
    ```sh
    acdm mcp serve \
        --origin https://acdm.example.com \
-       --token-file "$ACDM_HOME/secrets/worker-token"
+       --token-file "$ACDM_CFG/secrets/worker-token"
    ```
 
 4. Terminate HTTPS at a reverse proxy on the same host and publish only
