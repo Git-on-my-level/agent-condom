@@ -147,9 +147,10 @@ use the existing acdm asker skill and must never read inbox tokens or resolve
 their own asks. This is an instruction-based inbox integration, not an Amp
 hook or judge runner.
 
-For [one installation across Amp](amp.md), the remote worker connection does
-not provide inbox or resolution access. Run this front-door procedure only
-with approved access to the central host or an existing human channel. Do not
+A [hosted Amp connection](amp.md#hosted-amp-streamable-http-mcp) via
+`acdm mcp serve` does not provide inbox or resolution access. Run this
+front-door procedure only with approved access to the central host or an
+existing human channel. Do not
 install another daemon in a front-door orb or share human tokens with the
 worker pool to compensate for missing remote human tools.
 

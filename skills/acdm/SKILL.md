@@ -29,11 +29,9 @@ Do not ask:
 
 ## 2. How to ask
 
-For Amp's hostless personal plugin, let the human explicitly enable it for this thread with `acdm: Enable` or `acdm_control`. Use `acdm_ask` only for a decision that would otherwise interrupt the human, not routine progress or ordinary tool calls. Supply question, recommendation, safe default, consequence and policy evidence. Built-in packs and native judging quietly answer routine asks, bounce incomplete ones and surface complete reserved asks. Use `acdm_ask_human` or kind `human_gate` when human approval is mandatory. Never treat an auto-answer as human consent. Exact retries do not add notifications or reuse approvals; changed actions need their own decision. Held/error/cancelled/disabled calls mean hold the gated action. `acdm: Stop` disables this thread session. No shared durable queue, custom project policy, status/withdraw API or front-door role is supplied. Do not install a daemon or MCP for this subset.
+Use the MCP tool `acdm_ask` if your tool list has it, and `acdm_status` / `acdm_withdraw` for follow-up. If you reach acdm through a hosted MCP connection (`acdm mcp serve`) and it is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. A worker MCP connection provides no inbox or resolution access.
 
-For full acdm, use the MCP tool `acdm_ask` if your tool list has it. For a centrally managed Amp connection, use `acdm_status` and `acdm_withdraw` for follow-up; if the connection is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. The remote worker credential provides no inbox or resolution access.
-
-For a local installation, otherwise pipe a JSON envelope to the CLI:
+Otherwise, on a machine with acdm installed, pipe a JSON envelope to the CLI:
 
 ```bash
 acdm ask --file - --wait 25s <<'EOF'
@@ -95,7 +93,7 @@ Exit codes from `acdm ask` (and `acdm await ID`):
 Rules:
 - **Never self-approve.** Do not run `acdm resolve`, and do not read answer tokens from inbox or delivery files. Only the front-door agent resolves asks.
 - **Exit 4 is not a yes.** Keep working on reversible things, then `acdm await <id>`. Do not poll in a tight loop.
-- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. The other exception is exit 5 with a reversible action.
+- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. The one exception is exit 5 with a reversible action.
 - **Follow the human's words.** If the closed answer text differs from your recommendation, follow the answer.
 - **Record the outcome.** Note the escalation id and the decision in your report.
 
@@ -130,5 +128,5 @@ acdm mcp serve --origin https://acdm.example.com --token-file /private/worker-to
 
 - Modes are `off`, `shadow` and `live`. New installs start in `shadow`: acdm judges and records, never delivers, and asks exit 6. Stay in shadow for several days and check `acdm report` before going live.
 - Run acdm as a service (`acdm service install`) so asks do not hit exit 5.
-- For one installation across Amp, run the daemon and worker gateway only on the managed host; connect one personal Remote MCP Definition. The commands above are host operations, not worker setup. See https://github.com/Git-on-my-level/agent-condom/blob/main/docs/amp.md for the boundary and verification status.
+- `acdm mcp serve` runs on the daemon's host, not on workers; Amp threads elsewhere connect to it as a Remote MCP server. See https://github.com/Git-on-my-level/agent-condom/blob/main/docs/amp.md
 - Setup guide: https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md

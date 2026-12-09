@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -23,6 +24,9 @@ func (c command) mcpServe(ctx context.Context, args []string) (int, error) {
 	}
 	if *tokenFile == "" || *origin == "" {
 		return 2, errors.New("--origin and --token-file are required")
+	}
+	if host, _, err := net.SplitHostPort(*listen); err != nil || host != "127.0.0.1" {
+		return 2, errors.New("--listen must be 127.0.0.1:PORT; publish the gateway through a same-host HTTPS proxy")
 	}
 	file, err := os.Open(*tokenFile)
 	if err != nil {

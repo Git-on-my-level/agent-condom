@@ -8,15 +8,9 @@ recommended default; use the default if your human has no preference.
 Read [docs/judges.md](judges.md) and [docs/front-door.md](front-door.md) when
 you reach steps 5 and 9. They are the detailed references.
 
-**Amp default: import one personal plugin.** Start with [the Amp guide](amp.md),
-not the machine-install steps below. Its hostless subset starts disabled per
-thread; Enable/Status/Stop controls, built-in policy packs and native judging
-keep routine decisions quiet and only surface complete reserved/human-only asks.
-It needs no daemon, MCP, credentials or per-orb install. Stop after importing it
-unless the human needs full acdm's shared durable queue, custom project policy,
-external judge chain or audit; those require the optional single hosted backend.
-The plugin is not full acdm, and Puck/Spaces themselves do not load plugins.
-A local `amp mcp add` entry is not an account-level connection.
+**Amp:** follow the steps below for a local install. For Amp threads on other
+machines or orbs, the daemon runs once on a durable host and Amp connects over
+HTTPS; see [the Amp guide](amp.md).
 
 ## 0. What you are setting up
 
@@ -490,20 +484,17 @@ tool your human uses. For Amp, Claude Code, and Codex the output is a command to
 run; for the others it is a JSON block to add to the named file. Record each
 config file you change.
 
-**Amp, same-machine stdio only.** For the account-level single-install path,
-use [the Amp guide](amp.md) instead; do not run this command on every client.
-The local output has this form, with `--env ACDM_HOME=...` only when set:
+**Amp, same machine.** The output has this form, with `--env ACDM_HOME=...`
+only when it is set:
 
 ```sh
 amp mcp add acdm --env ACDM_HOME=/absolute/acdm-home -- /absolute/acdm mcp
 ```
 
-Printing the command changes no configuration. Running it defaults to global
-`~/.config/amp/settings.json`. Before running it, show the proposed change and
-agree on the scope with your human. To target workspace settings, add
-`--workspace` before `--`. Inspect existing MCP entries and merge the acdm
-entry without replacing unrelated settings. Do not automatically edit global
-configuration or overwrite an existing acdm entry.
+Printing it changes nothing. Running it edits Amp's settings: show your human
+the change and the settings scope first (`amp mcp add --help`), and do not
+overwrite an existing `acdm` entry. For Amp threads that do not run on this
+machine, use `acdm mcp serve` from [the Amp guide](amp.md) instead.
 
 The output embeds the absolute path of the `acdm` binary you ran, and
 `ACDM_HOME` if it is set. Run `acdm mcp config` from the install you want the

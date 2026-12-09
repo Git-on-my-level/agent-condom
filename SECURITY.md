@@ -25,23 +25,6 @@ and a judge decide routine asks, and only reserved classes reach a human. Its
 security properties are narrower than a sandbox, so read this section before
 relying on it.
 
-- **Hostless Amp subset.** The optional personal plugin is a cooperative
-  explicit-ask router, not universal interception. It is off until enabled
-  for the thread, uses snapshots of built-in packs, and quietly judges routine
-  asks through Amp's native AI. Auto-answers are advisory, never human consent.
-  Reserved and explicit human-only decisions use `requireHuman`; only an affirmative
-  response with attributed human identity approves the exact ask. Contributors
-  can answer in multiplayer, so it is not owner-only. No action runs, and
-  caller fields, transcript markers, local caches and cancellation never
-  establish approval. Exact pending repeats do not add dialogs; completed
-  approval is never returned to a retry. Changed idempotent content conflicts.
-  Stop, cancellation, disposal and judge/UI errors cannot produce approval.
-  Every complete `acdm_ask` packet goes to Amp's native classifier (human-only
-  asks do not); do not include secrets. As in Go, the classifier can clear a
-  keyword-only reserved class only by quoting request evidence; claimed and
-  structurally detected classes stay. It has no backend, persistent shared queue, arbitrary project policy
-  or remembered authority. Existing mandatory approvals still apply; the result
-  is not a transferable authorization token. State resets on executor reload.
 - **Local API.** The daemon binds to loopback (`127.0.0.1`) for the local API.
   It is not meant to be exposed on a network interface.
 - **Optional remote workers.** `acdm mcp serve` is a separate worker-only
@@ -54,7 +37,7 @@ relying on it.
   Callbacks and remote preferred handles cannot select code or human surfaces.
   It provides no inbox, resolution, policy, mode or administrative tools.
   Rotate the file and restart the gateway to revoke the old credential, then
-  update the copied credential in Amp. Do not log Authorization headers; put
+  update the credential saved in Amp. Do not log Authorization headers; put
   per-account rate limits and access logs without credentials at the HTTPS
   proxy. The gateway bounds bodies and concurrency but is not a public
   multi-tenant service or an adversarial-worker sandbox.
