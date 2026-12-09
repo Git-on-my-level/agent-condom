@@ -293,7 +293,14 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		if rule := strings.TrimSpace(answer.Remember); rule != "" {
 			days := answer.RememberDays
 			if rule == types.RememberAuto {
-				rule = autoPrecedentText(e, answer)
+				// A classless precedent matches every later request, so an
+				// automatic one would leak this question into unrelated
+				// judge prompts. Record it only when classes scope it.
+				if e.Judged == nil || len(e.Judged.Classes) == 0 {
+					rule = ""
+				} else {
+					rule = autoPrecedentText(e, answer)
+				}
 				if days == 0 {
 					days = types.AutoRememberDays
 				}
@@ -308,12 +315,14 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 			if expires.Year() > 9999 || !expires.After(now) {
 				return errors.New("remember expiry is out of range")
 			}
-			precedent = &types.Precedent{
-				ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
-				CreatedAt: now, ExpiresAt: &expires, Active: true,
-			}
-			if e.Judged != nil {
-				precedent.Classes = e.Judged.Classes
+			if rule != "" {
+				precedent = &types.Precedent{
+					ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
+					CreatedAt: now, ExpiresAt: &expires, Active: true,
+				}
+				if e.Judged != nil {
+					precedent.Classes = e.Judged.Classes
+				}
 			}
 		}
 		result, err = closeTx(ctx, tx, e, closed, precedent)

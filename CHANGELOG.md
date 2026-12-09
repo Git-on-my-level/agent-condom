@@ -16,7 +16,8 @@ and this project uses semantic versioning once it reaches v1.
 - Channel `stale_after` / `stale_chain`: escalations left open on a capped
   channel move to an async surface after the limit, freeing the slot.
 - `acdm resolve` records the answered decision as a 30-day precedent by
-  default; pass `--no-remember` to skip it or `--remember TEXT` to word it.
+  default, scoped to the escalation's classes (classless escalations record
+  none); pass `--no-remember` to skip it or `--remember TEXT` to word it.
 - Unstamped builds report `dev+<commit>` from Go's VCS build info, and
   `make install` stamps the version like `make build`.
 

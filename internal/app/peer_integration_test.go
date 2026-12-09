@@ -229,18 +229,7 @@ chain = ["remote", "local"]
 	stopOwner = owner.start(fleetPath)
 	assertClosed(asleep, asleepCallback, "thread", "approved offline")
 	rules, err := owner.client.ListRules(ctx)
-	// The online answer was resolved without --remember, so it is recorded as
-	// an automatic precedent; the offline answer keeps its explicit rule.
-	explicit, automatic := 0, 0
-	for _, rule := range rules {
-		switch {
-		case rule.RuleText == "Routine reviews may proceed":
-			explicit++
-		case strings.HasPrefix(rule.RuleText, "Prior human decision on "):
-			automatic++
-		}
-	}
-	if err != nil || len(rules) != 2 || explicit != 1 || automatic != 1 {
+	if err != nil || len(rules) != 1 || rules[0].RuleText != "Routine reviews may proceed" {
 		t.Fatalf("rules after offline resolution = %+v, %v", rules, err)
 	}
 	skewAlert := parse[types.DeliverRequest](t, awaitFile(t, filepath.Join(root, "config_skew:node-b.json")))

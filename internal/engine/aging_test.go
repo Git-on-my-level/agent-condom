@@ -1,11 +1,13 @@
 package engine_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -147,5 +149,48 @@ func TestResolveAutoRememberRecordsPrecedent(t *testing.T) {
 		!strings.Contains(rule.RuleText, "David") || rule.ExpiresAt == nil ||
 		rule.ExpiresAt.Sub(testTime) != time.Duration(types.AutoRememberDays)*24*time.Hour {
 		t.Fatalf("auto precedent = %+v", rule)
+	}
+}
+
+func TestAutoRememberSkipsClasslessEscalations(t *testing.T) {
+	classless := func(context.Context, engine.EvaluationRequest) (types.Judged, error) {
+		return types.Judged{Outcome: types.OutcomeEscalate, Decision: "x"}, nil
+	}
+	f := setup(t, t.TempDir(), cfg(), classless)
+	item := intake(t, f, packet("auto-remember-classless"))
+	tick(t, f)
+	if _, err := f.engine.Resolve(t.Context(), item.ID, store.Resolution{
+		Token: f.router.delivered[0].request.AnswerToken, Text: "confidential answer", By: "David",
+		Remember: types.RememberAuto,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertClosed(t, f, item.ID, types.ClosedResolved)
+	if rules, err := f.db.ActivePrecedents(t.Context(), "default"); err != nil || len(rules) != 0 {
+		t.Fatalf("classless auto precedent leaked: %+v, %v", rules, err)
+	}
+}
+
+func TestDeferredStaleHandoffDoesNotResendPrimary(t *testing.T) {
+	f := setup(t, t.TempDir(), agingConfig(), judgment(types.OutcomeEscalate))
+	f.router.deferChannel = map[string]bool{"inbox": true}
+	item := intake(t, f, packet("stale-deferred"))
+	tick(t, f)
+	f.clock.Advance(25 * time.Hour)
+	tick(t, f) // stale handoff defers; parent may become deferred
+	tick(t, f) // routing must not resend the delivered primary
+	primary := 0
+	for _, call := range f.router.delivered {
+		if call.channel == "t3" {
+			primary++
+		}
+	}
+	if primary != 1 || len(f.router.withdrawn) != 0 {
+		t.Fatalf("primary resent %d times, withdrawn %v", primary, f.router.withdrawn)
+	}
+	delete(f.router.deferChannel, "inbox")
+	tick(t, f)
+	if len(f.router.withdrawn) != 1 || escalation(t, f, item.ID).Closed != nil {
+		t.Fatalf("handoff after deferral: withdrawn %v", f.router.withdrawn)
 	}
 }

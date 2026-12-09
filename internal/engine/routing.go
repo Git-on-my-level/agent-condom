@@ -27,6 +27,10 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			d = types.Delivery{DeliveryID: id, EscalationID: item.ID, Channel: channel, ChainIndex: i}
 		case err != nil:
 			return err
+		case d.Status == types.DeliveryDelivered && condition == "":
+			// Already live on this channel. An aging handoff that is still
+			// pending can leave the parent routing or deferred; do not resend.
+			return nil
 		case d.Status == types.DeliveryFailed && condition == "":
 			continue
 		}
@@ -65,11 +69,14 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 	if err := e.notifyChain(ctx, e.outOfBandChain(), alert); err != nil {
 		return err
 	}
-	_ = e.db.DeleteKV(ctx, requeueKey(item.ID))
-	_, err = e.close(ctx, item.ID, types.ClosedInfo{
+	if _, err = e.close(ctx, item.ID, types.ClosedInfo{
 		State: types.ClosedUndeliverable, Reason: "delivery chain exhausted",
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	// Clear the round counter only after the close commits, so a crash in
+	// between cannot restart the bounded retry schedule.
+	return e.db.DeleteKV(ctx, requeueKey(item.ID))
 }
 
 func requeueKey(id string) string { return "undeliverable-requeue:" + id }
