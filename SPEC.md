@@ -88,6 +88,8 @@ Lifecycle invariants:
 - **Withdraw & Supersede:** `acdm withdraw <id>` (or `supersedes` on a new envelope) closes as `withdrawn` (no callback) and withdraws all active deliveries.
 - **Bounce loop protection:** A 3rd bounce for the same `(project, subject.key, asker.id)` within 24h routes to `[alerts]` when the bounce has no configured prerequisite gap. A bounce required by a configured prerequisite always returns to the asker.
 - **Undeliverable never closes silently:** If every channel in the chain fails, the full packet goes to `[alerts]`. If `[alerts]` also fails, the escalation stays open and retries the alert on subsequent ticks.
+- **Undeliverable re-queue:** With `alerts.undeliverable_requeue = ["30m", "2h", ...]`, an exhausted chain is re-armed after each wait instead of closing, and every round sends an `undeliverable_requeued` alert. Only when every round is spent does the escalation close `undeliverable`. Alerts about the delivery path go to `alerts.out_of_band` (default: `alerts.chain`), so they need not travel over the surface that failed.
+- **Stale aging:** A channel with `stale_after = "24h"` and `stale_chain = [...]` moves an escalation that has been delivered and still open on it past that age to the stale chain (for example an async batch inbox). The old delivery is withdrawn only after the new one is delivered, which frees the channel's `max_open` slot. `p0` items are never aged.
 - **Work ordering:** `p0` and `judge = false` kinds first, then earliest `deadline`, then FIFO intake time. `judge.shadow_per_day` (default 60) caps shadow judgments only; live items are always judged.
 
 ---

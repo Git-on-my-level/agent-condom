@@ -292,6 +292,19 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		var precedent *types.Precedent
 		if rule := strings.TrimSpace(answer.Remember); rule != "" {
 			days := answer.RememberDays
+			if rule == types.RememberAuto {
+				// A classless precedent matches every later request, so an
+				// automatic one would leak this question into unrelated
+				// judge prompts. Record it only when classes scope it.
+				if e.Judged == nil || len(e.Judged.Classes) == 0 {
+					rule = ""
+				} else {
+					rule = autoPrecedentText(e, answer)
+				}
+				if days == 0 {
+					days = types.AutoRememberDays
+				}
+			}
 			if days < 0 {
 				return errors.New("remember days must be positive")
 			}
@@ -302,12 +315,14 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 			if expires.Year() > 9999 || !expires.After(now) {
 				return errors.New("remember expiry is out of range")
 			}
-			precedent = &types.Precedent{
-				ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
-				CreatedAt: now, ExpiresAt: &expires, Active: true,
-			}
-			if e.Judged != nil {
-				precedent.Classes = e.Judged.Classes
+			if rule != "" {
+				precedent = &types.Precedent{
+					ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
+					CreatedAt: now, ExpiresAt: &expires, Active: true,
+				}
+				if e.Judged != nil {
+					precedent.Classes = e.Judged.Classes
+				}
 			}
 		}
 		result, err = closeTx(ctx, tx, e, closed, precedent)
@@ -347,4 +362,32 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 	}
 	withdraw, err := listWithdrawals(ctx, tx, e.ID)
 	return Transition{Escalation: e, Withdraw: withdraw}, err
+}
+
+// autoPrecedentText states what a human decided on one escalation so later
+// judges can reuse it for the same kind of ask.
+func autoPrecedentText(e types.Escalation, answer Resolution) string {
+	question := strings.Join(strings.Fields(e.Envelope.Question), " ")
+	if runes := []rune(question); len(runes) > 280 {
+		question = string(runes[:280]) + "…"
+	}
+	decision := strings.TrimSpace(answer.Text)
+	if choice := strings.TrimSpace(answer.Choice); choice != "" {
+		if decision != "" {
+			decision = choice + ": " + decision
+		} else {
+			decision = choice
+		}
+	}
+	by := strings.TrimSpace(answer.By)
+	if by == "" {
+		by = "a human"
+	}
+	topic := ""
+	if e.Judged != nil && strings.TrimSpace(e.Judged.Topic) != "" {
+		topic = " (" + strings.TrimSpace(e.Judged.Topic) + ")"
+	}
+	return fmt.Sprintf("Context, not a standing rule: on %s%s, asked %q, %s decided %q. "+
+		"Use it only for the same kind of request under the same circumstances; a time-bound or situational answer does not carry over.",
+		e.ID, topic, question, by, decision)
 }

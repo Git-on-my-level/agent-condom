@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Validate checks channel homes, local fallback (R2), pack references, and
@@ -40,6 +41,31 @@ func Validate(cfg *Config, localNodeName string) error {
 	}
 	if err := validateChain(cfg.Alerts.Chain, cfg.Channels, localNodeName, "alerts.chain"); err != nil {
 		return err
+	}
+	if len(cfg.Alerts.OutOfBand) > 0 {
+		if err := validateChain(cfg.Alerts.OutOfBand, cfg.Channels, localNodeName, "alerts.out_of_band"); err != nil {
+			return err
+		}
+	}
+	for i, wait := range cfg.Alerts.UndeliverableRequeue {
+		if d, err := time.ParseDuration(wait); err != nil || d <= 0 {
+			return fmt.Errorf("alerts.undeliverable_requeue[%d]: invalid positive duration %q", i, wait)
+		}
+	}
+	for name, channel := range cfg.Channels {
+		if channel.StaleAfter == "" && len(channel.StaleChain) == 0 {
+			continue
+		}
+		path := fmt.Sprintf("channel.%s", name)
+		if d, err := time.ParseDuration(channel.StaleAfter); err != nil || d <= 0 {
+			return fmt.Errorf("%s.stale_after: invalid positive duration %q", path, channel.StaleAfter)
+		}
+		if slices.Contains(channel.StaleChain, name) {
+			return fmt.Errorf("%s.stale_chain: must not include the channel itself", path)
+		}
+		if err := validateChain(channel.StaleChain, cfg.Channels, localNodeName, path+".stale_chain"); err != nil {
+			return err
+		}
 	}
 	if err := validatePatterns("", cfg.Classes, cfg.Prereqs); err != nil {
 		return err

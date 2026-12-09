@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/Git-on-my-level/agent-condom/internal/app"
@@ -14,6 +15,8 @@ import (
 var version = "dev"
 
 func main() {
+	info, ok := debug.ReadBuildInfo()
+	version := resolveVersion(version, info, ok)
 	ctx := context.Background()
 	stop := func() {}
 	if len(os.Args) > 1 && os.Args[1] == "serve" {

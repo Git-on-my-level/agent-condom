@@ -9,6 +9,18 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Added
 
+- `alerts.undeliverable_requeue`: re-arm an exhausted delivery chain with
+  bounded backoff (one `undeliverable_requeued` alert per round) before the
+  escalation closes `undeliverable`; `alerts.out_of_band` carries alerts about
+  the delivery path itself.
+- Channel `stale_after` / `stale_chain`: escalations left open on a capped
+  channel move to an async surface after the limit, freeing the slot.
+- `acdm resolve` records the answered decision as a 14-day context precedent by
+  default, scoped to the escalation's classes (classless escalations record
+  none); pass `--no-remember` to skip it or `--remember TEXT` to word it.
+- Unstamped builds report `dev+<commit>` from Go's VCS build info, and
+  `make install` stamps the version like `make build`.
+
 - Built-in `inbox` channel driver, the default human surface. Escalations are
   written as JSON files in a private directory; `acdm inbox` lists open items
   (`--json`, `--hook` for SessionStart/UserPromptSubmit hooks, `--all` for

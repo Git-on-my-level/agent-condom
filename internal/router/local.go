@@ -16,7 +16,7 @@ import (
 // manages its own delivery checkpoints.
 type LocalStore interface {
 	AdmissionStore
-	HandleInUse(ctx context.Context, channel, handle string) (bool, error)
+	HandleInUse(ctx context.Context, channel, handle, excludeDeliveryID string) (bool, error)
 }
 
 type admissionStoreError struct{ error }
@@ -149,7 +149,7 @@ func (r *Router) Withdraw(ctx context.Context, channel string, req types.Withdra
 	if d == nil {
 		return unavailable(channel)
 	}
-	inUse, err := r.local.HandleInUse(ctx, channel, req.Handle)
+	inUse, err := r.local.HandleInUse(ctx, channel, req.Handle, req.DeliveryID)
 	if err != nil || inUse {
 		return err
 	}

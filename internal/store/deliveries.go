@@ -60,12 +60,14 @@ func (s *Store) ActiveHandle(ctx context.Context, channel, subjectKey string) (s
 	return handle, err
 }
 
-func (s *Store) HandleInUse(ctx context.Context, channel, handle string) (bool, error) {
+// HandleInUse reports whether another live delivery shares handle. The
+// delivery being withdrawn, if named, does not count.
+func (s *Store) HandleInUse(ctx context.Context, channel, handle, excludeDeliveryID string) (bool, error) {
 	var inUse bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deliveries d
 		JOIN escalations e ON e.id=d.escalation_id
-		WHERE d.channel=? AND d.handle=? AND d.status='delivered' AND e.state<>'closed')`,
-		channel, handle).Scan(&inUse)
+		WHERE d.channel=? AND d.handle=? AND d.status='delivered' AND e.state<>'closed' AND d.delivery_id<>?)`,
+		channel, handle, excludeDeliveryID).Scan(&inUse)
 	return inUse, err
 }
 
