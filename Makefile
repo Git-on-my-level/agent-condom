@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PLATFORMS := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build install test vet check release-dist clean
+.PHONY: build install test vet check amp-check release-dist clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=$(VERSION)' -o build/acdm ./cmd/acdm
@@ -17,6 +17,11 @@ vet:
 	go vet ./...
 
 check: vet test build
+
+# Same as CI's amp-plugin job; needs Bun 1.4.4 (the bundle is version-pinned) and Go.
+amp-check:
+	bun contrib/amp/build.ts --check
+	bun test contrib/amp/acdm.test.js contrib/amp/parity.test.js
 
 # Cross-compiles every platform in PLATFORMS and writes, under dist/:
 #   acdm-<os>-<arch>.tar.gz (acdm, LICENSE, README.md at the archive root)

@@ -20,8 +20,10 @@ CI runs the same checks, plus `sh -n install.sh` and the gofmt check.
 For changes to the hostless Amp plugin, use Bun 1.4.4 (matching CI) and edit `contrib/amp/plugin.ts` or
 `policy.ts`, then run `bun contrib/amp/build.ts` to regenerate the single-file
 distribution and snapshots from the authoritative built-in TOML and judge prompt.
-Run `bun contrib/amp/build.ts --check` and `bun test contrib/amp/*.test.js`.
-The parity suite builds real Go acdm and evaluates disposable local fixtures;
+Run `bun contrib/amp/build.ts --check` and `bun test contrib/amp/*.test.js`
+(or `make amp-check`). The bundle is reproducible only with the pinned Bun
+version, so regenerate it with Bun 1.4.4. The parity suite builds real Go acdm
+and evaluates disposable fixtures in a fresh OS temp directory, removed afterwards;
 the plugin suite uses isolated UI adapters and opens no human dialogs. Real Amp
 smoke checks must remain noninterrupting unless a human explicitly requests a
 live approval sample. The Go daemon does not require Bun; Amp supplies the
