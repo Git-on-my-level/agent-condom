@@ -125,7 +125,10 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 		if d.Status != types.DeliveryFailed {
 			continue
 		}
-		d.Status, d.NextRetryAt = types.DeliveryPending, &retry
+		// The exhausted round already consumed the timeout and backoff budget.
+		// A re-armed attempt starts from zero so the next timeout is uncertain
+		// once, and a transient error walks the backoff table again.
+		d.Status, d.Attempts, d.NextRetryAt = types.DeliveryPending, 0, &retry
 		if err := e.db.RecordDelivery(ctx, d); err != nil {
 			return false, err
 		}

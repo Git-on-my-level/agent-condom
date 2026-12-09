@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,102 @@ func TestStaleEscalationKeepsSlotWhenBatchFails(t *testing.T) {
 	tick(t, f)
 	if len(f.router.withdrawn) != 0 || escalation(t, f, item.ID).State != types.StateDelivered {
 		t.Fatalf("withdrew without a replacement: %v", f.router.withdrawn)
+	}
+}
+
+func TestDeferredStaleHandoffKeepsDeliveredState(t *testing.T) {
+	f := setup(t, t.TempDir(), agingConfig(), judgment(types.OutcomeEscalate))
+	f.router.deferChannel = map[string]bool{"inbox": true}
+	item := intake(t, f, packet("stale-deferred"))
+	tick(t, f)
+	f.clock.Advance(25 * time.Hour)
+	tick(t, f)
+
+	got := escalation(t, f, item.ID)
+	stale, err := f.db.GetDelivery(t.Context(), item.ID+":stale:t3:0")
+	original, originalErr := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || originalErr != nil || got.State != types.StateDelivered || got.Closed != nil ||
+		stale.Status != types.DeliveryDeferred || original.Status != types.DeliveryDelivered || len(f.router.withdrawn) != 0 {
+		t.Fatalf("deferred handoff demoted the live escalation: state=%s stale=%s original=%s withdrawn=%v err=%v",
+			got.State, stale.Status, original.Status, f.router.withdrawn, errors.Join(err, originalErr))
+	}
+
+	f.router.deferChannel["inbox"] = false
+	f.router.deliverErr["inbox"] = types.ErrPermanent
+	tick(t, f)
+	if got = escalation(t, f, item.ID); got.State != types.StateDelivered || got.Closed != nil || len(f.router.withdrawn) != 0 {
+		t.Fatalf("failed handoff left the escalation deferred: %+v withdrawn=%v", got, f.router.withdrawn)
+	}
+}
+
+func TestFailedStaleHandoffRetriesWhenSurfaceRecovers(t *testing.T) {
+	f := setup(t, t.TempDir(), agingConfig(), judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("stale-retry"))
+	tick(t, f)
+	f.router.deliverErr["inbox"] = types.ErrPermanent
+	f.clock.Advance(25 * time.Hour)
+	tick(t, f)
+	if len(f.router.withdrawn) != 0 || len(f.router.delivered) != 2 {
+		t.Fatalf("first failure: delivered %+v withdrawn %v", f.router.delivered, f.router.withdrawn)
+	}
+	delete(f.router.deliverErr, "inbox")
+	tick(t, f)
+	if len(f.router.delivered) != 3 || f.router.delivered[2].channel != "inbox" ||
+		len(f.router.withdrawn) != 1 || f.router.withdrawn[0] != "handle-"+item.ID+":delivery:0" {
+		t.Fatalf("recovered stale handoff was not retried: %+v withdrawn %v", f.router.delivered, f.router.withdrawn)
+	}
+	if got := escalation(t, f, item.ID); got.State != types.StateDelivered || got.Closed != nil {
+		t.Fatalf("escalation after retry: %+v", got)
+	}
+}
+
+func TestStaleAgeStartsWhenDelivered(t *testing.T) {
+	f := setup(t, t.TempDir(), agingConfig(), judgment(types.OutcomeEscalate))
+	f.router.deferChannel = map[string]bool{"t3": true}
+	intake(t, f, packet("stale-after-wait"))
+	tick(t, f)
+	f.clock.Advance(25 * time.Hour)
+	f.router.deferChannel["t3"] = false
+	tick(t, f)
+	if len(f.router.delivered) != 2 || f.router.delivered[1].channel != "t3" ||
+		escalation(t, f, f.router.delivered[1].request.EscalationID).State != types.StateDelivered {
+		t.Fatalf("delivery after the cap lifted: %+v", f.router.delivered)
+	}
+	tick(t, f)
+	if len(f.router.delivered) != 2 || len(f.router.withdrawn) != 0 {
+		t.Fatalf("aged a delivery that just landed: %+v withdrawn %v", f.router.delivered, f.router.withdrawn)
+	}
+	f.clock.Advance(23 * time.Hour)
+	tick(t, f)
+	if len(f.router.delivered) != 2 || len(f.router.withdrawn) != 0 {
+		t.Fatalf("aged before a full open window: %+v withdrawn %v", f.router.delivered, f.router.withdrawn)
+	}
+	f.clock.Advance(2 * time.Hour)
+	tick(t, f)
+	if len(f.router.delivered) != 3 || f.router.delivered[2].channel != "inbox" || len(f.router.withdrawn) != 1 {
+		t.Fatalf("did not age after the open window: %+v withdrawn %v", f.router.delivered, f.router.withdrawn)
+	}
+}
+
+func TestRequeueResetsAttemptBudget(t *testing.T) {
+	options := cfg()
+	options.Alerts.UndeliverableRequeue = []string{"30m"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = types.ErrUncertain
+	item := intake(t, f, packet("requeue-budget"))
+	tick(t, f)
+	f.clock.Advance(11 * time.Minute)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryPending || d.Attempts != 0 {
+		t.Fatalf("requeue kept the exhausted attempt count: %+v, %v", d, err)
+	}
+	f.clock.Advance(31 * time.Minute)
+	tick(t, f)
+	d, err = f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	got := escalation(t, f, item.ID)
+	if err != nil || got.Closed != nil || d.Status != types.DeliveryUncertain || d.Attempts != 1 {
+		t.Fatalf("requeued timeout was not given a fresh uncertain retry: delivery=%+v escalation=%+v err=%v", d, got, err)
 	}
 }
 

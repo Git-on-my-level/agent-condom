@@ -206,6 +206,19 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 		case types.DeliveryDelivered:
 			e.State = types.StateDelivered
 		case types.DeliveryDeferred:
+			var held bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM deliveries WHERE escalation_id=? AND delivery_id<>? AND status='delivered')`,
+				e.ID, d.DeliveryID).Scan(&held); err != nil {
+				return err
+			}
+			if held {
+				// A side handoff can wait at capacity while the original
+				// delivery is still open. Deferral must not demote that
+				// escalation, or the worker routes the live row again and a
+				// later failure leaves it classified as deferred.
+				return nil
+			}
 			e.State = types.StateDeferred
 		case types.DeliveryDismissed:
 			e.State = types.StateParked

@@ -63,14 +63,17 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 		case err != nil:
 			return err
 		}
-		switch next.Status {
-		case types.DeliveryDelivered:
+		if next.Status == types.DeliveryDelivered {
 			return e.withdrawDelivery(ctx, from, staleReason, false)
-		case types.DeliveryFailed:
-			continue
 		}
 		if next.NextRetryAt != nil && e.opts.Clock.Now().Before(*next.NextRetryAt) {
 			return nil
+		}
+		if next.Status == types.DeliveryFailed {
+			// The last round already spent its timeout and backoff budget.
+			// A recovered surface needs a fresh one; skipping failed rows
+			// abandons the handoff and leaves the original slot occupied.
+			next.Attempts = 0
 		}
 		status, err := e.attemptDelivery(ctx, item, next, "")
 		if err != nil {
@@ -86,6 +89,7 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 			return nil
 		}
 	}
-	// Every stale channel failed: leave the original delivery in place.
+	// Every stale channel failed this round: leave the original delivery in
+	// place. The next tick retries those failed handoffs.
 	return nil
 }
