@@ -69,6 +69,27 @@ func TestMCPConfigClaudeCodeWithHomeQuotesPaths(t *testing.T) {
 	}
 }
 
+func TestMCPConfigAmp(t *testing.T) {
+	stubBinary(t, testBinary)
+	for _, home := range []string{"", filepath.Join(t.TempDir(), "acdm's home")} {
+		t.Run(home, func(t *testing.T) {
+			t.Setenv("ACDM_HOME", home)
+			code, out, err := runMCPConfig(t, "--client", "amp")
+			if err != nil || code != 0 {
+				t.Fatalf("code %d, err %v", code, err)
+			}
+			want := "amp mcp add acdm"
+			if home != "" {
+				want += " --env 'ACDM_HOME=" + strings.ReplaceAll(home, "'", `'\''`) + "'"
+			}
+			want += " -- '/opt/acdm bin/acdm' mcp\n"
+			if out != want {
+				t.Fatalf("out = %q, want %q", out, want)
+			}
+		})
+	}
+}
+
 func jsonAfter(t *testing.T, out, heading string) map[string]any {
 	t.Helper()
 	body, ok := strings.CutPrefix(out, heading+"\n")

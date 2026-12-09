@@ -27,6 +27,20 @@ relying on it.
 
 - **Local API.** The daemon binds to loopback (`127.0.0.1`) for the local API.
   It is not meant to be exposed on a network interface.
+- **Optional remote workers.** `acdm mcp serve` is a separate worker-only
+  listener, also bound to loopback. Publish only its `/mcp` endpoint through a
+  trusted same-host HTTPS proxy, never the local operator API. It requires a
+  bearer token of at least 32 bytes from a private regular file. Generate a
+  random credential; length alone does not provide entropy. The token identifies
+  one trusted single-owner worker pool, not individual agents: pool members can
+  inspect/cancel known pool asks and supersede asks in configured projects.
+  Callbacks and remote preferred handles cannot select code or human surfaces.
+  It provides no inbox, resolution, policy, mode or administrative tools.
+  Rotate the file and restart the gateway to revoke the old credential, then
+  update the credential saved in Amp. Do not log Authorization headers; put
+  per-account rate limits and access logs without credentials at the HTTPS
+  proxy. The gateway bounds bodies and concurrency but is not a public
+  multi-tenant service or an adversarial-worker sandbox.
 - **Answer tokens.** Each escalation delivery gets a 256-bit answer token. The
   token stops an eager asker agent from approving its own ask. It is **not** a
   defence against a hostile process running as the same OS user: such a process

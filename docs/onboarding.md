@@ -8,6 +8,10 @@ recommended default; use the default if your human has no preference.
 Read [docs/judges.md](judges.md) and [docs/front-door.md](front-door.md) when
 you reach steps 5 and 9. They are the detailed references.
 
+**Amp:** follow the steps below for a local install. For Amp threads on other
+machines or orbs, the daemon runs once on a durable host and Amp connects over
+HTTPS; see [the Amp guide](amp.md).
+
 ## 0. What you are setting up
 
 - `acdm` is a local daemon on this machine. Worker agents (asker agents) submit
@@ -30,13 +34,16 @@ you reach steps 5 and 9. They are the detailed references.
    another agent can read. This includes `resolve_command`, `answer_token`,
    and the contents of inbox files. Use them only in the command that
    consumes them.
-3. Do not edit global agent configuration (for example `~/.claude/settings.json`,
+3. Do not edit global agent configuration (for example `~/.config/amp/settings.json`, `~/.claude/settings.json`,
    `~/.claude.json`, `~/.codex/config.toml`, `AGENTS.md`, `CLAUDE.md`, skill
    directories) without telling your human what you will change. Show the
    change first when the file already exists.
 4. Never print the contents of `node.key`. Keep its permissions at 0600.
 5. At the end, report every file you created or changed (absolute path and
    what changed). Use the checklist in step 14.
+6. An acdm `auto_answer` never substitutes for explicit human approval required
+   by Amp permissions, organization policy, or task instructions. Obtain that
+   approval from the human through the required process.
 
 ## 1. Preflight
 
@@ -55,8 +62,8 @@ agent tools your human uses:
 ```sh
 command -v acdm || echo "acdm: not installed"
 command -v claude codex ollama || true
-command -v t3 hermes openclaw anx || true
-for d in ~/.claude ~/.codex ~/.cursor ~/.config/opencode ~/.gemini; do
+command -v amp t3 hermes openclaw anx || true
+for d in ~/.config/amp ~/.claude ~/.codex ~/.cursor ~/.config/opencode ~/.gemini; do
   [ -e "$d" ] && echo "found $d"
 done
 ```
@@ -64,7 +71,7 @@ done
 Record what you find. Use it in the next two callouts.
 
 > **Ask your human:** Which agent is your front door, the one you talk to
-> when acdm needs a decision? Options: T3 Code, Claude Code, Codex, Hermes,
+> when acdm needs a decision? Options: Amp, T3 Code, Claude Code, Codex, Hermes,
 > OpenClaw, Cursor, OpenCode, Gemini CLI, or a chat bot. Recommended: the
 > agent you are running in right now, if it is one of these. Remember the
 > answer; you will wire it in step 9.
@@ -269,6 +276,9 @@ attempts = 2
 Codex and Ollama blocks, the fallback order, env, per-project overrides and
 custom judge wrappers are in [docs/judges.md](judges.md).
 
+Amp can be an asker or front door, but not a judge. No tool-disabled,
+read-only Amp runner has been verified for this integration.
+
 > **Ask your human:** Which judge CLI should decide routine asks? Recommended:
 > the fastest cheap model you already pay for (Claude haiku, or the default
 > Codex model), with a second CLI as fallback. Use a local model only if no
@@ -460,6 +470,7 @@ MCP server (or the CLI) and the skill.
 **MCP server.** Print the exact command or snippet for each tool:
 
 ```sh
+acdm mcp config --client amp
 acdm mcp config --client claude-code
 acdm mcp config --client codex
 acdm mcp config --client cursor
@@ -469,9 +480,21 @@ acdm mcp config --client json
 ```
 
 `acdm mcp config` prints a command or a JSON snippet. Apply the one for each
-tool your human uses. For Claude Code and Codex the output is a command to
+tool your human uses. For Amp, Claude Code, and Codex the output is a command to
 run; for the others it is a JSON block to add to the named file. Record each
 config file you change.
+
+**Amp, same machine.** The output has this form, with `--env ACDM_HOME=...`
+only when it is set:
+
+```sh
+amp mcp add acdm --env ACDM_HOME=/absolute/acdm-home -- /absolute/acdm mcp
+```
+
+Printing it changes nothing. Running it edits Amp's settings: show your human
+the change and the settings scope first (`amp mcp add --help`), and do not
+overwrite an existing `acdm` entry. For Amp threads that do not run on this
+machine, use `acdm mcp serve` from [the Amp guide](amp.md) instead.
 
 The output embeds the absolute path of the `acdm` binary you ran, and
 `ACDM_HOME` if it is set. Run `acdm mcp config` from the install you want the
@@ -492,6 +515,10 @@ git clone --depth 1 https://github.com/Git-on-my-level/agent-condom.git "$ACDM_S
 
 - Claude Code: `~/.claude/skills/acdm/`
 - Codex: `~/.codex/skills/acdm/` (or `~/.agents/skills/acdm/`)
+- Amp: install the existing `skills/acdm/` through Amp's skill installation
+  workflow after reviewing the destination with your human. Do not create a
+  separate Amp asker skill. Amp reads `AGENTS.md`; merge any additional
+  instructions into the appropriate file rather than overwriting it.
 
 ```sh
 mkdir -p ~/.claude/skills/acdm && cp -R "$ACDM_SRC/skills/acdm/." ~/.claude/skills/acdm/
@@ -516,8 +543,11 @@ needs to see open escalations and record answers. Short version:
 
 - **Default (built-in inbox):** at the start of each conversation, and on each
   user turn, run `acdm inbox`. It lists open escalations with a resolve
-  command. Show the human each packet, and run the resolve command with the
-  human's choice.
+  command. Show the human each packet, wait for their actual response, then
+  run the resolve command with the human's choice.
+- **Amp:** use the instruction-based `AGENTS.md` integration in
+  [docs/front-door.md](front-door.md). Keep this front-door context separate
+  from worker asker sessions. Askers must not read tokens or resolve asks.
 - **Claude Code:** add the `SessionStart` and `UserPromptSubmit` hooks (JSON
   in [docs/front-door.md](front-door.md)). This only applies to the front door.
   See the warning there about other Claude Code sessions on the machine.
@@ -525,7 +555,7 @@ needs to see open escalations and record answers. Short version:
   see [docs/front-door.md](front-door.md) for the driver or channel options.
 
 Add the front-door block from `docs/front-door.md` to the front door's
-instructions file (for example `AGENTS.md` for Codex, `CLAUDE.md` for Claude
+instructions file (for example `AGENTS.md` for Amp or Codex, `CLAUDE.md` for Claude
 Code). Do not add it to the asker skill.
 
 ## 10. Smoke test

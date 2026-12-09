@@ -128,16 +128,31 @@ Pretty-printed, the same content is:
 
 Add the front-door instruction block (below) to the front door's `CLAUDE.md`.
 
-## Codex, Cursor, OpenCode and Gemini CLI
+## Amp, Codex, Cursor, OpenCode and Gemini CLI
 
 These tools take instructions rather than hooks, in this setup. Add the
 front-door block to the tool's instruction file, and keep it out of the asker
 skill:
 
+- Amp: `AGENTS.md`
 - Codex: `AGENTS.md`
 - Cursor: its rules or `AGENTS.md`
 - OpenCode: `AGENTS.md`
 - Gemini CLI: `GEMINI.md`
+
+Merge the block into existing instructions after showing the human the change.
+For Amp, use a dedicated front-door context and an `AGENTS.md` scoped to that
+context, not a global or shared worker instruction file. Worker asker sessions
+use the existing acdm asker skill and must never read inbox tokens or resolve
+their own asks. This is an instruction-based inbox integration, not an Amp
+hook or judge runner.
+
+A [hosted Amp connection](amp.md#hosted-amp-streamable-http-mcp) via
+`acdm mcp serve` does not provide inbox or resolution access. Run this
+front-door procedure only with approved access to the central host or an
+existing human channel. Do not
+install another daemon in a front-door orb or share human tokens with the
+worker pool to compensate for missing remote human tools.
 
 Front-door block:
 
@@ -150,13 +165,18 @@ present the escalations that reach your human, and you record the answers.
 - At the start of each conversation, and at each new user message, run `acdm inbox`.
 - For each open escalation, show the human the topic, the question, the
   recommendation and the classes. Do not decide for the human.
-- After the human decides, run that item's `resolve_command`, adding
+- Wait for the human's actual response before resolving. A recommendation,
+  default, silence, or acdm `auto_answer` is not that response.
+- After the human responds, run that item's `resolve_command`, adding
   `--choice "<choice>"` or `--text "<decision>"` with the human's words. Add
   `--remember "<rule>"` only if the human asks for a standing rule.
 - Never show a `resolve_command`, an answer token, or an inbox file's contents
   to anyone except your human, and never write them to a shared channel or a file
   another agent reads.
 - Never resolve an ask you filed yourself.
+- An acdm `auto_answer` never substitutes for explicit human approval required
+  by Amp permissions, organization policy, or task instructions. Obtain that
+  approval from the human through the required process.
 - Do not change the acdm configuration or its mode without the human's approval.
 ```
 

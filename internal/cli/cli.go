@@ -169,8 +169,11 @@ func (c command) run(ctx context.Context, name string, args []string) (int, erro
 		if len(args) > 0 && args[0] == "config" {
 			return c.mcpConfig(args[1:])
 		}
+		if len(args) > 0 && args[0] == "serve" {
+			return c.mcpServe(ctx, args[1:])
+		}
 		if len(args) != 0 {
-			return 2, errors.New("usage: acdm mcp | acdm mcp config [--client NAME]")
+			return 2, errors.New("usage: acdm mcp | acdm mcp config [--client NAME] | acdm mcp serve --origin HTTPS_ORIGIN --token-file FILE")
 		}
 		client, err := c.client()
 		if err != nil {

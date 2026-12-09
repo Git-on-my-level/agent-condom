@@ -30,7 +30,7 @@ agent-condom is protection for your attention, not a replacement for your judgme
 
 ## Let your agent set it up
 
-Paste this into the agent you already use (Claude Code, Codex, T3 Code, Hermes, or similar):
+Paste this into the agent you already use (Amp, Claude Code, Codex, T3 Code, Hermes, or similar):
 
 > Set up agent-condom for me by following https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md
 
@@ -56,7 +56,11 @@ acdm doctor                              # ok / warn / failed checks
 acdm mcp config --client claude-code     # prints the command that wires Claude Code to acdm
 ```
 
-New installs start in `shadow` mode: asks are judged and recorded but never delivered. Run `acdm mode default live` once `acdm report` looks right.
+New installs start in `shadow` mode: asks are judged and recorded but never delivered. Run `acdm mode default live` only with your human's explicit approval, once `acdm report` looks right.
+
+**Amp:** `acdm mcp config --client amp` prints the `amp mcp add` command for a local install. For Amp threads on other machines or orbs, run `acdm mcp serve` on the daemon host behind HTTPS and add it as a Remote MCP server. See [Amp setup](docs/amp.md).
+
+An acdm `auto_answer` never substitutes for explicit human approval required by Amp permissions, organization policy, or task instructions.
 
 ## What an ask looks like
 
@@ -96,7 +100,7 @@ The **front-door agent** is the one agent a human actually talks to. Every other
 
 Surfaces it can use:
 
-- **Built-in inbox.** Escalations land as files that any agent reads with `acdm inbox`. `--hook` prints nothing when the inbox is empty, which suits SessionStart hooks and heartbeats. An optional `notify` command runs on each new delivery.
+- **Built-in inbox.** Escalations land as files that the designated front-door agent reads with `acdm inbox`. `--hook` prints nothing when the inbox is empty, which suits SessionStart hooks and heartbeats. An optional `notify` command runs on each new delivery.
 - **Built-in drivers.** `t3` (T3 Code) and `anx`.
 - **Push.** `exec` and webhook drivers, with contrib presets for Slack, Telegram and Discord.
 

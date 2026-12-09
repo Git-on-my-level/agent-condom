@@ -5,7 +5,7 @@ description: Ask your human firewall (acdm) before destructive, credential, spen
 
 # acdm: human firewall
 
-acdm (`agent-condom`) decides routine asks itself. It escalates only reserved classes, and it delivers those to the human's front-door agent. Use it instead of stopping to ask the human directly.
+acdm (`agent-condom`) decides routine asks itself. It escalates only reserved classes, and it delivers those to the human's front-door agent. Use it instead of stopping to ask the human directly, except where an explicit human approval is mandatory under your tool permissions, task instructions or organisation policy. An acdm auto-answer does not satisfy that requirement; obtain the human's approval before acting and keep the existing permission controls enabled.
 
 Reference files in this skill:
 - `references/envelope.md`: every envelope field, limits, pack evidence keys.
@@ -29,7 +29,9 @@ Do not ask:
 
 ## 2. How to ask
 
-Use the MCP tool `acdm_ask` if your tool list has it. Otherwise pipe a JSON envelope to the CLI:
+Use the MCP tool `acdm_ask` if your tool list has it, and `acdm_status` / `acdm_withdraw` for follow-up. If you reach acdm through a hosted MCP connection (`acdm mcp serve`) and it is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. A worker MCP connection provides no inbox or resolution access.
+
+Otherwise, on a machine with acdm installed, pipe a JSON envelope to the CLI:
 
 ```bash
 acdm ask --file - --wait 25s <<'EOF'
@@ -91,13 +93,13 @@ Exit codes from `acdm ask` (and `acdm await ID`):
 Rules:
 - **Never self-approve.** Do not run `acdm resolve`, and do not read answer tokens from inbox or delivery files. Only the front-door agent resolves asks.
 - **Exit 4 is not a yes.** Keep working on reversible things, then `acdm await <id>`. Do not poll in a tight loop.
-- **Reserved classes stay in acdm.** Do not contact the human directly about a reserved class when acdm is reachable. The one exception is exit 5 with a reversible action.
+- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. The one exception is exit 5 with a reversible action.
 - **Follow the human's words.** If the closed answer text differs from your recommendation, follow the answer.
 - **Record the outcome.** Note the escalation id and the decision in your report.
 
 ## 4. Front-door role
 
-Apply this section only if you are the agent the human talks to. Each human has one front-door agent. Every other agent is an asker.
+Apply this section only if you are the agent the human talks to and have approved access to the daemon host or an existing human channel. A shared Amp worker MCP connection alone does not grant this role or host access. Each human has one front-door agent. Every other agent is an asker.
 
 1. **Check the inbox.** Run `acdm inbox` at session start, on each turn where the human writes, and on any heartbeat you have. In a hook context, `acdm inbox --hook` prints a token-free summary; run `acdm inbox` for the full packets.
 2. **Present each item in plain words.** Say what is being asked, why it reached the human, your recommendation and the default if there is no answer. Do not quote tokens or resolve commands in the presentation.
@@ -120,9 +122,11 @@ acdm rule expire ID
 acdm eval --file ask.json [--no-judge]       # dry-run one judgment; writes nothing
 acdm replay --corpus DIR --config FILE --fail-on-leak   # leak test before a policy or judge change
 acdm withdraw ID                             # cancel an open ask you no longer need
-acdm mcp config --client claude-code|codex|cursor|opencode|gemini|json
+acdm mcp config --client claude-code|codex|amp|cursor|opencode|gemini|json
+acdm mcp serve --origin https://acdm.example.com --token-file /private/worker-token
 ```
 
 - Modes are `off`, `shadow` and `live`. New installs start in `shadow`: acdm judges and records, never delivers, and asks exit 6. Stay in shadow for several days and check `acdm report` before going live.
 - Run acdm as a service (`acdm service install`) so asks do not hit exit 5.
+- `acdm mcp serve` runs on the daemon's host, not on workers; Amp threads elsewhere connect to it as a Remote MCP server. See https://github.com/Git-on-my-level/agent-condom/blob/main/docs/amp.md
 - Setup guide: https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md
