@@ -162,6 +162,24 @@ func TestResolveRemember(t *testing.T) {
 	}
 }
 
+func TestResolveRemembersByDefault(t *testing.T) {
+	t.Setenv("ACDM_ANSWER_TOKEN", "environment-credential")
+	f := &fakeClient{}
+	code, _, stderr := run(t, []string{"resolve", "node-1", "--text", "Proceed"}, "", cli.Deps{Client: f})
+	if code != 0 || f.decision.Remember != types.RememberAuto {
+		t.Fatalf("default resolve = %d, %s, req %+v", code, stderr, f.decision)
+	}
+	f = &fakeClient{}
+	code, _, stderr = run(t, []string{"resolve", "node-1", "--text", "Proceed", "--no-remember"}, "", cli.Deps{Client: f})
+	if code != 0 || f.decision.Remember != "" {
+		t.Fatalf("--no-remember resolve = %d, %s, req %+v", code, stderr, f.decision)
+	}
+	code, _, _ = run(t, []string{"resolve", "node-1", "--text", "Proceed", "--no-remember", "--remember", "x"}, "", cli.Deps{Client: &fakeClient{}})
+	if code != 2 {
+		t.Fatalf("conflicting remember flags = %d, want 2", code)
+	}
+}
+
 type replayRuntime struct {
 	cli.Runtime
 }

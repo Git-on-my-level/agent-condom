@@ -88,17 +88,32 @@ type JudgeRunner struct {
 type AlertsConfig struct {
 	Chain   []string `toml:"chain" json:"chain"`
 	RepeatH int      `toml:"repeat_h" json:"repeat_h"`
+	// OutOfBand carries alerts about the delivery path itself (an exhausted
+	// delivery chain). It defaults to Chain. Point it at a surface that does
+	// not share a failure mode with the human channels it reports on.
+	OutOfBand []string `toml:"out_of_band" json:"out_of_band,omitempty"`
+	// UndeliverableRequeue lists the waits, in Go duration syntax, before an
+	// exhausted delivery chain is tried again. Each round sends an out-of-band
+	// alert. When every round is spent the escalation closes undeliverable.
+	// Empty keeps the old behavior: close on the first exhaustion.
+	UndeliverableRequeue []string `toml:"undeliverable_requeue" json:"undeliverable_requeue,omitempty"`
 }
 
 // ChannelConfig declares a driver, its home, and its caps. AckTimeout uses Go
 // duration syntax. Options are passed through as driver-specific JSON fields.
 type ChannelConfig struct {
-	Home       string         `toml:"home" json:"home"`
-	Driver     string         `toml:"driver" json:"driver"`
-	Argv       []string       `toml:"argv" json:"argv,omitempty"`
-	MaxOpen    int            `toml:"max_open" json:"max_open,omitempty"`
-	MaxPer24H  int            `toml:"max_per_24h" json:"max_per_24h,omitempty"`
-	AckTimeout string         `toml:"ack_timeout" json:"ack_timeout,omitempty"`
+	Home       string   `toml:"home" json:"home"`
+	Driver     string   `toml:"driver" json:"driver"`
+	Argv       []string `toml:"argv" json:"argv,omitempty"`
+	MaxOpen    int      `toml:"max_open" json:"max_open,omitempty"`
+	MaxPer24H  int      `toml:"max_per_24h" json:"max_per_24h,omitempty"`
+	AckTimeout string   `toml:"ack_timeout" json:"ack_timeout,omitempty"`
+	// StaleAfter (Go duration) ages a delivered escalation that is still open
+	// on this channel: it is re-delivered on StaleChain and, once that
+	// succeeds, withdrawn here so the channel's open slot is freed.
+	StaleAfter string `toml:"stale_after" json:"stale_after,omitempty"`
+	// StaleChain is the ordered fallback used when StaleAfter elapses.
+	StaleChain []string       `toml:"stale_chain" json:"stale_chain,omitempty"`
 	Options    map[string]any `toml:"options" json:"options,omitempty"`
 }
 

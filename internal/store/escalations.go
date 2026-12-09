@@ -292,6 +292,12 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		var precedent *types.Precedent
 		if rule := strings.TrimSpace(answer.Remember); rule != "" {
 			days := answer.RememberDays
+			if rule == types.RememberAuto {
+				rule = autoPrecedentText(e, answer)
+				if days == 0 {
+					days = types.AutoRememberDays
+				}
+			}
 			if days < 0 {
 				return errors.New("remember days must be positive")
 			}
@@ -347,4 +353,31 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 	}
 	withdraw, err := listWithdrawals(ctx, tx, e.ID)
 	return Transition{Escalation: e, Withdraw: withdraw}, err
+}
+
+// autoPrecedentText states what a human decided on one escalation so later
+// judges can reuse it for the same kind of ask.
+func autoPrecedentText(e types.Escalation, answer Resolution) string {
+	question := strings.Join(strings.Fields(e.Envelope.Question), " ")
+	if runes := []rune(question); len(runes) > 280 {
+		question = string(runes[:280]) + "…"
+	}
+	decision := strings.TrimSpace(answer.Text)
+	if choice := strings.TrimSpace(answer.Choice); choice != "" {
+		if decision != "" {
+			decision = choice + ": " + decision
+		} else {
+			decision = choice
+		}
+	}
+	by := strings.TrimSpace(answer.By)
+	if by == "" {
+		by = "a human"
+	}
+	topic := ""
+	if e.Judged != nil && strings.TrimSpace(e.Judged.Topic) != "" {
+		topic = " (" + strings.TrimSpace(e.Judged.Topic) + ")"
+	}
+	return fmt.Sprintf("Prior human decision on %s%s: asked %q; %s decided %q. Apply only to the same kind of request.",
+		e.ID, topic, question, by, decision)
 }

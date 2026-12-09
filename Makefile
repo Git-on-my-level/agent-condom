@@ -8,7 +8,7 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=$(VERSION)' -o build/acdm ./cmd/acdm
 
 install:
-	go install ./cmd/acdm
+	go install -ldflags '-X main.version=$(VERSION)' ./cmd/acdm
 
 test:
 	go test -race ./...

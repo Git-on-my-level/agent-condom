@@ -172,6 +172,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 		e.recoverWithdrawals(ctx),
 		e.expire(ctx),
 		e.poll(ctx),
+		e.ageStale(ctx),
 		e.work(ctx),
 		e.runCallbacks(ctx),
 		e.syncBreakerAlerts(ctx),

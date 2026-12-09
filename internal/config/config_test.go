@@ -186,6 +186,29 @@ func TestValidate(t *testing.T) {
 		{"invalid global detector regex", func(c *config.Config) {
 			c.Classes = map[string]config.ClassConfig{"review": {Detect: []config.Detector{{Exempt: []string{"["}}}}}
 		}, "class.review.detect[0]"},
+		{"valid requeue and aging", func(c *config.Config) {
+			c.Alerts.OutOfBand = []string{"wildcard"}
+			c.Alerts.UndeliverableRequeue = []string{"30m", "2h"}
+			ch := c.Channels["remote"]
+			ch.StaleAfter, ch.StaleChain = "24h", []string{"wildcard"}
+			c.Channels["remote"] = ch
+		}, ""},
+		{"bad requeue duration", func(c *config.Config) {
+			c.Alerts.UndeliverableRequeue = []string{"soon"}
+		}, "alerts.undeliverable_requeue[0]"},
+		{"out of band tail on peer", func(c *config.Config) {
+			c.Alerts.OutOfBand = []string{"remote"}
+		}, "alerts.out_of_band: R2"},
+		{"stale chain without duration", func(c *config.Config) {
+			ch := c.Channels["remote"]
+			ch.StaleChain = []string{"wildcard"}
+			c.Channels["remote"] = ch
+		}, "channel.remote.stale_after"},
+		{"stale chain loops to itself", func(c *config.Config) {
+			ch := c.Channels["wildcard"]
+			ch.StaleAfter, ch.StaleChain = "1h", []string{"wildcard"}
+			c.Channels["wildcard"] = ch
+		}, "must not include the channel itself"},
 		{"invalid project prerequisite regex", func(c *config.Config) {
 			p := c.Projects["project-alpha"]
 			p.Prereqs = map[string]config.PrereqConfig{"summary": {TextRegex: "("}}

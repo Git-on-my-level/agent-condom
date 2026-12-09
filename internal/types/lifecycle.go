@@ -213,6 +213,14 @@ type PendingAnswer struct {
 	ForwardedAt  *time.Time `json:"forwarded_at,omitempty"`
 }
 
+// RememberAuto asks the resolving node to record the answered decision as a
+// precedent built from the escalation itself. `acdm resolve` sends it unless
+// --no-remember or an explicit --remember text is given.
+const RememberAuto = "@auto"
+
+// AutoRememberDays is the lifetime of an automatically recorded precedent.
+const AutoRememberDays = 30
+
 // Precedent is a standing rule associated with a project and its classes.
 type Precedent struct {
 	ID        string     `json:"id"`

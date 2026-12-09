@@ -155,8 +155,9 @@ func (c command) resolve(ctx context.Context, args []string) (int, error) {
 	flags.StringVar(&req.Text, "text", "", "decision text")
 	flags.StringVar(&req.Text, "decision", "", "decision text")
 	flags.StringVar(&req.By, "by", "", "answer author")
-	flags.StringVar(&req.Remember, "remember", "", "standing precedent text")
+	flags.StringVar(&req.Remember, "remember", "", "standing precedent text (default: record this decision as a precedent)")
 	flags.IntVar(&req.RememberDays, "remember-days", 0, "precedent lifetime in days")
+	noRemember := flags.Bool("no-remember", false, "do not record this decision as a precedent")
 	if err := parse(flags, args, 1, 1, "resolve ID [--token TOKEN] (--choice CHOICE | --text TEXT)"); err != nil {
 		return 2, err
 	}
@@ -170,8 +171,14 @@ func (c command) resolve(ctx context.Context, args []string) (int, error) {
 	if strings.TrimSpace(req.Choice) == "" && strings.TrimSpace(req.Text) == "" {
 		return 2, errors.New("resolve requires --choice or --text")
 	}
-	if req.RememberDays < 0 || (req.RememberDays > 0 && strings.TrimSpace(req.Remember) == "") {
-		return 2, errors.New("--remember-days requires --remember and a positive number of days")
+	if *noRemember && (strings.TrimSpace(req.Remember) != "" || req.RememberDays != 0) {
+		return 2, errors.New("--no-remember cannot be combined with --remember or --remember-days")
+	}
+	if req.RememberDays < 0 {
+		return 2, errors.New("--remember-days must be a positive number of days")
+	}
+	if !*noRemember && strings.TrimSpace(req.Remember) == "" {
+		req.Remember = types.RememberAuto
 	}
 	client, err := c.client()
 	if err != nil {

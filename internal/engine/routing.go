@@ -58,14 +58,81 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 	if err != nil || current.Closed != nil {
 		return err
 	}
-	alert := AlertNotification{ID: item.ID + ":undeliverable", Condition: "undeliverable", Packet: current}
-	if err := e.notify(ctx, alert); err != nil {
+	if requeued, err := e.requeueUndeliverable(ctx, current, chain); requeued || err != nil {
 		return err
 	}
+	alert := AlertNotification{ID: item.ID + ":undeliverable", Condition: "undeliverable", Packet: current}
+	if err := e.notifyChain(ctx, e.outOfBandChain(), alert); err != nil {
+		return err
+	}
+	_ = e.db.DeleteKV(ctx, requeueKey(item.ID))
 	_, err = e.close(ctx, item.ID, types.ClosedInfo{
 		State: types.ClosedUndeliverable, Reason: "delivery chain exhausted",
 	})
 	return err
+}
+
+func requeueKey(id string) string { return "undeliverable-requeue:" + id }
+
+func (e *Engine) outOfBandChain() []string {
+	if chain := e.opts.Config.Alerts.OutOfBand; len(chain) > 0 {
+		return chain
+	}
+	return e.opts.Config.Alerts.Chain
+}
+
+// requeueUndeliverable re-arms an exhausted delivery chain after the next
+// configured wait instead of closing the escalation. It reports false once
+// every round is spent. The round alert is best effort: a broken alert path
+// must not stop the escalation from being retried.
+func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation, chain []string) (bool, error) {
+	waits := e.opts.Config.Alerts.UndeliverableRequeue
+	round := 0
+	raw, err := e.db.GetKV(ctx, requeueKey(item.ID))
+	switch {
+	case err == nil:
+		if round, err = strconv.Atoi(raw); err != nil {
+			return false, fmt.Errorf("requeue round for %s: %w", item.ID, err)
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return false, err
+	}
+	if round >= len(waits) {
+		return false, nil
+	}
+	wait, err := time.ParseDuration(waits[round])
+	if err != nil || wait <= 0 {
+		return false, fmt.Errorf("alerts.undeliverable_requeue[%d]: invalid duration %q", round, waits[round])
+	}
+	retry := e.opts.Clock.Now().Add(wait)
+	for i := range chain {
+		d, err := e.db.GetDelivery(ctx, item.ID+":delivery:"+strconv.Itoa(i))
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if d.Status != types.DeliveryFailed {
+			continue
+		}
+		d.Status, d.NextRetryAt = types.DeliveryPending, &retry
+		if err := e.db.RecordDelivery(ctx, d); err != nil {
+			return false, err
+		}
+	}
+	if err := e.db.SetKV(ctx, requeueKey(item.ID), strconv.Itoa(round+1)); err != nil {
+		return false, err
+	}
+	alert := AlertNotification{
+		ID: fmt.Sprintf("%s:undeliverable-requeue:%d", item.ID, round+1), Condition: "undeliverable_requeued",
+		Packet: item, Error: fmt.Sprintf("delivery chain exhausted; retry %d of %d at %s",
+			round+1, len(waits), retry.UTC().Format(time.RFC3339)),
+	}
+	if err := e.notifyChain(ctx, e.outOfBandChain(), alert); err != nil {
+		return true, fmt.Errorf("requeued %s, but its alert failed: %w", item.ID, err)
+	}
+	return true, nil
 }
 
 func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d types.Delivery, condition string) (types.DeliveryStatus, error) {
@@ -164,8 +231,12 @@ func (e *Engine) channelContext(ctx context.Context, channel string) (context.Co
 }
 
 func (e *Engine) notify(ctx context.Context, alert AlertNotification) error {
+	return e.notifyChain(ctx, e.opts.Config.Alerts.Chain, alert)
+}
+
+func (e *Engine) notifyChain(ctx context.Context, chain []string, alert AlertNotification) error {
 	var all error
-	for _, channel := range e.opts.Config.Alerts.Chain {
+	for _, channel := range chain {
 		callCtx, cancel := e.channelContext(ctx, channel)
 		err := e.router.Alert(callCtx, channel, alert)
 		cancel()

@@ -40,6 +40,7 @@ type fakeRouter struct {
 	delivered    []deliveryCall
 	withdrawn    []string
 	alerts       []engine.AlertNotification
+	alertChans   []string
 	deliverErr   map[string]error
 	findErr      map[string]error
 	deferChannel map[string]bool
@@ -67,8 +68,9 @@ func (r *fakeRouter) Withdraw(_ context.Context, _ string, req types.WithdrawReq
 	return r.withdrawErr
 }
 
-func (r *fakeRouter) Alert(_ context.Context, _ string, req engine.AlertNotification) error {
+func (r *fakeRouter) Alert(_ context.Context, channel string, req engine.AlertNotification) error {
 	r.alerts = append(r.alerts, req)
+	r.alertChans = append(r.alertChans, channel)
 	return r.alertErr
 }
 
