@@ -61,6 +61,12 @@ and this project uses semantic versioning once it reaches v1.
 - MCP tools are renamed to `acdm_ask`, `acdm_status` and `acdm_withdraw`. The
   `gatekeeper_*` names still work when called but are no longer listed.
 
+### Fixed
+
+- The default judge estimates missing cloud and vendor costs to classify spend.
+  Requests missing configured evidence for a judge-added class bounce to the
+  asker, including repeated submissions and asks marked `human_gate`.
+
 ## Earlier history
 
 Pre-release development, not published as tagged releases:

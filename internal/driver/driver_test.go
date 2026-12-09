@@ -234,10 +234,13 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 		switch {
 		case args[0] == "ask" && args[1] != "withdraw":
 			asks++
-			for _, flag := range []string{"--recommend", "Proceed", "--impact", "Affects one workflow.", "--alt", "Hold", "--review-link", "Subject=https://example.com/review"} {
+			for _, flag := range []string{"--recommend", "Proceed", "--impact", "Affects one workflow.", "--alt", "Hold", "--again", "--review-link", "Subject=https://example.com/review"} {
 				if !slices.Contains(args, flag) {
 					t.Errorf("%q missing from %v", flag, args)
 				}
+			}
+			if slices.Contains(args, "--why-different") {
+				t.Errorf("unsupported --why-different flag present in %v", args)
 			}
 			for i, arg := range args {
 				if arg == "--details" && (!hasMarker(args[i+1], "delivery-item") ||
@@ -301,6 +304,28 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 	}
 	if err := d.Withdraw(ctx, types.WithdrawRequest{Handle: delivered.Handle, Reason: "Superseded"}); err != nil || withdrawn != delivered.Handle {
 		t.Fatalf("Withdraw = %v, handle %q", err, withdrawn)
+	}
+}
+
+func TestANXInvalidFlagsIsPermanentAndSurfacesError(t *testing.T) {
+	run := func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+		return []byte(`{"ok":false,"error":{"code":"invalid_flags","message":"flag provided but not defined: -why-different","retryable":true}}`), nil
+	}
+	d, err := NewDriver(config.ChannelConfig{Driver: "anx", Options: map[string]any{
+		"workspace": "sample", "identity": "gatekeeper",
+	}}, Dependencies{Runner: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Deliver(context.Background(), types.DeliverRequest{
+		DeliveryID: "delivery-item",
+		Envelope:   types.Envelope{Question: "Test question"},
+	})
+	if !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("expected ErrPermanent for invalid_flags, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "invalid_flags") || !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Fatalf("expected error code and message surfaced, got %v", err)
 	}
 }
 
@@ -404,5 +429,119 @@ func TestT3DriverLedgerWriteFailureIsVisible(t *testing.T) {
 	})
 	if !errors.Is(err, types.ErrTransient) || sendCalled {
 		t.Fatalf("expected ErrTransient without calling t3 send, got err=%v sendCalled=%v", err, sendCalled)
+	}
+}
+
+func TestT3DriverSleepGateSkipsDeliveryWhenAsleepAndFailsOpen(t *testing.T) {
+	const gateCmd = "/fake/focus-gate"
+	cases := []struct {
+		name       string
+		gateOut    string
+		gateErr    error
+		notif      bool
+		exist      string
+		wantPerm   bool
+		wantT3Call bool
+	}{
+		{
+			name:       "asleep falls through permanently without invoking t3",
+			gateOut:    `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}`,
+			wantPerm:   true,
+			wantT3Call: false,
+		},
+		{
+			name:       "awake delivers normally",
+			gateOut:    "",
+			wantPerm:   false,
+			wantT3Call: true,
+		},
+		{
+			name:       "gate error fails open",
+			gateErr:    errors.New("ssh unreachable"),
+			wantPerm:   false,
+			wantT3Call: true,
+		},
+		{
+			name:       "notification bypasses sleep gate",
+			gateOut:    `{"hookSpecificOutput":{"permissionDecision":"deny"}}`,
+			notif:      true,
+			wantPerm:   false,
+			wantT3Call: true,
+		},
+		{
+			name:       "existing handle bypasses sleep gate",
+			gateOut:    `{"hookSpecificOutput":{"permissionDecision":"deny"}}`,
+			exist:      "thr-existing",
+			wantPerm:   false,
+			wantT3Call: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t3Called := false
+			run := func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+				if argv[0] == gateCmd {
+					return []byte(tc.gateOut), tc.gateErr
+				}
+				t3Called = true
+				switch argv[2] {
+				case "list":
+					if tc.exist != "" {
+						return []byte(`[{"threadId":"thr-existing","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-existing"}]`), nil
+					}
+					return []byte(`[]`), nil
+				case "start", "send":
+					return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
+				default:
+					return nil, nil
+				}
+			}
+			chCfg := config.ChannelConfig{
+				Driver:  "t3",
+				Options: map[string]any{"project": "demo", "sleep_gate_cmd": gateCmd},
+			}
+			d, err := NewDriver(chCfg, Dependencies{Runner: run})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := d.Deliver(context.Background(), types.DeliverRequest{
+				DeliveryID:     "d-1",
+				Notification:   tc.notif,
+				ExistingHandle: tc.exist,
+				Envelope:       types.Envelope{Question: "Proceed?", Subject: &types.Subject{Key: "TASK-1"}},
+			})
+			if tc.wantPerm {
+				if !errors.Is(err, types.ErrPermanent) {
+					t.Fatalf("expected ErrPermanent, got res=%+v err=%v", res, err)
+				}
+			} else if err != nil || res.Status != types.DeliveryDelivered {
+				t.Fatalf("expected delivered, got res=%+v err=%v", res, err)
+			}
+			if t3Called != tc.wantT3Call {
+				t.Fatalf("t3Called=%v want=%v", t3Called, tc.wantT3Call)
+			}
+		})
+	}
+}
+
+func TestT3DriverOpenCountIsolatesByTitlePrefix(t *testing.T) {
+	run := func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		return []byte(`[
+			{"threadId":"t1","title":"[DECIDE] Gate 1 (SCA-1)"},
+			{"threadId":"t2","title":"[DECIDE] Gate 2 (SCA-2)"},
+			{"threadId":"t3","title":"[UI] PR #42 (omi#42)"}
+		]`), nil
+	}
+	d, err := NewDriver(config.ChannelConfig{Driver: "t3", Options: map[string]any{"project": "demo"}}, Dependencies{Runner: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := d.OpenCount(context.Background(), types.OpenCountRequest{})
+	if err != nil || dec.Open != 2 {
+		t.Fatalf("default [DECIDE] OpenCount = %+v, %v; want 2", dec, err)
+	}
+	ui, err := d.OpenCount(context.Background(), types.OpenCountRequest{Options: map[string]any{"title_prefix": "[UI]"}})
+	if err != nil || ui.Open != 1 {
+		t.Fatalf("[UI] OpenCount = %+v, %v; want 1", ui, err)
 	}
 }

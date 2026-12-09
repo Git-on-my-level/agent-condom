@@ -14,6 +14,9 @@ const (
 	OutcomeEscalate   Outcome = "escalate"
 )
 
+// GuardMissingPrerequisites marks a bounce required by the configured policy.
+const GuardMissingPrerequisites = "reserved-class request lacks prerequisites"
+
 // Urgency determines the routing rules and delivery priority.
 type Urgency string
 
@@ -30,18 +33,27 @@ const (
 	SourceRules JudgeSource = "rules"
 )
 
+// ClassRemoval is a judge-declared removal of a deterministic class. Evidence
+// must quote the request facts that exempt the class; an entry without it is
+// ignored so wording alone never waives a class.
+type ClassRemoval struct {
+	Class    string `json:"class"`
+	Evidence string `json:"evidence"`
+}
+
 // JudgeOutput is the decision object emitted by an external judge before the
 // guard matrix applies. Preserve the original JSON separately for replay.
 type JudgeOutput struct {
-	Outcome        Outcome  `json:"outcome"`
-	Classes        []string `json:"classes,omitempty"`
-	Missing        []string `json:"missing,omitempty"`
-	Decision       string   `json:"decision,omitempty"`
-	Recommendation string   `json:"recommendation,omitempty"`
-	Reasoning      string   `json:"reasoning,omitempty"`
-	Topic          string   `json:"topic,omitempty"`
-	BlockingNow    bool     `json:"blocking_now,omitempty"`
-	PrecedentIDs   []string `json:"precedent_ids,omitempty"`
+	Outcome        Outcome        `json:"outcome"`
+	Classes        []string       `json:"classes,omitempty"`
+	ClassesRemoved []ClassRemoval `json:"classes_removed,omitempty"`
+	Missing        []string       `json:"missing,omitempty"`
+	Decision       string         `json:"decision,omitempty"`
+	Recommendation string         `json:"recommendation,omitempty"`
+	Reasoning      string         `json:"reasoning,omitempty"`
+	Topic          string         `json:"topic,omitempty"`
+	BlockingNow    bool           `json:"blocking_now,omitempty"`
+	PrecedentIDs   []string       `json:"precedent_ids,omitempty"`
 }
 
 // Judged preserves the guarded decision alongside the raw judge attempt so
@@ -52,6 +64,7 @@ type Judged struct {
 	Outcome         Outcome         `json:"outcome"`
 	Urgency         Urgency         `json:"urgency"`
 	Classes         []string        `json:"classes,omitempty"`
+	ClassesRemoved  []string        `json:"classes_removed,omitempty"`
 	Missing         []string        `json:"missing,omitempty"`
 	Decision        string          `json:"decision,omitempty"`
 	Recommendation  string          `json:"recommendation,omitempty"`
@@ -225,14 +238,15 @@ type AlertRecord struct {
 // CorpusEntry is one JSONL record used for reporting and deterministic replay.
 // Decision is the guarded outcome. Answer text is recorded in Judged.Decision.
 type CorpusEntry struct {
-	Route       *string         `json:"route,omitempty"` // Nil in receipts without a known route.
-	EvaluatedAt *time.Time      `json:"evaluated_at,omitempty"`
-	Envelope    Envelope        `json:"envelope"`
-	JudgeRaw    json.RawMessage `json:"judge_raw,omitempty"`
-	Decision    Outcome         `json:"decision"`
-	Classes     []string        `json:"classes"`
-	Urgency     Urgency         `json:"urgency"`
-	Missing     []string        `json:"missing"`
+	Route          *string         `json:"route,omitempty"` // Nil in receipts without a known route.
+	EvaluatedAt    *time.Time      `json:"evaluated_at,omitempty"`
+	Envelope       Envelope        `json:"envelope"`
+	JudgeRaw       json.RawMessage `json:"judge_raw,omitempty"`
+	Decision       Outcome         `json:"decision"`
+	Classes        []string        `json:"classes"`
+	ClassesRemoved []string        `json:"classes_removed,omitempty"`
+	Urgency        Urgency         `json:"urgency"`
+	Missing        []string        `json:"missing"`
 }
 
 // PeerHealth is the response to the peer health endpoint.

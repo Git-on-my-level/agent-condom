@@ -19,7 +19,11 @@ type Analysis struct {
 	DefaultHolds bool     `json:"default_holds"`
 	P0           bool     `json:"p0"`
 
-	enabled map[string]bool
+	policy Policy
+	// hard marks classes a judge can never remove: classes the request itself
+	// claimed, and classes matched by a structural detector (kind, field, or
+	// money threshold). Only keyword-regex detections are removable.
+	hard map[string]bool
 }
 
 type prerequisite struct {
@@ -71,7 +75,7 @@ func (p prerequisite) satisfied(e types.Envelope, text string) bool {
 // Analyze applies enabled detectors, adds enabled claimed classes, and
 // checks each applicable prerequisite once.
 func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
-	text := strings.Join([]string{e.Question, e.Default, e.Recommendation}, " ")
+	text := envelopeText(e)
 	p0 := e.P0 || matches(p.p0, text)
 	decision := e.EffectiveKind() == types.DefaultKind
 	sure := p0 || slices.Contains(p.blockingKinds, e.EffectiveKind())
@@ -82,26 +86,61 @@ func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
 		BlockingSure: sure,
 		DeadlineSoon: sure || e.Deadline != nil && e.Deadline.Sub(now) <= p.window,
 		DefaultHolds: decision && matches(p.hold, e.Default),
-		enabled:      p.enabled,
+		policy:       p,
 	}
-	checked := make(map[string]bool)
 	for _, class := range p.classes {
-		if !slices.Contains(e.ClassesClaimed, class.Name) &&
-			!slices.ContainsFunc(class.detectors, func(d detector) bool { return d.matches(e, text) }) {
+		claimed := slices.Contains(e.ClassesClaimed, class.Name)
+		structural := false
+		detected := claimed
+		for _, d := range class.detectors {
+			if d.matches(e, text) {
+				detected = true
+				structural = structural || d.kind != "regex"
+			}
+		}
+		if !detected {
 			continue
 		}
 		a.Classes = append(a.Classes, class.Name)
-		if !decision || p0 {
+		if claimed || structural {
+			if a.hard == nil {
+				a.hard = make(map[string]bool)
+			}
+			a.hard[class.Name] = true
+		}
+	}
+	if !p0 && checksDetectedPrerequisites(e) {
+		a.Missing = p.missingPrerequisites(e, text, a.Classes)
+	}
+	return a
+}
+
+func checksDetectedPrerequisites(e types.Envelope) bool {
+	kind := e.EffectiveKind()
+	return kind == types.DefaultKind || kind == "human_gate"
+}
+
+func envelopeText(e types.Envelope) string {
+	return strings.Join([]string{e.Question, e.Default, e.Recommendation}, " ")
+}
+
+func (p Policy) missingPrerequisites(e types.Envelope, text string, classes []string) []string {
+	missing := []string{}
+	checked := make(map[string]bool)
+	for _, class := range p.classes {
+		if !slices.Contains(classes, class.Name) {
 			continue
 		}
 		for _, name := range class.requires {
-			if !checked[name] {
-				checked[name] = true
-				if rule := p.prereqs[name]; !rule.satisfied(e, text) {
-					a.Missing = append(a.Missing, rule.message)
-				}
+			if checked[name] {
+				continue
+			}
+			checked[name] = true
+			rule := p.prereqs[name]
+			if !rule.satisfied(e, text) {
+				missing = append(missing, rule.message)
 			}
 		}
 	}
-	return a
+	return missing
 }

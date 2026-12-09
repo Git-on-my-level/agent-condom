@@ -237,6 +237,214 @@ func TestStructuredPrerequisitesAndDeclaredJudgeClasses(t *testing.T) {
 	}
 }
 
+func TestRestoreSpendPrerequisites(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	const (
+		restore = "I recommend restoring the 5291 GiB Firestore database:\n" +
+			"```sh\ngcloud firestore databases restore --destination-database=restore-copy\n```\nRollback is isolated to the copy."
+		cost     = "the cost: USD per day for recurring spend, or the one-time amount"
+		auto     = types.OutcomeAutoAnswer
+		bounce   = types.OutcomeBounce
+		escalate = types.OutcomeEscalate
+	)
+	wantCost := []string{cost}
+	judgeAddsSpend := &types.JudgeOutput{
+		Outcome: escalate, Classes: []string{"spend"}, Reasoning: "Estimated $950 one-time and $26/day.",
+	}
+	for _, tc := range []struct {
+		name, kind, price string
+		p0                bool
+		claimed           []string
+		raw               *types.JudgeOutput
+		outcome           types.Outcome
+		missing           []string
+	}{
+		{"unpriced decision", "", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced human gate", "human_gate", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced custom kind", "custom_gate", "", false, nil, judgeAddsSpend, bounce, wantCost},
+		{"unpriced claimed human gate", "human_gate", "", false, []string{"spend"}, nil, bounce, wantCost},
+		{"priced restore", "", "$950 one-time, $26/day", false, nil, judgeAddsSpend, escalate, nil},
+		{"priced human gate", "human_gate", "$950 one-time, $26/day", false, nil, judgeAddsSpend, escalate, nil},
+		{"under both thresholds", "", "$400 one-time, $40/day", false, nil, &types.JudgeOutput{Outcome: auto}, auto, nil},
+		{"over daily threshold", "", "$60/day", false, nil, nil, escalate, nil},
+		{"over one-time threshold", "", "$600 one-time", false, nil, nil, escalate, nil},
+		{"unpriced P0 human gate", "human_gate", "", true, nil, judgeAddsSpend, escalate, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := types.Envelope{Question: restore, Kind: tc.kind, P0: tc.p0, ClassesClaimed: tc.claimed}
+			if tc.raw == judgeAddsSpend && tc.price != "" {
+				// The judge can classify structured cost evidence independently of the text detector.
+				e.Evidence = map[string]any{"cost": tc.price}
+			} else if tc.price != "" {
+				e.Question += " " + tc.price
+			}
+			a := policy.Analyze(e, p, now)
+			if tc.raw == judgeAddsSpend && (len(a.Classes) != 0 || len(a.Missing) != 0) {
+				t.Fatalf("restore should require judge classification, got %+v", a)
+			}
+			j := policy.Normalize(e, tc.raw, a, auto, false)
+			var wantClasses []string
+			if tc.outcome != auto {
+				wantClasses = []string{"spend"}
+			}
+			if j.Outcome != tc.outcome || !slices.Equal(j.Classes, wantClasses) || !slices.Equal(j.Missing, tc.missing) {
+				t.Fatalf("got %+v, want %s with classes %q and missing %q", j, tc.outcome, wantClasses, tc.missing)
+			}
+			if tc.p0 && j.Urgency != types.UrgencyBlocking {
+				t.Fatalf("P0 must remain blocking, got %+v", j)
+			}
+		})
+	}
+}
+
+func TestEvidencedClassRemoval(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	auto := types.OutcomeAutoAnswer
+	bounce := types.OutcomeBounce
+	escalate := types.OutcomeEscalate
+	remove := func(class, evidence string) types.ClassRemoval {
+		return types.ClassRemoval{Class: class, Evidence: evidence}
+	}
+	// Keyword-detected `access` with missing prerequisites: read-only work on an
+	// already-approved service account whose request names no grant at all.
+	readonly := "Report the binding state using the existing approved service account; " +
+		"keep deployments in place and hold closeout"
+	rec := "a concrete recommendation the approver can accept in one tap"
+
+	t.Run("evidenced removal clears the class and its prerequisites", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout"}
+		a := policy.Analyze(e, p, now)
+		if !slices.Equal(a.Classes, []string{"access"}) || len(a.Missing) == 0 {
+			t.Fatalf("expected keyword access floor, got %+v", a)
+		}
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, Decision: "Run the read-only report.",
+			ClassesRemoved: []types.ClassRemoval{
+				remove("access", "read-only check on an already-approved service account; no grant or credential change"),
+			},
+		}, a, auto, false)
+		if j.Outcome != auto || len(j.Classes) != 0 || !slices.Equal(j.ClassesRemoved, []string{"access"}) {
+			t.Fatalf("expected cleared auto_answer, got %+v", j)
+		}
+	})
+
+	t.Run("unevidenced removal is ignored and the floor bounces", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout"}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{remove("access", "")},
+		}, a, auto, false)
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"access"}) || len(j.ClassesRemoved) != 0 {
+			t.Fatalf("expected floor bounce, got %+v", j)
+		}
+	})
+
+	t.Run("removing an undetected class is ignored", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout"}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("spend", "no money involved"), remove("missing", "not a class"),
+			},
+		}, a, auto, false)
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"access"}) {
+			t.Fatalf("expected access bounce, got %+v", j)
+		}
+	})
+
+	t.Run("claimed class is never removable", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout", ClassesClaimed: []string{"access"}}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("access", "the request says read-only"),
+			},
+		}, a, auto, false)
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"access"}) || len(j.ClassesRemoved) != 0 {
+			t.Fatalf("expected claimed class to hold, got %+v", j)
+		}
+	})
+
+	t.Run("structural detections are never removable", func(t *testing.T) {
+		e := types.Envelope{Question: "approve PR head", Kind: "ui_approval"}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("user_visible", "internal tooling only"),
+			},
+		}, a, auto, false)
+		if j.Outcome != escalate || !slices.Equal(j.Classes, []string{"user_visible"}) || len(j.ClassesRemoved) != 0 {
+			t.Fatalf("expected kind_is class to hold, got %+v", j)
+		}
+		e = types.Envelope{Question: "add a node pool at $60/day", Default: "hold"}
+		a = policy.Analyze(e, p, now)
+		j = policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("spend", "the team already pays for it"),
+			},
+		}, a, auto, false)
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"spend"}) || len(j.ClassesRemoved) != 0 {
+			t.Fatalf("expected money_threshold class to hold, got %+v", j)
+		}
+	})
+
+	t.Run("removal releases only the removed class's prerequisites", func(t *testing.T) {
+		e := types.Envelope{
+			Question: "I recommend deleting the scratch records table described in the issue with the deploy service account",
+			Default:  "hold",
+		}
+		a := policy.Analyze(e, p, now)
+		if !slices.Equal(a.Classes, []string{"deletion", "access"}) {
+			t.Fatalf("expected deletion and access, got %+v", a)
+		}
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("access", "the deploy service account is already authorized; nothing grants or revokes access"),
+			},
+		}, a, auto, false)
+		// deletion survives and keeps its own direct_refs gap; the access-only
+		// command and deny_test gaps are released with the removed class.
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"deletion"}) ||
+			!slices.Equal(j.Missing, []string{"inline concrete facts and direct clickable links (do not point vaguely at linked material)"}) {
+			t.Fatalf("expected deletion bounce with only its own gap, got %+v", j)
+		}
+	})
+
+	t.Run("a surviving class keeps shared prerequisites", func(t *testing.T) {
+		e := types.Envelope{
+			Question: "delete the scratch records table described in the issue with the deploy service account",
+			Default:  "hold",
+		}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto, ClassesRemoved: []types.ClassRemoval{
+				remove("access", "existing authorized account; no grant"),
+			},
+		}, a, auto, false)
+		want := []string{rec, "inline concrete facts and direct clickable links (do not point vaguely at linked material)"}
+		if j.Outcome != bounce || !slices.Equal(j.Missing, want) {
+			t.Fatalf("expected shared prerequisite to survive, got %+v", j)
+		}
+	})
+
+	t.Run("an added class keeps its own prerequisites after a removal", func(t *testing.T) {
+		e := types.Envelope{Question: readonly, Default: "hold closeout"}
+		a := policy.Analyze(e, p, now)
+		j := policy.Normalize(e, &types.JudgeOutput{
+			Outcome: auto,
+			Classes: []string{"spend"},
+			ClassesRemoved: []types.ClassRemoval{
+				remove("access", "existing authorized account; no grant"),
+			},
+		}, a, auto, false)
+		want := []string{rec, "the cost: USD per day for recurring spend, or the one-time amount", "the blast radius and how to roll it back"}
+		if j.Outcome != bounce || !slices.Equal(j.Classes, []string{"spend"}) ||
+			!slices.Equal(j.ClassesRemoved, []string{"access"}) || !slices.Equal(j.Missing, want) {
+			t.Fatalf("expected only the added class's prerequisites, got %+v", j)
+		}
+	})
+}
+
 func TestP0MissingInformationNeedsHumanReview(t *testing.T) {
 	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
 	e := types.Envelope{Question: "restore queue processing", P0: true}

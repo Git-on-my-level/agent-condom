@@ -219,10 +219,35 @@ func selectThread(threads []t3Thread, data packetData) t3Thread {
 	return t3Thread{}
 }
 
+func (d *T3Driver) sleepFocusActive(ctx context.Context, options map[string]any) bool {
+	gateCmd := option(options, "sleep_gate_cmd")
+	if gateCmd == "" {
+		return false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	body, err := d.cmd.runner(checkCtx, []string{gateCmd}, strings.NewReader(`{"tool_name":"AskUserQuestion"}`))
+	if err != nil || len(body) == 0 {
+		return false
+	}
+	var resp struct {
+		HookSpecificOutput struct {
+			PermissionDecision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return false
+	}
+	return strings.EqualFold(resp.HookSpecificOutput.PermissionDecision, "deny")
+}
+
 func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	req.Options = mergeOptions(d.options, req.Options)
+	if !req.Notification && req.ExistingHandle == "" && d.sleepFocusActive(ctx, req.Options) {
+		return types.DeliverResponse{}, fmt.Errorf("%w: sleep focus active", types.ErrPermanent)
+	}
 	packet, err := RenderPacket(req)
 	if err != nil {
 		return types.DeliverResponse{}, err
