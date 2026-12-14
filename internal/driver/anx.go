@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,6 +53,12 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 		return invalidResponse(anxVerb(args))
 	}
 	if !*response.OK {
+		if len(args) >= 3 && args[0] == "ask" && args[1] == "withdraw" &&
+			response.Error.Code == "conflict" &&
+			strings.TrimSpace(response.Error.Message) == "human attention request is already resolved" {
+			log.Printf("acdm: anx ask withdraw %q: already resolved elsewhere", args[2])
+			return nil
+		}
 		detail := strings.TrimSpace(response.Error.Code)
 		if msg := strings.TrimSpace(response.Error.Message); msg != "" {
 			if detail != "" {

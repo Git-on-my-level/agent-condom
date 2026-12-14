@@ -104,6 +104,8 @@ func (c command) report(ctx context.Context, args []string) (int, error) {
 		return 0, c.json(report)
 	}
 	fmt.Fprintf(c.Out, "%s  shadow_judged=%d\n", report.Date, report.ShadowJudged)
+	fmt.Fprintf(c.Out, "Third-person human_action drafts guarded  %d on report date, %d over 7 days\n",
+		report.ThirdPersonHumanActionGuarded, report.ThirdPersonHumanActionGuarded7d)
 	fmt.Fprintln(c.Out, "Intake by mode")
 	writeCounts(c, report.IntakeByMode)
 	fmt.Fprintln(c.Out, "Outcomes")

@@ -84,6 +84,8 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 		j.Outcome = types.OutcomeBounce
 		j.Missing = mergeMissing(missing, j.Missing)
 		j.Guard = types.GuardMissingPrerequisites
+	case GuardHumanActionDraft(e, &j, p0):
+		// The draft and policy outcome are already recorded in j.
 	case len(j.Classes) > 0:
 		if !judged || j.Outcome == types.OutcomeAutoAnswer || invalidBounce {
 			j.Outcome = types.OutcomeEscalate
