@@ -193,6 +193,8 @@ func dispatch[Request, Response any](w http.ResponseWriter, r *http.Request, act
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, out)
+	case errors.Is(err, types.ErrRejected):
+		writeError(w, http.StatusUnprocessableEntity, "rejected")
 	case errors.Is(err, types.ErrPermanent):
 		writeError(w, http.StatusUnprocessableEntity, "permanent")
 	case errors.Is(err, types.ErrUncertain), errors.Is(err, context.DeadlineExceeded):

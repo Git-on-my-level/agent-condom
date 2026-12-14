@@ -192,7 +192,7 @@ Every channel driver — built-in (`t3`, `anx`), external (`exec`), or remote pe
 
 **Built-in drivers (generic, zero domain strings):**
 - **`t3`**: Resolves handle in order: `preferred_handle` (if on this host) → open thread owning `envelope.subject.url` (PR) or carrying `(<subject.key>)` → new thread with title from `title_template` (default `[DECIDE] {{.Topic}} ({{.Key}})`). Supports per-kind `provider`/`model` overrides, `sends_per_handle_24h` (default 20), and project-supplied `packet_template` (so domain rules like human-only PR commands live in user templates, never in the `t3` driver).
-- **`anx`**: Files one ask via `anx`, stores the returned `ask_id` as `handle`, polls answered asks **strictly by `ask_id`** (never by title), and withdraws via `anx ask withdraw`. For answer buttons longer than 240 Unicode characters the driver puts the complete choice in the details with a matching short label. An explicit `invalid_request` with `write_sent: false` rejects that delivery. Unknown writes still require reconciliation.
+- **`anx`**: Files one ask via `anx`, stores the returned `ask_id` as `handle`, polls answered asks **strictly by `ask_id`** (never by title), and withdraws via `anx ask withdraw`. For answer buttons longer than 240 Unicode characters the driver puts the complete choice in the details with a matching short label. The owner reconstructs the complete choice from the saved request before recording the answer. An explicit `invalid_request` with `write_sent: false` rejects that delivery. Unknown writes still require reconciliation.
 - **`exec` (`contrib/` presets)**: Outbound webhook (Slack, Telegram, Discord, custom bots) and any custom surface script.
 
 ### 5.3 Multi-Machine Peer Protocol (M2 — `httpPeerDriver`, No Replicated Log)

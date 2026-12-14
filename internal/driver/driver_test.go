@@ -593,3 +593,14 @@ func TestANXRejectsOnlyKnownInvalidUnsentInput(t *testing.T) {
 		}
 	}
 }
+
+func TestANXAnswerRestoresTermsFromStoredEscalation(t *testing.T) {
+	rec, alt := strings.Repeat("yes ", 90), strings.Repeat("hold ", 90)
+	literal := "Recommendation (see full text in details)"
+	item := types.Escalation{Envelope: types.Envelope{Evidence: map[string]any{"alternatives": []string{literal, alt}}}, Judged: &types.Judged{Recommendation: rec}}
+	for button, want := range map[string]string{literal: literal, literal + "*": rec, "Alternative 2 (see full text in details)": alt, "Other": "Other"} {
+		if got := ExpandANXChoice(item, button); got != want {
+			t.Fatalf("button %q produced %q", button, got)
+		}
+	}
+}

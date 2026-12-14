@@ -251,6 +251,8 @@ func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	switch req.DeliveryID {
 	case "transient":
 		return types.DeliverResponse{}, types.ErrTransient
+	case "rejected":
+		return types.DeliverResponse{}, fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
 	case "permanent":
 		return types.DeliverResponse{}, types.ErrPermanent
 	case "uncertain":
@@ -401,7 +403,7 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 		id   string
 		want error
 	}{
-		{"permanent", types.ErrPermanent}, {"transient", types.ErrTransient}, {"uncertain", types.ErrUncertain},
+		{"rejected", types.ErrRejected}, {"permanent", types.ErrPermanent}, {"transient", types.ErrTransient}, {"uncertain", types.ErrUncertain},
 	} {
 		if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: tc.id, EscalationID: "owner-example"}); !errors.Is(err, tc.want) {
 			t.Fatalf("%s mapping got %v, want %v", tc.id, err, tc.want)

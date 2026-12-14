@@ -94,6 +94,62 @@ type reviewLink struct {
 	URL   string `json:"url"`
 }
 
+type anxChoice struct{ label, text string }
+
+// Derive the same labels from the durable envelope on send and on answer, even
+// after a restart. Reserve all literal button texts before naming long choices.
+func anxChoices(env types.Envelope, recommend string) []anxChoice {
+	if recommend == "" {
+		recommend = "Proceed with the request"
+	}
+	choices := []anxChoice{{text: recommend}}
+	seen := map[string]bool{recommend: true, "": true}
+	for _, alt := range append(evidenceValues[string](env.Evidence, "alternatives"), env.Default) {
+		if !seen[alt] && len(choices) < 6 {
+			choices = append(choices, anxChoice{text: alt})
+			seen[alt] = true
+		}
+	}
+	if len(choices) == 1 {
+		alt := "Defer the decision"
+		if recommend == alt {
+			alt = "Decline the request"
+		}
+		choices = append(choices, anxChoice{text: alt})
+	}
+	for i, c := range choices {
+		label := c.text
+		if utf8.RuneCountInString(c.text) > 240 {
+			name := fmt.Sprintf("Alternative %d", i)
+			if i == 0 {
+				name = "Recommendation"
+			}
+			label = name + " (see full text in details)"
+			for seen[label] {
+				label += "*"
+			}
+			seen[label] = true
+		}
+		choices[i].label = label
+	}
+	return choices
+}
+
+// ExpandANXChoice restores the actual terms before the answer reaches callbacks
+// or becomes a precedent. Free text and short choices pass through unchanged.
+func ExpandANXChoice(item types.Escalation, answer string) string {
+	recommend := item.Envelope.Recommendation
+	if recommend == "" && item.Judged != nil {
+		recommend = item.Judged.Recommendation
+	}
+	for _, choice := range anxChoices(item.Envelope, recommend) {
+		if choice.label == answer {
+			return choice.text
+		}
+	}
+	return answer
+}
+
 func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
 	req.Options = mergeOptions(d.options, req.Options)
 	options := req.Options
@@ -105,10 +161,6 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	impact := option(req.Envelope.Evidence, "impact")
 	if impact == "" {
 		impact = "This decision determines how the requester proceeds."
-	}
-	recommend := data.Recommendation
-	if recommend == "" {
-		recommend = "Proceed with the request"
 	}
 	why := req.Judged.Reasoning
 	if value := option(req.Envelope.Evidence, "recommendation_why"); value != "" {
@@ -125,16 +177,12 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 			return types.DeliverResponse{}, err
 		}
 	}
-	// ANX limits each answer button to 240 Unicode characters. Keep the full
-	// terms together in the details rather than dropping a trailing condition.
-	button := func(label, text string) string {
-		if utf8.RuneCountInString(text) <= 240 {
-			return text
+	choices := anxChoices(req.Envelope, data.Recommendation)
+	for _, choice := range choices {
+		if choice.label != choice.text {
+			details = strings.TrimSpace(details + "\n\n" + choice.label + ": " + choice.text)
 		}
-		details = strings.TrimSpace(details + "\n\n" + label + ": " + text)
-		return label + " (see full text in details)"
 	}
-	action := button("Recommendation", recommend)
 	if req.DeliveryID != "" && !hasMarker(details, req.DeliveryID) {
 		details = strings.TrimSpace(details + "\n\n" + deliveryMarker(req.DeliveryID))
 	}
@@ -143,28 +191,13 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		title = append(title[:159], '…')
 	}
 	args := []string{"ask", "--delivery", "none",
-		"--situation", situation, "--impact", impact, "--recommend", action, "--why", why,
-
+		"--situation", situation, "--impact", impact, "--recommend", choices[0].label, "--why", why,
 		// Title equality does not identify a delivery. The details marker
 		// and exact ask ID are the identities used by the router.
 		"--again",
 	}
-	alternatives := evidenceValues[string](req.Envelope.Evidence, "alternatives")
-	seen := map[string]bool{recommend: true, "": true}
-	n := 0
-	for _, alt := range append(alternatives, req.Envelope.Default) {
-		if !seen[alt] && n < 5 {
-			n++
-			args = append(args, "--alt", button(fmt.Sprintf("Alternative %d", n), alt))
-			seen[alt] = true
-		}
-	}
-	if n == 0 {
-		alt := "Defer the decision"
-		if recommend == alt {
-			alt = "Decline the request"
-		}
-		args = append(args, "--alt", alt)
+	for _, choice := range choices[1:] {
+		args = append(args, "--alt", choice.label)
 	}
 	args = append(args, "--details", details)
 	links := evidenceValues[reviewLink](req.Envelope.Evidence, "review_links")
