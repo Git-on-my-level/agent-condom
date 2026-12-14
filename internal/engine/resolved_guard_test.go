@@ -103,6 +103,8 @@ func TestThirdPersonHumanActionDraftIsBounced(t *testing.T) {
 		{"Hold. Have Nik post the acknowledgement.", []string{"human_action"}, types.ClosedBounced},
 		{"**Avery Chen** should file the form.", []string{"human_action"}, types.ClosedBounced},
 		{"Nik should file the form.", nil, types.ClosedAutoAnswered},
+		{"You should sign the form.", []string{"human_action"}, ""},
+		{"We need to sign the form.", []string{"human_action"}, ""},
 	}
 	var evals int
 	f := setup(t, t.TempDir(), cfg(), func(_ context.Context, req engine.EvaluationRequest) (types.Judged, error) {
@@ -117,8 +119,15 @@ func TestThirdPersonHumanActionDraftIsBounced(t *testing.T) {
 	for _, draft := range drafts {
 		item := intake(t, f, packet(draft.draft))
 		tick(t, f)
-		closed := assertClosed(t, f, item.ID, draft.want)
 		got := escalation(t, f, item.ID)
+		if draft.want == "" {
+			if got.State != types.StateDelivered || got.Judged.Outcome != types.OutcomeEscalate ||
+				got.Judged.Guard == types.GuardThirdPersonHumanAction {
+				t.Fatalf("expected human review for %q, got state %s and judgment %+v", draft.draft, got.State, got.Judged)
+			}
+			continue
+		}
+		closed := assertClosed(t, f, item.ID, draft.want)
 		if closed.Text != draft.draft || got.Judged.Decision != draft.draft ||
 			(got.Judged.Guard == types.GuardThirdPersonHumanAction) != (draft.want == types.ClosedBounced) {
 			t.Fatalf("judgment = %+v, closure = %+v", got.Judged, closed)
@@ -134,7 +143,7 @@ func TestThirdPersonHumanActionDraftIsBounced(t *testing.T) {
 	}
 	tick(t, f)
 	assertClosed(t, f, saved.ID, types.ClosedBounced)
-	if evals != len(drafts) || len(f.router.delivered) != 0 {
+	if evals != len(drafts) || len(f.router.delivered) != 2 {
 		t.Fatalf("judge calls = %d, deliveries = %+v", evals, f.router.delivered)
 	}
 
