@@ -201,7 +201,17 @@ type deafRouter struct{ *fakeRouter }
 func (deafRouter) Deaf(string) bool { return true }
 
 func TestDeafLastChannelWaitsOutRequeue(t *testing.T) {
+	testDeafRequeue(t, []string{"operator"})
+}
+
+func TestDeafRequeueBeforeRejectedChannel(t *testing.T) {
+	testDeafRequeue(t, []string{"operator", "other"})
+}
+
+func testDeafRequeue(t *testing.T, chain []string) {
 	options := cfg()
+	options.Projects["default"].Routes[0].Chain = chain
+	options.Channels = map[string]config.ChannelConfig{"operator": {}, "other": {}}
 	options.Alerts.UndeliverableRequeue = []string{"30m", "2h"}
 	clock := types.NewFakeClock(testTime)
 	dir := t.TempDir()
@@ -210,7 +220,7 @@ func TestDeafLastChannelWaitsOutRequeue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	fr := &fakeRouter{deliverErr: map[string]error{"operator": types.ErrPermanent}}
+	fr := &fakeRouter{deliverErr: map[string]error{"operator": types.ErrPermanent, "other": types.ErrRejected}}
 	eng, err := engine.New(db, judgment(types.OutcomeEscalate), deafRouter{fr}, engine.Options{Config: options, Clock: clock})
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +235,7 @@ func TestDeafLastChannelWaitsOutRequeue(t *testing.T) {
 		}
 	}
 	item, _ := db.GetEscalation(t.Context(), result.Escalation.ID)
-	if item.Closed != nil || len(fr.delivered) != 1 {
+	if item.Closed != nil || len(fr.delivered) != len(chain) {
 		t.Fatalf("deaf channel spent requeue rounds without waiting: %+v, deliveries %d", item.Closed, len(fr.delivered))
 	}
 }

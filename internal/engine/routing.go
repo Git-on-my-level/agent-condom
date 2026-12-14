@@ -43,10 +43,27 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			// A pending retry follows a known transient failure. Once the
 			// home is deaf, advance without waiting for its retry deadline.
 			// Uncertain deliveries still need reconciliation.
-			// The last channel always waits out its retry, so a requeued
+			// The last retryable channel waits out its retry, so a requeued
 			// chain cannot spend its rounds in consecutive ticks.
 			health, ok := e.router.(interface{ Deaf(string) bool })
-			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) || i == len(chain)-1 {
+			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) {
+				return nil
+			}
+			// A rejected suffix is permanently unavailable for this packet.
+			next := i + 1
+			for ; next < len(chain); next++ {
+				later, err := e.db.GetDelivery(ctx, item.ID+":delivery:"+strconv.Itoa(next))
+				if errors.Is(err, store.ErrNotFound) {
+					break
+				}
+				if err != nil {
+					return err
+				}
+				if later.Status != types.DeliveryRejected {
+					break
+				}
+			}
+			if next == len(chain) {
 				return nil
 			}
 			d.Status, d.NextRetryAt = types.DeliveryFailed, nil
