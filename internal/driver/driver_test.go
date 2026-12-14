@@ -545,3 +545,51 @@ func TestT3DriverOpenCountIsolatesByTitlePrefix(t *testing.T) {
 		t.Fatalf("[UI] OpenCount = %+v, %v; want 1", ui, err)
 	}
 }
+
+func TestANXAnswerButtonsKeepFullTerms(t *testing.T) {
+	limit := strings.Repeat("例", 240)
+	long := limit + "!"
+	alt := limit + "?"
+	run := func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
+		get := func(flag string) string { return args[slices.Index(args, flag)+1] }
+		details := get("--details")
+		if !hasMarker(details, "delivery-item") || !strings.Contains(details, long) || !strings.Contains(details, alt) {
+			t.Fatalf("missing terms or marker: %q", details)
+		}
+		if get("--recommend") != "Recommendation (see full text in details)" || get("--alt") != limit || !slices.Contains(args, "Alternative 2 (see full text in details)") {
+			t.Fatalf("unexpected buttons: %v", args)
+		}
+		if get("--if-no-answer") != alt {
+			t.Fatal("changed the actual no-answer default")
+		}
+		return []byte(`{"ok":true,"result":{"ask_id":"ask-1"}}`), nil
+	}
+	_, err := NewANXDriver(run, time.Second).Deliver(context.Background(), types.DeliverRequest{
+		DeliveryID: "delivery-item", RenderedPacket: "Check this request",
+		Envelope: types.Envelope{Question: "Decision", Recommendation: long, Default: alt,
+			Evidence: map[string]any{"alternatives": []string{limit, long}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestANXRejectsOnlyKnownInvalidUnsentInput(t *testing.T) {
+	for _, tc := range []struct {
+		code, sent string
+		want       error
+	}{
+		{"invalid_request", "false", types.ErrRejected},
+		{"invalid_request", "true", types.ErrUncertain},
+		{"invalid_request", "null", types.ErrTransient},
+		{"busy", "false", types.ErrTransient},
+	} {
+		run := func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+			return []byte(fmt.Sprintf(`{"ok":false,"error":{"code":%q,"message":"invalid proposal","retryable":true,"write_sent":%s}}`, tc.code, tc.sent)), nil
+		}
+		_, err := NewANXDriver(run, time.Second).Deliver(context.Background(), types.DeliverRequest{Envelope: types.Envelope{Question: "Decision"}})
+		if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "invalid proposal") {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}

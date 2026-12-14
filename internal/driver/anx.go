@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -66,6 +67,9 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 		switch {
 		case anxVerb(args) == "deliver" && response.Error.WriteSent != nil && *response.Error.WriteSent:
 			return fmt.Errorf("%w: anx ask did not confirm creation%s", types.ErrUncertain, detail)
+		case anxVerb(args) == "deliver" && response.Error.Code == "invalid_request" &&
+			response.Error.WriteSent != nil && !*response.Error.WriteSent:
+			return fmt.Errorf("%w: %w: anx ask%s", types.ErrPermanent, types.ErrRejected, detail)
 		case response.Error.Retryable && !permanentCode:
 			return fmt.Errorf("%w: anx %s failed%s", types.ErrTransient, args[0], detail)
 		default:
@@ -121,6 +125,16 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 			return types.DeliverResponse{}, err
 		}
 	}
+	// ANX limits each answer button to 240 Unicode characters. Keep the full
+	// terms together in the details rather than dropping a trailing condition.
+	button := func(label, text string) string {
+		if utf8.RuneCountInString(text) <= 240 {
+			return text
+		}
+		details = strings.TrimSpace(details + "\n\n" + label + ": " + text)
+		return label + " (see full text in details)"
+	}
+	action := button("Recommendation", recommend)
 	if req.DeliveryID != "" && !hasMarker(details, req.DeliveryID) {
 		details = strings.TrimSpace(details + "\n\n" + deliveryMarker(req.DeliveryID))
 	}
@@ -129,8 +143,8 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		title = append(title[:159], '…')
 	}
 	args := []string{"ask", "--delivery", "none",
-		"--situation", situation, "--impact", impact, "--recommend", recommend, "--why", why,
-		"--details", details,
+		"--situation", situation, "--impact", impact, "--recommend", action, "--why", why,
+
 		// Title equality does not identify a delivery. The details marker
 		// and exact ask ID are the identities used by the router.
 		"--again",
@@ -140,8 +154,8 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	n := 0
 	for _, alt := range append(alternatives, req.Envelope.Default) {
 		if !seen[alt] && n < 5 {
-			args = append(args, "--alt", alt)
 			n++
+			args = append(args, "--alt", button(fmt.Sprintf("Alternative %d", n), alt))
 			seen[alt] = true
 		}
 	}
@@ -152,6 +166,7 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		}
 		args = append(args, "--alt", alt)
 	}
+	args = append(args, "--details", details)
 	links := evidenceValues[reviewLink](req.Envelope.Evidence, "review_links")
 	if data.SubjectURL != "" {
 		links = append(links, reviewLink{Label: "Subject", URL: data.SubjectURL})

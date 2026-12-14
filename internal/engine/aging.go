@@ -66,7 +66,7 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 		switch next.Status {
 		case types.DeliveryDelivered:
 			return e.withdrawDelivery(ctx, from, staleReason, false)
-		case types.DeliveryFailed:
+		case types.DeliveryFailed, types.DeliveryRejected:
 			continue
 		}
 		if next.NextRetryAt != nil && e.opts.Clock.Now().Before(*next.NextRetryAt) {
@@ -79,7 +79,7 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 		switch status {
 		case types.DeliveryDelivered:
 			return e.withdrawDelivery(ctx, from, staleReason, false)
-		case types.DeliveryFailed:
+		case types.DeliveryFailed, types.DeliveryRejected:
 			continue
 		default:
 			// Pending, uncertain or deferred: keep the old slot until the next tick.

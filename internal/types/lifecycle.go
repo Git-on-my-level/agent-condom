@@ -139,6 +139,7 @@ const (
 	DeliveryDelivered DeliveryStatus = "delivered"
 	DeliveryDeferred  DeliveryStatus = "deferred"
 	DeliveryFailed    DeliveryStatus = "failed"
+	DeliveryRejected  DeliveryStatus = "rejected"
 	DeliveryUncertain DeliveryStatus = "uncertain"
 	DeliveryWithdrawn DeliveryStatus = "withdrawn"
 	DeliveryDismissed DeliveryStatus = "dismissed"

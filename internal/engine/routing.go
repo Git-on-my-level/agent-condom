@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -19,6 +20,7 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			return err
 		}
 	}
+	rejected := false
 	for i, channel := range chain {
 		id := item.ID + ":delivery:" + strconv.Itoa(i)
 		d, err := e.db.GetDelivery(ctx, id)
@@ -31,6 +33,9 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			// Already live on this channel. An aging handoff that is still
 			// pending can leave the parent routing or deferred; do not resend.
 			return nil
+		case d.Status == types.DeliveryRejected:
+			rejected = true
+			continue
 		case d.Status == types.DeliveryFailed && condition == "":
 			continue
 		}
@@ -51,6 +56,10 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			continue
 		}
 		status, err := e.attemptDelivery(ctx, item, d, condition)
+		if err == nil && status == types.DeliveryRejected {
+			rejected = true
+			continue
+		}
 		if err != nil || status != types.DeliveryFailed {
 			return err
 		}
@@ -67,12 +76,16 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 	if requeued, err := e.requeueUndeliverable(ctx, current, chain); requeued || err != nil {
 		return err
 	}
-	alert := AlertNotification{ID: item.ID + ":undeliverable", Condition: "undeliverable", Packet: current}
+	reason := "delivery chain exhausted"
+	if rejected {
+		reason = "invalid request rejected before sending. Correct the request and resubmit."
+	}
+	alert := AlertNotification{ID: item.ID + ":undeliverable", Condition: "undeliverable", Packet: current, Error: reason}
 	if err := e.notifyChain(ctx, e.outOfBandChain(), alert); err != nil {
 		return err
 	}
 	if _, err = e.close(ctx, item.ID, types.ClosedInfo{
-		State: types.ClosedUndeliverable, Reason: "delivery chain exhausted",
+		State: types.ClosedUndeliverable, Reason: reason,
 	}); err != nil {
 		return err
 	}
@@ -114,6 +127,7 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 		return false, fmt.Errorf("alerts.undeliverable_requeue[%d]: invalid duration %q", round, waits[round])
 	}
 	retry := e.opts.Clock.Now().Add(wait)
+	rearmed := false
 	for i := range chain {
 		d, err := e.db.GetDelivery(ctx, item.ID+":delivery:"+strconv.Itoa(i))
 		if errors.Is(err, store.ErrNotFound) {
@@ -125,10 +139,14 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 		if d.Status != types.DeliveryFailed {
 			continue
 		}
+		rearmed = true
 		d.Status, d.NextRetryAt = types.DeliveryPending, &retry
 		if err := e.db.RecordDelivery(ctx, d); err != nil {
 			return false, err
 		}
+	}
+	if !rearmed {
+		return false, nil
 	}
 	if err := e.db.SetKV(ctx, requeueKey(item.ID), strconv.Itoa(round+1)); err != nil {
 		return false, err
@@ -177,6 +195,10 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		// Keep pending until Find succeeds so the same token remains valid.
 		d.Status = types.DeliveryPending
 		return e.reconcileDelivery(ctx, d, condition)
+	case errors.Is(err, types.ErrRejected):
+		// A provider message may contain user-supplied text. Log only the class.
+		log.Printf("acdm: delivery %s on %s: %s", d.DeliveryID, d.Channel, types.ErrRejected)
+		d.Status = types.DeliveryRejected
 	case errors.Is(err, types.ErrTransient) && d.Attempts <= len(deliveryBackoff):
 		d.Status = types.DeliveryPending
 		retry := e.opts.Clock.Now().Add(deliveryBackoff[d.Attempts-1])

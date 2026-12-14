@@ -20,6 +20,9 @@ var (
 	ErrTransient = errors.New("transient driver failure")
 	// ErrPermanent identifies a failure that advances the chain (exec exit 11).
 	ErrPermanent = errors.New("permanent driver failure")
+	// ErrRejected identifies invalid input refused before a write. Replaying the
+	// same request cannot fix it, even after a channel recovers.
+	ErrRejected = errors.New("invalid request rejected before send")
 	// ErrUncertain identifies a delivery that may already exist, such as after
 	// a timeout. The caller should reconcile it with Find before retrying.
 	ErrUncertain = errors.New("uncertain driver result")

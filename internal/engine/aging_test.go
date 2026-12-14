@@ -229,3 +229,37 @@ func TestDeafLastChannelWaitsOutRequeue(t *testing.T) {
 		t.Fatalf("deaf channel spent requeue rounds without waiting: %+v, deliveries %d", item.Closed, len(fr.delivered))
 	}
 }
+
+func TestInputRejectionSurvivesChainRequeue(t *testing.T) {
+	options := cfg()
+	options.Alerts.UndeliverableRequeue = []string{"10m"}
+	options.Projects["default"].Routes[0].Chain = []string{"operator", "other"}
+	options.Channels = map[string]config.ChannelConfig{"operator": {}, "other": {}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = types.ErrRejected
+	f.router.deliverErr["other"] = types.ErrPermanent
+	item := intake(t, f, packet("invalid-input"))
+	tick(t, f)
+	if len(f.router.delivered) != 2 {
+		t.Fatalf("expected fallback on same tick: %+v", f.router.delivered)
+	}
+	delete(f.router.deliverErr, "other")
+	f.clock.Advance(11 * time.Minute)
+	tick(t, f)
+	if len(f.router.delivered) != 3 || escalation(t, f, item.ID).State != types.StateDelivered {
+		t.Fatalf("rejected packet retried or fallback lost: %+v", f.router.delivered)
+	}
+}
+
+func TestInputRejectionAloneClosesWithReason(t *testing.T) {
+	options := cfg()
+	options.Alerts.UndeliverableRequeue = []string{"10m"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = types.ErrRejected
+	item := intake(t, f, packet("invalid-only"))
+	tick(t, f)
+	assertClosed(t, f, item.ID, types.ClosedUndeliverable)
+	if !strings.Contains(escalation(t, f, item.ID).Closed.Reason, "invalid request") {
+		t.Fatal("missing rejection reason")
+	}
+}
