@@ -189,6 +189,10 @@ Every channel driver — built-in (`t3`, `anx`), external (`exec`), or remote pe
 | `open_count` | `options` | `{ "open": N }` |
 | `poll` *(optional)* | `handles[]`, `options` | `{ "results": { "<handle>": { "state": "open" \| "answered" \| "dismissed", "choice", "text", "by" } } }` |
 
+A failed inbox read is retried on that channel after one minute. This process-local
+delay resets on restart. Other channels, callbacks and new submissions continue.
+An unreadable inbox never settles a decision.
+
 **Uncertain delivery recovery:** On timeout (`uncertain`), the driver's `find(delivery_id)` is called. If found → `delivered`. If absent → wait 10 minutes and retry once (duplicate preferred over silence). Transient failures retry with backoff up to 5 attempts, then advance the route chain.
 
 **Built-in drivers (generic, zero domain strings):**

@@ -296,6 +296,41 @@ func TestSecondTimeoutAdvancesAfterFindMiss(t *testing.T) {
 	}
 }
 
+type recoveringPollDriver struct {
+	fakeDriver
+	calls int
+}
+
+func (d *recoveringPollDriver) Poll(_ context.Context, req types.PollRequest) (types.PollResponse, error) {
+	d.calls++
+	if d.calls == 1 {
+		return types.PollResponse{}, types.ErrPermanent
+	}
+	return types.PollResponse{Results: map[string]types.PollResult{req.Handles[0]: {State: types.PollAnswered, Choice: "Proceed"}}}, nil
+}
+
+func TestPollFailureWaitsOnlyOnFailedChannel(t *testing.T) {
+	busy := &recoveringPollDriver{}
+	r, _, clock := makeRouter(nil, map[string]types.Driver{"busy": busy, "ok": &fakeDriver{open: map[string]bool{"b": true}}}, nil, nil)
+	items := []types.Delivery{
+		{DeliveryID: "1", Channel: "busy", Handle: "a", Status: types.DeliveryDelivered},
+		{DeliveryID: "2", Channel: "ok", Handle: "b", Status: types.DeliveryDelivered},
+	}
+	for tick := 0; tick <= 61; tick++ {
+		got, err := r.PollAll(context.Background(), items)
+		if (tick == 0) != (err != nil) || got["2"].State != types.PollOpen {
+			t.Fatalf("tick %d: poll = %+v, %v", tick, got, err)
+		}
+		if tick < 60 && (busy.calls != 1 || len(got) != 1) {
+			t.Fatalf("tick %d: retried or settled an unavailable channel", tick)
+		}
+		if tick >= 60 && (busy.calls != tick-58 || got["1"].Choice != "Proceed") {
+			t.Fatalf("tick %d: polling did not resume", tick)
+		}
+		clock.Advance(time.Second)
+	}
+}
+
 func TestSubjectDedupeAndPollAll(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
 	r, _, clock := makeRouter(nil, map[string]types.Driver{"first": d}, nil, nil)
