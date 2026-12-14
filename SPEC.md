@@ -150,9 +150,10 @@ If a judge times out, exits non-zero, or returns no valid JSON object, it retrie
 **Deterministic Guard Matrix** (applied in strict order to raw judge output):
 1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
 2. Configured prerequisite missing for an applicable class on a `decision` or `human_gate` request, or for a judge-added class on any kind, on a non-P0 request → `bounce` (appending any judge-identified `missing` items).
-3. At least one reserved class applies and judge returned `auto_answer`, nothing, or `bounce` with empty `missing` → `escalate`.
-4. No reserved class applies and judge returned `escalate`, `bounce` with empty `missing`, or nothing → `auto_answer` (or `judge.final` when no judge succeeded).
-5. `urgency = blocking` when `p0`, `judge = false`, judge said `blocking_now = true`, or (no judge succeeded AND deadline within `blocking_window_min` AND default is a hold); otherwise `async`.
+3. A proposed `auto_answer` that delegates the action to a named third person on a classified `human_action` request enters the existing bounce path with the draft retained. P0, non-decision kinds, and requests with another reserved class escalate.
+4. At least one reserved class applies and judge returned `auto_answer`, nothing, or `bounce` with empty `missing` → `escalate`.
+5. No reserved class applies and judge returned `escalate`, `bounce` with empty `missing`, or nothing → `auto_answer` (or `judge.final` when no judge succeeded).
+6. `urgency = blocking` when `p0`, `judge = false`, judge said `blocking_now = true`, or (no judge succeeded AND deadline within `blocking_window_min` AND default is a hold); otherwise `async`.
 
 Every receipt stores **both** `judge_raw` (unmodified judge output + `judge_index`) and the post-guard normalized decision so `acdm replay` can verify rule changes deterministically.
 
@@ -192,7 +193,7 @@ Every channel driver — built-in (`t3`, `anx`), external (`exec`), or remote pe
 
 **Built-in drivers (generic, zero domain strings):**
 - **`t3`**: Resolves handle in order: `preferred_handle` (if on this host) → open thread owning `envelope.subject.url` (PR) or carrying `(<subject.key>)` → new thread with title from `title_template` (default `[DECIDE] {{.Topic}} ({{.Key}})`). Supports per-kind `provider`/`model` overrides, `sends_per_handle_24h` (default 20), and project-supplied `packet_template` (so domain rules like human-only PR commands live in user templates, never in the `t3` driver).
-- **`anx`**: Files one ask via `anx`, stores the returned `ask_id` as `handle`, polls answered asks **strictly by `ask_id`** (never by title), and withdraws via `anx ask withdraw`.
+- **`anx`**: Files one ask via `anx`, stores the returned `ask_id` as `handle`, polls answered asks **strictly by `ask_id`** (never by title), and withdraws via `anx ask withdraw`. The exact `conflict: human attention request is already resolved` response to withdrawal settles the local delivery and logs the handle once.
 - **`exec` (`contrib/` presets)**: Outbound webhook (Slack, Telegram, Discord, custom bots) and any custom surface script.
 
 ### 5.3 Multi-Machine Peer Protocol (M2 — `httpPeerDriver`, No Replicated Log)
@@ -235,7 +236,7 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm rule add\|list\|expire` | Manage local standing precedents. |
 | `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
 | `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
-| `acdm report [--date YYYY-MM-DD]` | Daily audit summary & auto-answers projection. |
+| `acdm report [--date YYYY-MM-DD]` | Daily audit summary, auto-answers, and live third-person `human_action` guard counts for the selected UTC date and seven days ending on that date. |
 | `acdm status [--fleet]` / `acdm doctor` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
 | `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |

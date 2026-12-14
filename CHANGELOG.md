@@ -65,6 +65,10 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Fixed
 
+- Stop retrying ANX withdrawals when the remote ask is already resolved.
+- Bounce third-person `human_action` auto-answer drafts or escalate them under
+  the existing routing thresholds. Report daily and seven-day guard counts.
+
 - The default judge estimates missing cloud and vendor costs to classify spend.
   Requests missing configured evidence for a judge-added class bounce to the
   asker, including repeated submissions and asks marked `human_gate`.

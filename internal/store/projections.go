@@ -9,11 +9,13 @@ import (
 )
 
 type DailyReport struct {
-	Date         string                    `json:"date"`
-	IntakeByMode map[string]int            `json:"intake_by_mode"`
-	Outcomes     map[types.ClosedState]int `json:"outcomes"`
-	AutoAnswers  []types.Escalation        `json:"auto_answers"`
-	ShadowJudged int                       `json:"shadow_judged"`
+	Date                            string                    `json:"date"`
+	IntakeByMode                    map[string]int            `json:"intake_by_mode"`
+	Outcomes                        map[types.ClosedState]int `json:"outcomes"`
+	AutoAnswers                     []types.Escalation        `json:"auto_answers"`
+	ShadowJudged                    int                       `json:"shadow_judged"`
+	ThirdPersonHumanActionGuarded   int                       `json:"third_person_human_action_guarded"`
+	ThirdPersonHumanActionGuarded7d int                       `json:"third_person_human_action_guarded_7d"`
 }
 
 // Report projects UTC intake and terminal receipts on the requested date.
@@ -56,6 +58,13 @@ func (s *Store) Report(ctx context.Context, date time.Time) (DailyReport, error)
 			if e.Closed.State == types.ClosedAutoAnswered {
 				r.AutoAnswers = append(r.AutoAnswers, e)
 			}
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE judged_at>=?), count(*)
+			FROM escalations WHERE judged_at>=? AND judged_at<? AND mode='live'
+			AND json_extract(judged_json,'$.guard')=?`,
+			from, stamp(start.AddDate(0, 0, -6)), to, types.GuardThirdPersonHumanAction).
+			Scan(&r.ThirdPersonHumanActionGuarded, &r.ThirdPersonHumanActionGuarded7d); err != nil {
+			return err
 		}
 		return tx.QueryRowContext(ctx, "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM kv WHERE key=?),0)",
 			"shadow:"+day).Scan(&r.ShadowJudged)
