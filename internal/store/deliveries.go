@@ -236,5 +236,5 @@ func (s *Store) MarkDeliveryWithdrawn(ctx context.Context, id string) error {
 // answer verification and cleanup can still use their identity.
 func (s *Store) DeleteDelivery(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, `DELETE FROM deliveries WHERE delivery_id=?
-		AND status IN ('failed','withdrawn')`, id))
+		AND status IN ('failed','rejected','withdrawn')`, id))
 }

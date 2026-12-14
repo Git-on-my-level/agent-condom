@@ -65,6 +65,10 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Fixed
 
+- Long ANX recommendations and alternatives keep their full text in the decision
+  details. Invalid requests refused before sending advance to the next channel
+  without retrying the same invalid input.
+
 - The default judge estimates missing cloud and vendor costs to classify spend.
   Requests missing configured evidence for a judge-added class bounce to the
   asker, including repeated submissions and asks marked `human_gate`.

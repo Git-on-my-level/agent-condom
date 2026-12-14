@@ -128,6 +128,12 @@ func (c *Client) request(ctx context.Context, node, method, path string, input, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			var failure struct{ Error string }
+			if decodeJSON(io.LimitReader(resp.Body, 1024), &failure) == nil && failure.Error == "rejected" {
+				return fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
+			}
+		}
 		return &responseError{status: resp.StatusCode}
 	}
 	return decodeJSON(resp.Body, output)

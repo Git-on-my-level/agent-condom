@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -356,6 +357,14 @@ func (e *Engine) poll(ctx context.Context) error {
 		poll, exists := results[d.DeliveryID]
 		if !exists {
 			continue
+		}
+		if poll.State == types.PollAnswered && e.opts.Config.Channels[d.Channel].Driver == "anx" {
+			item, readErr := e.db.GetEscalation(ctx, d.EscalationID)
+			if readErr != nil {
+				err = errors.Join(err, readErr)
+				continue
+			}
+			poll.Choice = driver.ExpandANXChoice(item, poll.Choice)
 		}
 		transition, applyErr := e.db.ApplyPoll(ctx, d, poll)
 		if applyErr == nil {
