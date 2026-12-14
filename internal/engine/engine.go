@@ -13,6 +13,7 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
+	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -243,6 +244,7 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			})
 			return err
 		}
+		policy.GuardHumanActionDraft(item.Envelope, &judged, item.Envelope.P0)
 		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
 			judged.Route = chain[0]
 		}
@@ -250,6 +252,10 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			return err
 		}
 		item.Judged = &judged
+	} else if item.Mode == config.ModeLive && policy.GuardHumanActionDraft(item.Envelope, item.Judged, item.Envelope.P0) {
+		if err := e.db.GuardSavedAutoAnswer(ctx, item.ID, *item.Judged); err != nil {
+			return err
+		}
 	}
 	if item.Mode != config.ModeLive {
 		_, err := e.close(ctx, item.ID, types.ClosedInfo{State: types.ClosedShadowed})

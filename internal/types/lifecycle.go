@@ -17,6 +17,9 @@ const (
 // GuardMissingPrerequisites marks a bounce required by the configured policy.
 const GuardMissingPrerequisites = "reserved-class request lacks prerequisites"
 
+// GuardThirdPersonHumanAction marks a draft that delegates a human-only action.
+const GuardThirdPersonHumanAction = "third-person human_action draft"
+
 // Urgency determines the routing rules and delivery priority.
 type Urgency string
 

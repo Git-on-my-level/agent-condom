@@ -67,11 +67,13 @@ type AddRuleRequest struct {
 }
 
 type Report struct {
-	Date         string                    `json:"date"`
-	IntakeByMode map[string]int            `json:"intake_by_mode"`
-	Outcomes     map[types.ClosedState]int `json:"outcomes"`
-	AutoAnswers  []types.Escalation        `json:"auto_answers"`
-	ShadowJudged int                       `json:"shadow_judged"`
+	Date                            string                    `json:"date"`
+	IntakeByMode                    map[string]int            `json:"intake_by_mode"`
+	Outcomes                        map[types.ClosedState]int `json:"outcomes"`
+	AutoAnswers                     []types.Escalation        `json:"auto_answers"`
+	ShadowJudged                    int                       `json:"shadow_judged"`
+	ThirdPersonHumanActionGuarded   int                       `json:"third_person_human_action_guarded"`
+	ThirdPersonHumanActionGuarded7d int                       `json:"third_person_human_action_guarded_7d"`
 }
 
 type ModeRequest struct {

@@ -179,6 +179,18 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 		body, now, now, id))
 }
 
+// GuardSavedAutoAnswer replaces a pending draft saved before the guard ran.
+func (s *Store) GuardSavedAutoAnswer(ctx context.Context, id string, judged types.Judged) error {
+	body, err := json.Marshal(judged)
+	if err != nil {
+		return err
+	}
+	now := stamp(s.clock.Now())
+	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
+		SET judged_json=?, judged_at=?, updated_at=? WHERE id=? AND state='received'
+		AND json_extract(judged_json,'$.outcome')='auto_answer'`, body, now, now, id))
+}
+
 func (s *Store) StartRouting(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations SET state='routing', updated_at=?
 		WHERE id=? AND state='received'`, stamp(s.clock.Now()), id))
