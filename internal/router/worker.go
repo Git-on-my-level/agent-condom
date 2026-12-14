@@ -145,6 +145,14 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 	results := make(map[string]types.PollResult)
 	var failures []error
 	for channel, byHandle := range channels {
+		// Failed reads must not spend the workspace wake budget every tick.
+		// Do not hold the router lock during I/O or delay unrelated channels.
+		r.mu.Lock()
+		after := r.pollAfter[channel]
+		r.mu.Unlock()
+		if r.clock.Now().Before(after) {
+			continue
+		}
 		d := r.drivers[channel]
 		if d == nil {
 			failures = append(failures, fmt.Errorf("no driver for channel %q", channel))
@@ -159,6 +167,11 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 		if err != nil {
 			if r.cfg.Channels[channel].Driver == "exec" && errors.Is(err, types.ErrPermanent) {
 				continue // Poll is optional for external drivers.
+			}
+			if ctx.Err() == nil {
+				r.mu.Lock()
+				r.pollAfter[channel] = r.clock.Now().Add(time.Minute)
+				r.mu.Unlock()
 			}
 			failures = append(failures, fmt.Errorf("poll %s: %w", channel, err))
 			continue

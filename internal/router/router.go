@@ -98,6 +98,7 @@ type Router struct {
 	alert     AlertFunc
 	mu        sync.Mutex
 	alerted   map[string]time.Time
+	pollAfter map[string]time.Time
 }
 
 func New(node string, cfg *config.Config, drivers map[string]types.Driver, store Store, peers PeerHealth, clock types.Clock, alert AlertFunc) *Router {
@@ -105,7 +106,7 @@ func New(node string, cfg *config.Config, drivers map[string]types.Driver, store
 		clock = types.RealClock{}
 	}
 	return &Router{node: node, cfg: cfg, drivers: maps.Clone(drivers), store: store, admission: store, peers: peers,
-		clock: clock, alert: alert, alerted: make(map[string]time.Time)}
+		clock: clock, alert: alert, alerted: make(map[string]time.Time), pollAfter: make(map[string]time.Time)}
 }
 
 // Route advances a new escalation or a restored checkpoint. Call Tick from
