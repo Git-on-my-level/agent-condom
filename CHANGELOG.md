@@ -66,8 +66,9 @@ and this project uses semantic versioning once it reaches v1.
 ### Fixed
 
 - Wait a minute after a failed inbox read before polling that channel again.
-- Long ANX recommendations and alternatives keep their full text in the decision
-  details. Invalid requests refused before sending advance to the next channel
+- ANX asks omit agent instructions and answer tokens. Details show extra
+  evidence and long choices without repeating text already in the situation.
+- Invalid ANX requests refused before sending advance to the next channel
   without retrying the same invalid input.
 - Stop retrying ANX withdrawals when the remote ask is already resolved.
 - Bounce third-person `human_action` auto-answer drafts or escalate them under

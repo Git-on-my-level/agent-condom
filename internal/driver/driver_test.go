@@ -242,11 +242,8 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 			if slices.Contains(args, "--why-different") {
 				t.Errorf("unsupported --why-different flag present in %v", args)
 			}
-			for i, arg := range args {
-				if arg == "--details" && (!hasMarker(args[i+1], "delivery-item") ||
-					!strings.Contains(args[i+1], "Evidence for Same title")) {
-					t.Errorf("missing templated details or delivery marker: %v", args)
-				}
+			if i := slices.Index(args, "--details"); i < 0 || args[i+1] != "Additional evidence.\n\nacdm delivery_id: delivery-item" {
+				t.Errorf("expected only evidence and delivery marker: %v", args)
 			}
 			if args[len(args)-1] != "Same title" {
 				t.Errorf("title misplaced: %v", args)
@@ -273,7 +270,7 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 		}
 	}
 	d, err := NewDriver(config.ChannelConfig{Driver: "anx", Options: map[string]any{
-		"workspace": "sample", "identity": "router", "packet_template": "Evidence for {{.Envelope.Question}}",
+		"workspace": "sample", "identity": "router", "packet_template": "{{.ResolveCommand}} Agent instructions",
 	}}, Dependencies{Runner: run})
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +280,7 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 		DeliveryID: "delivery-item", ExistingHandle: "event:ask-a",
 		Envelope: types.Envelope{Question: "Same title", Recommendation: "Proceed",
 			Subject:  &types.Subject{URL: "https://example.com/review"},
-			Evidence: map[string]any{"impact": "Affects one workflow.", "alternatives": []string{"Hold"}},
+			Evidence: map[string]any{"impact": "Affects one workflow.", "alternatives": []string{"Hold"}, "details": " Additional evidence. "},
 		},
 	})
 	if err != nil || delivered.Handle != "event:ask-b" || asks != 1 {
@@ -543,6 +540,72 @@ func TestT3DriverOpenCountIsolatesByTitlePrefix(t *testing.T) {
 	ui, err := d.OpenCount(context.Background(), types.OpenCountRequest{Options: map[string]any{"title_prefix": "[UI]"}})
 	if err != nil || ui.Open != 1 {
 		t.Fatalf("[UI] OpenCount = %+v, %v; want 1", ui, err)
+	}
+}
+
+func TestANXHumanAskOmitsAgentPacketAndRepeatedRecommendation(t *testing.T) {
+	paragraph := strings.Repeat("Review this change. ", 45)
+	paragraph = strings.TrimSpace(paragraph) + "?"
+	const token = "test-answer-token"
+	req := types.DeliverRequest{
+		DeliveryID: "delivery-item", AnswerToken: token,
+		Envelope: types.Envelope{Question: paragraph, Recommendation: paragraph},
+		RenderedPacket: paragraph + "\nRecommendation: " + paragraph +
+			"\nUse the interactive question tool.\nacdm resolve item --token " + token +
+			"\nt3_thread_organize(action=\"settle\")\nacdm delivery_id: delivery-item",
+	}
+	var details, button string
+	run := func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
+		if slices.Equal(args[2:], []string{"inbox", "list", "--status", "open"}) {
+			return []byte(fmt.Sprintf(`{"ok":true,"result":{"items":[{"ask_id":"ask-1","details":%q}]}}`, details)), nil
+		}
+		get := func(flag string) string { return args[slices.Index(args, flag)+1] }
+		details, button = get("--details"), get("--recommend")
+		if details != "acdm delivery_id: delivery-item" {
+			t.Error("expected only the recovery marker in details")
+		}
+		command := strings.Join(args, "\n")
+		if get("--situation") != paragraph || strings.Count(command, paragraph) != 1 {
+			t.Error("expected the full paragraph only in the situation")
+		}
+		for _, forbidden := range []string{"acdm resolve", "--token", token, "t3_thread_organize", "interactive question tool"} {
+			if strings.Contains(command, forbidden) {
+				t.Errorf("agent-only content in ask: %q", forbidden)
+			}
+		}
+		if get("--impact") != "No default action was specified." || get("--why") != "No rationale was supplied." {
+			t.Error("expected honest fallbacks for required fields")
+		}
+		return []byte(`{"ok":true,"result":{"ask_id":"ask-1"}}`), nil
+	}
+	d := NewANXDriver(run, time.Second)
+	ctx := context.Background()
+	sent, err := d.Deliver(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := d.Find(ctx, types.FindRequest{DeliveryID: req.DeliveryID})
+	if err != nil || found.Handle == nil || *found.Handle != sent.Handle {
+		t.Fatalf("Find = %+v, %v", found, err)
+	}
+	if got := ExpandANXChoice(types.Escalation{Envelope: req.Envelope}, button); got != paragraph {
+		t.Error("the saved envelope did not restore the full recommendation")
+	}
+}
+
+func TestANXDetailsCompareNormalizedText(t *testing.T) {
+	long := strings.Repeat("Review\n  carefully. ", 15)
+	flat := strings.TrimSpace(strings.ReplaceAll(long, "\n  ", " "))
+	choices := anxChoices(types.Envelope{}, long)
+	const marker = "acdm delivery_id: delivery-item"
+	for _, tc := range []struct{ situation, extra, want string }{
+		{"Context: " + flat, " Context:\t" + long, marker},
+		{"Decision", " Evidence:\n" + flat, "Evidence:\n" + flat + "\n\n" + marker},
+		{flat, marker + "\nNotes\n" + marker, "Notes\n\n" + marker},
+	} {
+		if got := anxDetails(tc.situation, tc.extra, choices, "delivery-item"); got != tc.want {
+			t.Errorf("details = %q, want %q", got, tc.want)
+		}
 	}
 }
 
