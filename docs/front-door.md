@@ -269,7 +269,6 @@ ack_timeout = "60s"       # timeout for each anx CLI call
 workspace = "<anx-workspace>"   # placeholder: the ANX workspace to file asks in
 identity = "<anx-identity>"     # placeholder: the ANX identity to file as
 # subject_ref = "..."           # optional reference attached to each ask
-# packet_template = '''...'''   # optional, same template variables as t3
 ```
 
 ```toml
@@ -283,7 +282,8 @@ Options and behavior, from the driver:
   The driver passes them to `anx` as `--workspace` and `--as`.
 - `subject_ref`: attached to each ask when set.
 - Evidence fields that shape the ANX ask: `situation` (the text shown as the
-  situation; default is the question), `impact`, `recommendation_why`,
+  situation; default is the question), `details` (extra human context for the
+  collapsed details block), `impact`, `recommendation_why`,
   `alternatives` (a list of button labels, up to five, excluding the
   recommendation and the default), and `review_links` (a list of
   `{"label": "...", "url": "..."}`). The envelope's `subject.url` is added as a
@@ -293,10 +293,10 @@ Options and behavior, from the driver:
 - `max_open` counts every open ask in that workspace and identity, not only
   acdm's asks. Use a dedicated identity if other asks share it.
 
-**Token visibility.** The driver receives the answer token, and the packet can
-include the resolve command. Check one filed ask in ANX before you rely on it.
-If the workspace is shared with worker agents, use a workspace only your human
-reads.
+**No agent packets or answer tokens.** ANX collects answers directly via
+structured fields, ignores `packet_template`, and never includes resolve
+commands or answer tokens in the ask details. Operational alert notices are
+still included when ANX is used as an alert channel.
 
 ## Chat-bot front doors
 

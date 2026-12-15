@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -157,42 +158,73 @@ func ExpandANXChoice(item types.Escalation, answer string) string {
 	return answer
 }
 
+// ANX collects answers directly. Agent packets can carry private resolution
+// commands, so build human details only from operational notices, evidence,
+// and long choice text.
+func anxDetails(situation, extra, notice string, choices []anxChoice, deliveryID string) string {
+	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	situation = normalize(situation)
+	var parts []string
+	add := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		norm := normalize(text)
+		if strings.Contains(situation, norm) || strings.Contains(normalize(strings.Join(parts, "\n\n")), norm) {
+			return
+		}
+		parts = append(parts, text)
+	}
+	add(notice)
+	add(extra)
+	for _, choice := range choices {
+		if choice.label == choice.text {
+			continue
+		}
+		text := normalize(choice.text)
+		if !strings.Contains(situation, text) && !strings.Contains(normalize(strings.Join(parts, "\n\n")), text) {
+			parts = append(parts, choice.label+": "+choice.text)
+		}
+	}
+	details := strings.Join(parts, "\n\n")
+	if deliveryID != "" {
+		marker := deliveryMarker(deliveryID)
+		if strings.Contains(details, marker) {
+			lines := slices.DeleteFunc(strings.Split(details, "\n"), func(line string) bool {
+				return strings.TrimSpace(line) == marker
+			})
+			details = strings.TrimSpace(strings.Join(lines, "\n"))
+		}
+		details = strings.TrimSpace(details + "\n\n" + marker)
+	}
+	return details
+}
+
 func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
-	req.Options = mergeOptions(d.options, req.Options)
-	options := req.Options
-	data := packetFields(req)
+	options := mergeOptions(d.options, req.Options)
+	data := packetFields(types.DeliverRequest{Envelope: req.Envelope, Judged: req.Judged})
 	situation := req.Envelope.Question
 	if value := option(req.Envelope.Evidence, "situation"); value != "" {
 		situation = value
 	}
-	impact := option(req.Envelope.Evidence, "impact")
+	// Both impact and why are required by anx ask.
+	impact := strings.TrimSpace(option(req.Envelope.Evidence, "impact"))
 	if impact == "" {
-		impact = "This decision determines how the requester proceeds."
+		impact = "No default action was specified."
+		if req.Envelope.Default != "" {
+			impact = "The requester specified a fallback if unanswered."
+		}
 	}
 	why := req.Judged.Reasoning
 	if value := option(req.Envelope.Evidence, "recommendation_why"); value != "" {
 		why = value
 	}
-	if why == "" {
-		why = "See the request for context on this decision."
-	}
-	details := strings.TrimSpace(req.RenderedPacket)
-	if details == "" && option(options, "packet_template") != "" {
-		var err error
-		details, err = RenderPacket(req)
-		if err != nil {
-			return types.DeliverResponse{}, err
-		}
+	if strings.TrimSpace(why) == "" {
+		why = "No rationale was supplied."
 	}
 	choices := anxChoices(req.Envelope, data.Recommendation)
-	for _, choice := range choices {
-		if choice.label != choice.text {
-			details = strings.TrimSpace(details + "\n\n" + choice.label + ": " + choice.text)
-		}
-	}
-	if req.DeliveryID != "" && !hasMarker(details, req.DeliveryID) {
-		details = strings.TrimSpace(details + "\n\n" + deliveryMarker(req.DeliveryID))
-	}
+	details := anxDetails(situation, option(req.Envelope.Evidence, "details"), req.Notice, choices, req.DeliveryID)
 	title := []rune(strings.Join(strings.Fields(data.Topic), " "))
 	if len(title) > 160 {
 		title = append(title[:159], '…')

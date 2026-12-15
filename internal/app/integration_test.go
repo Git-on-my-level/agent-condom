@@ -292,8 +292,8 @@ chain = ["review"]
 	anx.Kind = "question"
 	question := parse[types.Escalation](t, command(0, encode(t, anx), "submit"))
 	wait(question.ID, types.StateDelivered)
-	if details := awaitFile(t, filepath.Join(dir, "anx-packet")); !strings.Contains(details, "Review evidence for Review the evidence") {
-		t.Fatalf("ANX details: %q", details)
+	if details := awaitFile(t, filepath.Join(dir, "anx-packet")); details != "acdm delivery_id: "+question.ID+":delivery:0" {
+		t.Fatal("expected only the delivery marker in ANX details")
 	}
 	write(t, filepath.Join(dir, "anx-answer"), "")
 	if got := wait(question.ID, types.StateClosed); got.Closed.Surface != "questions" || got.Closed.Text != "wait for evidence" {

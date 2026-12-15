@@ -110,6 +110,7 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 		}
 		req.ExistingHandle = existing
 	}
+	req.Notice = notice
 	req.Notification = notification
 	if ch.Driver == "exec" || notice != "" {
 		packet, err := driver.RenderPacket(req)
