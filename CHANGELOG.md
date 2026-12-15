@@ -65,6 +65,8 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Fixed
 
+- Long ANX choices show the judge’s concise recommendation or an action
+  preview. Answers to both new and already-open asks retain the full terms.
 - Wait a minute after a failed inbox read before polling that channel again.
 - ANX asks omit agent instructions and answer tokens. Details show extra
   evidence and long choices without repeating text already in the situation.

@@ -102,11 +102,14 @@ type reviewLink struct {
 	URL   string `json:"url"`
 }
 
-type anxChoice struct{ label, text string }
+type anxChoice struct{ label, text, legacy string }
 
-// Derive the same labels from the durable envelope on send and on answer, even
-// after a restart. Reserve all literal button texts before naming long choices.
-func anxChoices(env types.Envelope, recommend string) []anxChoice {
+// Derive the same labels from the saved envelope and judgment on send and answer.
+func anxChoices(env types.Envelope, judged string) []anxChoice {
+	recommend := env.Recommendation
+	if recommend == "" {
+		recommend = judged
+	}
 	if recommend == "" {
 		recommend = "Proceed with the request"
 	}
@@ -125,33 +128,76 @@ func anxChoices(env types.Envelope, recommend string) []anxChoice {
 		}
 		choices = append(choices, anxChoice{text: alt})
 	}
+	// Reserve old labels (including collision suffixes) so in-flight answers
+	// cannot be mistaken for a new preview or a literal alternative.
 	for i, c := range choices {
-		label := c.text
-		if utf8.RuneCountInString(c.text) > 240 {
-			name := fmt.Sprintf("Alternative %d", i)
-			if i == 0 {
-				name = "Recommendation"
+		choices[i].label = c.text
+		if utf8.RuneCountInString(c.text) <= 240 {
+			continue
+		}
+		name := fmt.Sprintf("Alternative %d", i)
+		if i == 0 {
+			name = "Recommendation"
+		}
+		legacy := name + " (see full text in details)"
+		for seen[legacy] {
+			legacy += "*"
+		}
+		choices[i].legacy = legacy
+		seen[legacy] = true
+	}
+	judged = strings.Join(strings.Fields(judged), " ")
+	for i, c := range choices {
+		if c.legacy == "" {
+			continue
+		}
+		label := judged
+		if i != 0 || seen[label] || utf8.RuneCountInString(label) > 240 {
+			preview := anxChoicePreview(c.text)
+			if preview == "" {
+				preview = "Review this choice"
 			}
-			label = name + " (see full text in details)"
-			for seen[label] {
-				label += "*"
+			label = preview
+			for n := 2; seen[label]; n++ {
+				label = fmt.Sprintf("%s (%d)", preview, n)
 			}
-			seen[label] = true
 		}
 		choices[i].label = label
+		seen[label] = true
 	}
 	return choices
+}
+
+func anxChoicePreview(text string) string {
+	line := strings.Join(strings.Fields(text), " ")
+	line = strings.TrimSpace(strings.TrimPrefix(line, "Recommendation:"))
+	runes := []rune(line)
+	const limit = 200
+	for i, r := range runes[:min(len(runes), limit)] {
+		if strings.ContainsRune(".!?", r) && (i+1 == len(runes) || runes[i+1] == ' ') {
+			return string(runes[:i+1])
+		}
+	}
+	if len(runes) <= limit {
+		return line
+	}
+	// Leave room for the ellipsis, even for a single unbroken word.
+	prefix := string(runes[:limit])
+	if space := strings.LastIndexByte(prefix, ' '); space >= 0 {
+		return prefix[:space] + "…"
+	}
+	return string(runes[:limit-1]) + "…"
 }
 
 // ExpandANXChoice restores the actual terms before the answer reaches callbacks
 // or becomes a precedent. Free text and short choices pass through unchanged.
 func ExpandANXChoice(item types.Escalation, answer string) string {
-	recommend := item.Envelope.Recommendation
-	if recommend == "" && item.Judged != nil {
-		recommend = item.Judged.Recommendation
+	var judged string
+	if item.Judged != nil {
+		judged = item.Judged.Recommendation
 	}
-	for _, choice := range anxChoices(item.Envelope, recommend) {
-		if choice.label == answer {
+	for _, choice := range anxChoices(item.Envelope, judged) {
+		if choice.label == answer || (choice.legacy != "" && choice.legacy == answer) {
 			return choice.text
 		}
 	}
@@ -223,7 +269,7 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	if strings.TrimSpace(why) == "" {
 		why = "No rationale was supplied."
 	}
-	choices := anxChoices(req.Envelope, data.Recommendation)
+	choices := anxChoices(req.Envelope, req.Judged.Recommendation)
 	details := anxDetails(situation, option(req.Envelope.Evidence, "details"), req.Notice, choices, req.DeliveryID)
 	title := []rune(strings.Join(strings.Fields(data.Topic), " "))
 	if len(title) > 160 {
