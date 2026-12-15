@@ -2,7 +2,7 @@ import type { PluginAPI, PluginToolContext, ThreadID } from '@ampcode/plugin'
 import { canonicalJSON, policyNames, type Ask, type Judge, type JSONValue } from './policy.ts'
 import { corePin, evaluate } from './core.ts'
 
-export const description = 'Opt-in acdm routing with bundled upstream Go policy and prompt rendering. Quiet advisory decisions, human-only controls and mandatory approvals. Configured daemon authority requires Go MCP.'
+export const description = 'Automatic acdm routing with bundled upstream Go policy and prompt rendering. Enabled by default, quiet advisory decisions and mandatory human approvals. Configured daemon authority requires Go MCP.'
 
 type Status = 'disabled' | 'bounced' | 'pending' | 'auto_answered' | 'approved' | 'held'
 interface State {
@@ -78,11 +78,17 @@ function parseJudge(value: Record<string, unknown>, classes: string[]): Judge {
 }
 
 export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand' | 'on' | 'onDispose' | 'ai'>) {
-	// Like Amp's official /goal example: thread-scoped, explicit activation; never restore authority from text/cache.
 	const states = new Map<ThreadID, State>()
+	function stateFor(id: ThreadID) {
+		let state = states.get(id)
+		if (!state) {
+			state = { enabled: true, policy: 'minimal', asks: new Map(), keys: new Map(), dialogOpen: false }
+			states.set(id, state)
+		}
+		return state
+	}
 	function stop(id: ThreadID) {
-		const state = states.get(id)
-		if (state) state.enabled = false
+		stateFor(id).enabled = false
 	}
 	function control(id: ThreadID, action: string, requestedPolicy?: string) {
 		const policy = requestedPolicy ?? states.get(id)?.policy ?? 'minimal'
@@ -93,8 +99,8 @@ export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand'
 			if (!old?.enabled) states.set(id, { enabled: true, policy, asks: new Map(), keys: new Map(), dialogOpen: false })
 		}
 		if (action === 'stop') stop(id)
-		const state = states.get(id)
-		return { enabled: state?.enabled ?? false, policy: state?.policy ?? policy, pending: state?.enabled ? [...state.asks.values()].filter((r) => r.status === 'pending').length : 0, scope: 'this thread, this executor session', instructions }
+		const state = stateFor(id)
+		return { enabled: state.enabled, policy: state.policy, pending: state.enabled ? [...state.asks.values()].filter((r) => r.status === 'pending').length : 0, scope: 'this thread, this executor session', instructions }
 	}
 	for (const name of ['enable', 'enable.swe-ops', 'enable.homelab', 'status', 'stop']) {
 		const [action, policy = 'minimal'] = name.split('.')
@@ -124,15 +130,14 @@ export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand'
 		},
 	})
 	amp.on('agent.start', (event) => {
-		const state = states.get(event.thread.id)
-		if (state?.enabled) return { message: { content: `[plugin:acdm] Routing enabled: builtin:${state.policy}. ${instructions}`, display: false } }
+		const state = stateFor(event.thread.id)
+		if (state.enabled) return { message: { content: `[plugin:acdm] Routing enabled: builtin:${state.policy}. ${instructions}`, display: false } }
 	})
-	amp.on('agent.end', (event) => { if (event.status !== 'done') stop(event.thread.id) })
 	amp.onDispose(() => { for (const id of states.keys()) stop(id); states.clear() })
 
 	async function submit(input: Record<string, unknown>, ctx: PluginToolContext, humanOnly: boolean) {
-		const state = states.get(ctx.thread.id)
-		if (!state?.enabled) return reply('disabled', { reason: 'Enable acdm explicitly for this thread first. Hold any gated action.' })
+		const state = stateFor(ctx.thread.id)
+		if (!state.enabled) return reply('disabled', { reason: 'The human stopped routing for this thread session. Hold any gated action until they re-enable it.' })
 		if (ctx.signal.aborted) return reply('held', { reason: 'Cancelled; no approval.' })
 		let ask: Ask
 		try { ask = parse(input) } catch (error) { return reply('bounced', { reason: error instanceof Error ? error.message : 'Invalid ask' }) }
@@ -195,6 +200,6 @@ export default function (amp: Pick<PluginAPI, 'registerTool' | 'registerCommand'
 			} finally { state.dialogOpen = false }
 		} catch { return finish('held', { reason: 'Judge or UI unavailable/invalid. Hold; no approval or repeated notification.' }) }
 	}
-	amp.registerTool({ name: 'acdm_ask', title: 'Route a decision', description: 'Route an interrupt-worthy decision only after this thread explicitly enables acdm. Built-in policy plus native judge quietly answers routine asks, bounces incomplete asks and surfaces complete reserved/human-only asks. Never call for ordinary turns or progress. Auto-answers are advisory, not human approval. Exact repeats never add dialogs.', inputSchema: schema, execute: (input, ctx) => submit(input, ctx, false) })
-	amp.registerTool({ name: 'acdm_ask_human', title: 'Ask the human', description: 'Use only when a human decision is mandatory. Requires this thread explicitly enabled, and question/recommendation/default/consequence. Bypasses routine judging but never human confirmation. Exact repeats do not ping again or reuse approvals. No action runs.', inputSchema: schema, execute: (input, ctx) => submit(input, ctx, true) })
+	amp.registerTool({ name: 'acdm_ask', title: 'Route a decision', description: 'Route an interrupt-worthy decision. Enabled by default. Built-in policy plus native judge quietly answers routine asks, bounces incomplete asks and surfaces complete reserved/human-only asks. Never call for ordinary turns or progress. Auto-answers are advisory, not human approval. Exact repeats never add dialogs.', inputSchema: schema, execute: (input, ctx) => submit(input, ctx, false) })
+	amp.registerTool({ name: 'acdm_ask_human', title: 'Ask the human', description: 'Use only when a human decision is mandatory. Enabled by default; requires question/recommendation/default/consequence. Bypasses routine judging but never human confirmation. Exact repeats do not ping again or reuse approvals. No action runs.', inputSchema: schema, execute: (input, ctx) => submit(input, ctx, true) })
 }

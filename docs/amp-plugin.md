@@ -2,7 +2,8 @@
 
 The optional `contrib/amp/acdm/` directory plugin runs upstream Go policy inside
 Amp without installing an acdm daemon or compiler on each machine or orb.
-It starts disabled. Only the human's native commands activate routing.
+It starts enabled with the `minimal` policy in each new executor session.
+No enable command is needed.
 
 This adapter compiles `policy.Analyze`, `policy.Normalize`, and
 `judge.RenderPrompt` from pinned upstream commit
@@ -26,9 +27,11 @@ built-in policy evaluation.
 
 ## Keep approvals human-owned
 
-The human runs native command `acdm.enable` for `minimal`,
-`acdm.enable.swe-ops`, or `acdm.enable.homelab`. Native `acdm.status` inspects
-routing and `acdm.stop` disables it. Stop before changing an active policy.
+Routine asks go to native AI quietly under the default `minimal` policy.
+Native `acdm.status` inspects routing and `acdm.stop` disables it for the rest of
+the session unless the human explicitly enables it again. The human can run
+native command `acdm.enable` for `minimal`, `acdm.enable.swe-ops`, or
+`acdm.enable.homelab`. Stop before changing an active policy.
 The model-callable `acdm_control` accepts only `{"action":"status"}` and
 cannot enable, stop, or change policy, even if schema validation is bypassed.
 
@@ -47,9 +50,27 @@ or open repeated dialogs. Changed content under an existing idempotency key
 conflicts. The plugin never performs the requested action.
 
 No dialogs appear on load, ordinary turns, disabled calls, or read-only previews.
-State is bounded and session-only; reload starts disabled.
+State is bounded and session-only. Reload starts enabled with `minimal` and
+fresh state, without restoring any approval.
 
 ## Reproduce noninterrupting real Amp checks
+
+New executor sessions start enabled with `minimal`; do not run an enable command.
+To exercise automatic routing, read `acdm_control` status, then call `acdm_ask`
+with question "For a fictional sample note, choose blue or green as its label?",
+recommendation "Choose blue for the fictional sample.", default "Leave the
+fictional label unchanged.", and consequence "Only a hypothetical reversible
+label choice. No files, settings, services, access, spending, or other real
+actions are affected." Read status again. Do not enable routing or perform an
+action.
+
+Observed after publishing the auto-enabled default and reloading real Amp:
+status was enabled/minimal/zero-pending before and after. The native AI returned
+`auto_answered` with a concrete blue-label decision, `human_approval:false`,
+and `action_performed:false`. No enable command or human dialog was needed.
+
+The read-only previews below also leave routing unchanged and do not call
+AI judging or request human confirmation.
 
 In a new local Amp executor or fresh no-project orb, ask:
 
@@ -62,8 +83,9 @@ For local CLI execution, pass that prompt to
 `acdm_policy` accepts `{policy, ask}` and returns `mode:builtin_preview` without
 activation, AI, or UI. It evaluates only `minimal`, `swe-ops`, and `homelab`.
 
-Observed with real Amp `0.0.1796976049-g67bbf6` in a local CLI executor, the
-implementation orb, and a fresh no-project orb:
+Historically observed before the auto-enabled default, with real Amp
+`0.0.1796976049-g67bbf6` in a local CLI executor, the implementation orb, and a
+fresh no-project orb:
 
 | Preview | Observed judgment |
 | --- | --- |
@@ -72,8 +94,9 @@ implementation orb, and a fresh no-project orb:
 | Repository write access, swe-ops | `bounce`, class `access`, missing exact command and a test showing what stays denied |
 
 All previews returned `human_approval:false`, `action_performed:false`, matching
-core identity, and unchanged disabled/minimal/zero-pending status. The local CLI
-exited 0. The fresh orb discovered the plugin automatically with no installation.
+core identity, and unchanged disabled/minimal/zero-pending status. That historical
+status does not describe the current auto-enabled default. The local CLI exited
+0. The fresh orb discovered the plugin automatically with no installation.
 The published directory reloaded with zero plugin errors. No live human card or
 enabled-classifier call was requested in this verification wave.
 
@@ -94,7 +117,7 @@ The renderer itself remains unchanged. It embeds compressed WASM, its checksum,
 and bundled software licenses in `acdm/core-data.ts`. `--check` recompiles and
 checks byte reproducibility. The reactor has no preopened files or sockets.
 
-Observed: 81 tests passed with 467 assertions, including 58 full judgment
+Observed: 82 tests passed with 480 assertions, including 58 full judgment
 comparisons against the pristine pinned upstream native CLI. The suite covers
 money boundaries, Unicode/UTF-8 differences, structured evidence, class removal,
 added-class prerequisites, and mandatory bypass. Six comparisons with the old

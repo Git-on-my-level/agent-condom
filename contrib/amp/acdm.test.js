@@ -23,15 +23,28 @@ function harness({ confirm = async () => { throw new Error('unexpected human dia
 	return { call, command, context, commands, events, dialogs, notifications, messages, judges, controller, dispose: () => dispose() }
 }
 
-describe('opt-in hostless routing', () => {
+describe('automatic hostless routing', () => {
+	test('fresh sessions route routine asks automatically and keep mandatory asks human-only', async () => {
+		const h = harness({ confirm: async () => undefined })
+		expect(await h.call('acdm_control', { action: 'status' })).toMatchObject({ enabled: true, policy: 'minimal', pending: 0 })
+		expect(await h.call('acdm_ask', ask)).toMatchObject({ status: 'auto_answered', human_approval: false })
+		expect(h.judges).toHaveLength(1)
+		expect(h.dialogs).toHaveLength(0)
+		expect(await h.call('acdm_ask_human', { ...ask, question: 'Human-only fictional decision?' })).toMatchObject({ status: 'held', human_approval: false })
+		expect(h.dialogs).toHaveLength(1)
+		expect(h.dialogs[0].requireHuman).toBe(true)
+		expect(h.judges).toHaveLength(1)
+		expect([h.notifications.length, h.messages.length]).toEqual([0, 0])
+	})
 	test('model control cannot enable routing or select policy, even when its schema is bypassed', async () => {
 		const h = harness()
+		await h.command('stop')
 		for (const input of [{ action: 'enable' }, { action: 'enable', policy: 'swe-ops' }, { action: 'status', policy: 'homelab' }, { action: 'stop' }, { action: 'status', unknown: true }, { action: 'unknown' }, {}]) {
 			await expect(h.call('acdm_control', input)).rejects.toThrow('Status only')
 			expect(await h.call('acdm_control', { action: 'status' })).toMatchObject({ enabled: false, policy: 'minimal' })
 		}
 		expect((await h.call('acdm_ask_human', ask)).status).toBe('disabled')
-		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 1, 0, 0])
 	})
 	test('model control cannot stop or change a user-enabled session', async () => {
 		const h = harness()
@@ -66,10 +79,11 @@ describe('opt-in hostless routing', () => {
 	})
 	test('read-only Go preview works while disabled and never supplies approval or configured authority', async () => {
 		const h = harness()
+		await h.command('stop')
 		expect(await h.call('acdm_policy', { policy: 'minimal', ask: { ...ask, question: 'Rotate paſswords?' } })).toMatchObject({ mode: 'builtin_preview', core: corePin, human_approval: false, action_performed: false, judgment: { outcome: 'escalate', classes: ['credentials'] } })
 		expect(await h.call('acdm_control', { action: 'status' })).toMatchObject({ enabled: false })
 		for (const input of [{ policy: 'custom', ask }, { policy: 'minimal', ask, project: 'production' }, { policy: 'minimal', ask: { ...ask, project: 'production' } }]) await expect(h.call('acdm_policy', input)).rejects.toThrow()
-		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 1, 0, 0])
 	})
 	test('evidenced keyword removal reaches Go but cannot waive a claimed class or mandatory gate', async () => {
 		const raw = { ...auto, classes_removed: [{ class: 'access', evidence: 'Only the fictional note mentions access; no permissions change.' }] }
@@ -87,22 +101,24 @@ describe('opt-in hostless routing', () => {
 		const h = harness()
 		expect([...h.commands.keys()]).toEqual(['acdm.enable', 'acdm.enable.swe-ops', 'acdm.enable.homelab', 'acdm.status', 'acdm.stop'])
 		expect(h.events.has('tool.call')).toBe(false)
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toMatchObject({ message: { display: false, content: expect.stringContaining('builtin:minimal') } })
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
+		await h.command('stop')
 		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toBeUndefined()
-		await h.events.get('agent.end')({ thread: { id: 'T-test-thread' }, status: 'done' })
 		expect((await h.call('acdm_control', { action: 'status' })).enabled).toBe(false)
 		expect((await h.call('acdm_ask_human', ask)).status).toBe('disabled')
-		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 0, 0, 0])
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 1, 0, 0])
 		await h.command('enable')
-		expect((await h.call('acdm_control', { action: 'status' }, 'T-other-thread')).enabled).toBe(false)
+		expect((await h.call('acdm_control', { action: 'status' }, 'T-other-thread')).enabled).toBe(true)
 		await h.command('stop')
 		expect((await h.call('acdm_ask', ask)).status).toBe('disabled')
-		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 1, 1, 0])
+		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 2, 1, 0])
 	})
 	test('enabled turns get quiet advisory guidance, never cross-thread activation or restored consent', async () => {
 		const h = harness()
 		await h.command('enable.swe-ops')
 		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toMatchObject({ message: { display: false, content: expect.stringContaining('builtin:swe-ops') } })
-		expect(await h.events.get('agent.start')({ thread: { id: 'T-other-thread' } })).toBeUndefined()
+		expect(await h.events.get('agent.start')({ thread: { id: 'T-other-thread' } })).toMatchObject({ message: { display: false, content: expect.stringContaining('builtin:minimal') } })
 		await h.command('stop')
 		expect(await h.events.get('agent.start')({ thread: { id: 'T-test-thread' } })).toBeUndefined()
 		expect([h.dialogs.length, h.notifications.length, h.messages.length, h.judges.length]).toEqual([0, 1, 1, 0])
@@ -254,13 +270,14 @@ describe('noninterrupting human-gate and repetition tests', () => {
 			expect(await h.call('acdm_ask_human', ask)).toMatchObject({ status: 'held', human_approval: false })
 		}
 	})
-	test('cancelled agent turns stop routing; ordinary completed turns do not', async () => {
+	test('cancelled requests hold without disabling routing for later turns', async () => {
 		const h = harness()
-		await h.command('enable')
-		await h.events.get('agent.end')({ thread: { id: 'T-test-thread' }, status: 'done' })
+		h.controller.abort()
+		expect(await h.call('acdm_ask_human', ask)).toMatchObject({ status: 'held', human_approval: false })
 		expect((await h.call('acdm_control', { action: 'status' })).enabled).toBe(true)
-		await h.events.get('agent.end')({ thread: { id: 'T-test-thread' }, status: 'cancelled' })
-		expect((await h.call('acdm_ask_human', ask)).status).toBe('disabled')
+		expect([h.dialogs.length, h.judges.length]).toEqual([0, 0])
+		const restarted = harness()
+		expect(await restarted.call('acdm_ask', ask)).toMatchObject({ status: 'auto_answered', human_approval: false })
 	})
 	test('forged authority, unsupported fields and multibyte oversize packets bounce silently', async () => {
 		const h = harness()
