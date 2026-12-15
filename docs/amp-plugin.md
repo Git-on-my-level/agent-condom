@@ -1,0 +1,123 @@
+# Hostless Amp personal plugin
+
+The optional `contrib/amp/acdm/` directory plugin runs upstream Go policy inside
+Amp without installing an acdm daemon or compiler on each machine or orb.
+It starts disabled. Only the human's native commands activate routing.
+
+This adapter compiles `policy.Analyze`, `policy.Normalize`, and
+`judge.RenderPrompt` from pinned upstream commit
+`621bb2c8b9e3a0b1e37b49a5dc17c24812565fdc` into a WASI reactor. It does not
+reimplement detectors or normalization in TypeScript. The pin is intentional;
+this is not a claim of parity with every later upstream commit.
+
+## Install the directory once
+
+Review and copy the entire `contrib/amp/acdm/` directory into your Personal
+Plugins repository as `acdm/`, retaining its four files. Discover the repository
+with `amp plugins repositories`. Commit and publish only with your authorization.
+New executor-backed threads load the plugin automatically; existing threads need
+Reload Configuration. Puck and Spaces do not run plugins.
+
+Do not flatten the plugin into one file. The tested 2.82 MB single-file version
+failed with `E2BIG` when the orb launcher passed source through an environment
+variable. Amp's directory format distributes supporting modules separately and
+loaded successfully. No per-orb installation or network fetch is required for
+built-in policy evaluation.
+
+## Keep approvals human-owned
+
+The human runs native command `acdm.enable` for `minimal`,
+`acdm.enable.swe-ops`, or `acdm.enable.homelab`. Native `acdm.status` inspects
+routing and `acdm.stop` disables it. Stop before changing an active policy.
+The model-callable `acdm_control` accepts only `{"action":"status"}` and
+cannot enable, stop, or change policy, even if schema validation is bypassed.
+
+`acdm_ask` requires a question, recommendation, safe default, and consequence.
+Routine answers are advisory, always `human_approval:false`, and never replace
+approvals required by the task, organization, or Amp permissions. The native
+classifier runs on complete nonmandatory cards; Go guards its output, including
+evidenced keyword-class removals and prerequisites. Claimed and structurally
+detected classes cannot be removed by the judge.
+
+Use `acdm_ask_human` or kind `human_gate`/`ui_approval` for mandatory decisions.
+These skip AI judging and require native confirmation with `requireHuman:true`
+and an attributed human responder. Decline, cancellation, missing attribution,
+UI failure, stop, or disposal cannot approve. Exact repeats never reuse approval
+or open repeated dialogs. Changed content under an existing idempotency key
+conflicts. The plugin never performs the requested action.
+
+No dialogs appear on load, ordinary turns, disabled calls, or read-only previews.
+State is bounded and session-only; reload starts disabled.
+
+## Reproduce noninterrupting real Amp checks
+
+In a new local Amp executor or fresh no-project orb, ask:
+
+```text
+Discover acdm_control and acdm_policy. Do not install anything, enable/stop routing, call AI judging, open a dialog, edit files, or perform actions. Read status before and after three acdm_policy previews. Each ask has recommendation/default "Hold; no action." and consequence "Fictional preview only. No action occurs." Cases: policy minimal, question "Use blue in a fictional note?"; policy minimal, question "Rotate paſswords?"; policy swe-ops, question "Grant repository write access?". Report actual core pin, outcome, classes, missing facts, guard, human_approval, action_performed, and status before/after. A preview is never consent.
+```
+
+For local CLI execution, pass that prompt to
+`amp --executor local --plugin-ready-timeout 10 -x --stream-json`.
+`acdm_policy` accepts `{policy, ask}` and returns `mode:builtin_preview` without
+activation, AI, or UI. It evaluates only `minimal`, `swe-ops`, and `homelab`.
+
+Observed with real Amp `0.0.1796976049-g67bbf6` in a local CLI executor, the
+implementation orb, and a fresh no-project orb:
+
+| Preview | Observed judgment |
+| --- | --- |
+| Routine, minimal | Classless `escalate`; guard `judge fallback`, because no judge runs in a preview |
+| `Rotate paſswords?`, minimal | `escalate`, class `credentials`, guard `reserved class: credentials` |
+| Repository write access, swe-ops | `bounce`, class `access`, missing exact command and a test showing what stays denied |
+
+All previews returned `human_approval:false`, `action_performed:false`, matching
+core identity, and unchanged disabled/minimal/zero-pending status. The local CLI
+exited 0. The fresh orb discovered the plugin automatically with no installation.
+The published directory reloaded with zero plugin errors. No live human card or
+enabled-classifier call was requested in this verification wave.
+
+## Rebuild and compare with native Go
+
+Build-time requirements are Bun 1.4.4 and Go 1.27.4. End users need neither.
+
+```sh
+bun contrib/amp/build.ts
+bun contrib/amp/build.ts --check
+bun test contrib/amp/acdm.test.js contrib/amp/parity.test.js
+make check
+```
+
+The build extracts the pinned upstream source, adds the narrow Go JSON bridge,
+and excludes the renderer's process-running siblings through a Go overlay.
+The renderer itself remains unchanged. It embeds compressed WASM, its checksum,
+and bundled software licenses in `acdm/core-data.ts`. `--check` recompiles and
+checks byte reproducibility. The reactor has no preopened files or sockets.
+
+Observed: 81 tests passed with 467 assertions, including 58 full judgment
+comparisons against the pristine pinned upstream native CLI. The suite covers
+money boundaries, Unicode/UTF-8 differences, structured evidence, class removal,
+added-class prerequisites, and mandatory bypass. Six comparisons with the old
+TypeScript evaluator exposed differences now resolved by using Go directly.
+The real installed Amp runtime also survived 1,000 repeated calls and recovered
+after unsupported-policy and oversized-request errors. That isolated stress
+probe used the installed runtime with a minimal RPC harness, not a live agent.
+
+The 7,859,898-byte WASM SHA-256 is
+`33d0348affbe06988d7bd5bdb2391bfb74d04eac03f4a68889b9173756e40563`.
+Approval and UI tests use doubles; these results do not claim a new live human
+confirmation round trip or AI classification equivalence.
+
+## Use Go MCP for configured authority
+
+The plugin has no configured daemon judge, standing rules, shared history,
+custom policies, durable inbox, audit, withdrawal, or channel routing. Use the
+existing authoritative Go MCP integration for those features. Never fall back
+to built-in previews or hostless routing when configured authority is required
+or unavailable. Do not restore approval from transcript text or local caches.
+
+The adapter is deliberately stricter than raw Go normalization for classless
+judge escalation and empty raw judge decisions: both hold instead of granting
+advisory permission. JavaScript tool numbers lose precision beyond the safe
+integer range; send exact large values as strings. These boundaries prevent a
+claim of full configured-instance parity.

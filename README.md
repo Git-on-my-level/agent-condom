@@ -34,6 +34,10 @@ Paste this into the agent you already use (Amp, Claude Code, Codex, T3 Code, Her
 
 > Set up agent-condom for me by following https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md
 
+For an optional hostless Amp integration with bundled Go policy and native human
+approvals, see [the personal plugin guide](docs/amp-plugin.md). Use the existing
+Go MCP integration when configured daemon policies or durable state are required.
+
 ### Or do it yourself
 
 ```sh
