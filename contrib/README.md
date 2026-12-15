@@ -106,8 +106,9 @@ a TOML multiline string. Templates can use `.Envelope`, `.Judged`, `.Topic`,
 `.Key`, `.SubjectURL`, `.Recommendation`, and `.ResolveCommand`. The driver
 includes a resolution command when an answer token is available.
 
-ANX options `workspace` and `identity` select the requester account. Evidence
-may include `situation`, `impact`, `recommendation_why`, `alternatives` (a
-list of button labels), and `review_links` (a list of objects with `label`
-and `url`). The envelope subject URL is included as a review link when
-specified.
+ANX options `workspace` and `identity` select the requester account. ANX uses
+structured fields and ignores `packet_template` (and never includes answer
+tokens or resolve commands). Evidence may include `situation`, `details`,
+`impact`, `recommendation_why`, `alternatives` (a list of button labels), and
+`review_links` (a list of objects with `label` and `url`). The envelope subject
+URL is included as a review link when specified.

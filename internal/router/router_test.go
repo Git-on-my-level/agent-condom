@@ -400,3 +400,19 @@ func TestDeafAndPermanentSkipTransientRetriesThenFallback(t *testing.T) {
 		t.Fatalf("chain did not advance after 5 attempts: %+v", result)
 	}
 }
+
+func TestLocalNotifySetsRequestNotice(t *testing.T) {
+	d := &fakeDriver{open: make(map[string]bool)}
+	r, _, _ := makeRouter(map[string]config.ChannelConfig{"anx": {Driver: "anx", Home: "*"}}, map[string]types.Driver{"anx": d}, nil, nil)
+	const notice = "Alert: chain_exhausted\nError: timeout"
+	_, err := r.Notify(context.Background(), "anx", types.DeliverRequest{
+		DeliveryID: "notify-1",
+		Envelope:   types.Envelope{Project: "default", Question: "Ship?"},
+	}, notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.requests) != 1 || d.requests[0].Notice != notice || !d.requests[0].Notification {
+		t.Fatalf("local notify did not propagate Notice: %+v", d.requests)
+	}
+}

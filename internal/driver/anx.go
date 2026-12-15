@@ -159,23 +159,35 @@ func ExpandANXChoice(item types.Escalation, answer string) string {
 }
 
 // ANX collects answers directly. Agent packets can carry private resolution
-// commands, so build human details only from evidence and long choice text.
-func anxDetails(situation, extra string, choices []anxChoice, deliveryID string) string {
+// commands, so build human details only from operational notices, evidence,
+// and long choice text.
+func anxDetails(situation, extra, notice string, choices []anxChoice, deliveryID string) string {
 	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	situation = normalize(situation)
-	details := strings.TrimSpace(extra)
-	if strings.Contains(situation, normalize(details)) {
-		details = ""
+	var parts []string
+	add := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		norm := normalize(text)
+		if strings.Contains(situation, norm) || strings.Contains(normalize(strings.Join(parts, "\n\n")), norm) {
+			return
+		}
+		parts = append(parts, text)
 	}
+	add(notice)
+	add(extra)
 	for _, choice := range choices {
 		if choice.label == choice.text {
 			continue
 		}
 		text := normalize(choice.text)
-		if !strings.Contains(situation, text) && !strings.Contains(normalize(details), text) {
-			details = strings.TrimSpace(details + "\n\n" + choice.label + ": " + choice.text)
+		if !strings.Contains(situation, text) && !strings.Contains(normalize(strings.Join(parts, "\n\n")), text) {
+			parts = append(parts, choice.label+": "+choice.text)
 		}
 	}
+	details := strings.Join(parts, "\n\n")
 	if deliveryID != "" {
 		marker := deliveryMarker(deliveryID)
 		if strings.Contains(details, marker) {
@@ -212,7 +224,7 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		why = "No rationale was supplied."
 	}
 	choices := anxChoices(req.Envelope, data.Recommendation)
-	details := anxDetails(situation, option(req.Envelope.Evidence, "details"), choices, req.DeliveryID)
+	details := anxDetails(situation, option(req.Envelope.Evidence, "details"), req.Notice, choices, req.DeliveryID)
 	title := []rune(strings.Join(strings.Fields(data.Topic), " "))
 	if len(title) > 160 {
 		title = append(title[:159], '…')

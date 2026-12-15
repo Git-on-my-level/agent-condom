@@ -598,13 +598,44 @@ func TestANXDetailsCompareNormalizedText(t *testing.T) {
 	flat := strings.TrimSpace(strings.ReplaceAll(long, "\n  ", " "))
 	choices := anxChoices(types.Envelope{}, long)
 	const marker = "acdm delivery_id: delivery-item"
-	for _, tc := range []struct{ situation, extra, want string }{
-		{"Context: " + flat, " Context:\t" + long, marker},
-		{"Decision", " Evidence:\n" + flat, "Evidence:\n" + flat + "\n\n" + marker},
-		{flat, marker + "\nNotes\n" + marker, "Notes\n\n" + marker},
+	for _, tc := range []struct{ situation, extra, notice, want string }{
+		{"Context: " + flat, " Context:\t" + long, "", marker},
+		{"Decision", " Evidence:\n" + flat, "", "Evidence:\n" + flat + "\n\n" + marker},
+		{flat, marker + "\nNotes\n" + marker, "", "Notes\n\n" + marker},
+		{flat, "Extra note.", "Alert: bounce_loop\nCallback: cb-1", "Alert: bounce_loop\nCallback: cb-1\n\nExtra note.\n\n" + marker},
 	} {
-		if got := anxDetails(tc.situation, tc.extra, choices, "delivery-item"); got != tc.want {
+		if got := anxDetails(tc.situation, tc.extra, tc.notice, choices, "delivery-item"); got != tc.want {
 			t.Errorf("details = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestANXAlertPreservesNoticeWithoutAgentPacket(t *testing.T) {
+	const notice = "Alert: bounce_loop\nError: callback rejected\nCallback: cb-42"
+	var gotDetails string
+	run := func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
+		gotDetails = args[slices.Index(args, "--details")+1]
+		return []byte(`{"ok":true,"result":{"ask_id":"ask-alert"}}`), nil
+	}
+	_, err := NewANXDriver(run, time.Second).Deliver(context.Background(), types.DeliverRequest{
+		DeliveryID:     "alert-1",
+		Notification:   true,
+		Notice:         notice,
+		RenderedPacket: "Use the interactive question tool.\nacdm resolve item --token secret-tok\n\n" + notice,
+		Envelope:       types.Envelope{Question: "Original ask", Recommendation: "Check logs"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotDetails, notice) {
+		t.Fatalf("alert notice missing from ANX details: %q", gotDetails)
+	}
+	if !hasMarker(gotDetails, "alert-1") {
+		t.Fatalf("delivery marker missing from ANX details: %q", gotDetails)
+	}
+	for _, forbidden := range []string{"interactive question tool", "acdm resolve", "secret-tok"} {
+		if strings.Contains(gotDetails, forbidden) {
+			t.Fatalf("agent-only content leaked into ANX alert details: %q", forbidden)
 		}
 	}
 }
