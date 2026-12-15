@@ -35,19 +35,28 @@ native command `acdm.enable` for `minimal`, `acdm.enable.swe-ops`, or
 The model-callable `acdm_control` accepts only `{"action":"status"}` and
 cannot enable, stop, or change policy, even if schema validation is bypassed.
 
-`acdm_ask` requires a question, recommendation, safe default, and consequence.
+`acdm_ask` requires a nonempty question. Recommendation, safe default, and
+consequence are not blanket requirements for routine asks. Go policy determines
+the required evidence for each configured class and ignores unconfigured classes.
 Routine answers are advisory, always `human_approval:false`, and never replace
 approvals required by the task, organization, or Amp permissions. The native
-classifier runs on complete nonmandatory cards; Go guards its output, including
+classifier runs on nonmandatory asks; Go then checks the evidence and normalizes
+the result.
+Go owns normalization of its output, including
 evidenced keyword-class removals and prerequisites. Claimed and structurally
-detected classes cannot be removed by the judge.
+detected classes cannot be removed by the judge. Go can auto-answer a classless
+judge escalation and supplies a reversible fallback for an empty raw judge
+decision. The adapter does not override those normalized decisions with a hold.
+Native judge failures still hold.
 
 Use `acdm_ask_human` or kind `human_gate`/`ui_approval` for mandatory decisions.
 These skip AI judging and require native confirmation with `requireHuman:true`
 and an attributed human responder. Decline, cancellation, missing attribution,
 UI failure, stop, or disposal cannot approve. Exact repeats never reuse approval
 or open repeated dialogs. Changed content under an existing idempotency key
-conflicts. The plugin never performs the requested action.
+conflicts. Routine repeats return the cached advisory decision without judging
+again; they never grant human approval. The plugin never performs the requested
+action.
 
 No dialogs appear on load, ordinary turns, disabled calls, or read-only previews.
 State is bounded and session-only. Reload starts enabled with `minimal` and
@@ -68,6 +77,13 @@ Observed after publishing the auto-enabled default and reloading real Amp:
 status was enabled/minimal/zero-pending before and after. The native AI returned
 `auto_answered` with a concrete blue-label decision, `human_approval:false`,
 and `action_performed:false`. No enable command or human dialog was needed.
+
+Also observed with real Amp after removing adapter vetoes: submitting only
+`question: "For a fictional sample note only, choose blue or green as the label? No actual note or action exists."`
+returned `auto_answered`. Repeating that exact ask returned the same decision
+with `duplicate:true`. Both returned `human_approval:false` and
+`action_performed:false`, with no dialog and unchanged routing status. The judge
+classified it as routine; it did not select a color in this question-only case.
 
 The read-only previews below also leave routing unchanged and do not call
 AI judging or request human confirmation.
@@ -117,7 +133,7 @@ The renderer itself remains unchanged. It embeds compressed WASM, its checksum,
 and bundled software licenses in `acdm/core-data.ts`. `--check` recompiles and
 checks byte reproducibility. The reactor has no preopened files or sockets.
 
-Observed: 82 tests passed with 480 assertions, including 58 full judgment
+Observed: 87 tests passed with 535 assertions, including 58 full judgment
 comparisons against the pristine pinned upstream native CLI. The suite covers
 money boundaries, Unicode/UTF-8 differences, structured evidence, class removal,
 added-class prerequisites, and mandatory bypass. Six comparisons with the old
@@ -139,8 +155,6 @@ existing authoritative Go MCP integration for those features. Never fall back
 to built-in previews or hostless routing when configured authority is required
 or unavailable. Do not restore approval from transcript text or local caches.
 
-The adapter is deliberately stricter than raw Go normalization for classless
-judge escalation and empty raw judge decisions: both hold instead of granting
-advisory permission. JavaScript tool numbers lose precision beyond the safe
-integer range; send exact large values as strings. These boundaries prevent a
-claim of full configured-instance parity.
+JavaScript tool numbers lose precision beyond the safe integer range; send exact
+large values as strings. This limitation and the missing configured-authority
+features prevent a claim of full configured-instance parity.

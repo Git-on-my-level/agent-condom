@@ -127,7 +127,7 @@ describe('automatic hostless routing', () => {
 		const h = harness()
 		await h.commands.get('acdm.enable').handler(h.context())
 		expect(h.messages).toHaveLength(1)
-		expect(h.messages[0].content).toContain('not for ordinary tool calls')
+		expect(h.messages[0].content).toContain('Do not ask about ordinary tool calls')
 		await h.commands.get('acdm.status').handler(h.context())
 		await h.commands.get('acdm.stop').handler(h.context())
 		expect(h.notifications).toHaveLength(2)
@@ -151,24 +151,83 @@ describe('automatic hostless routing', () => {
 	test('routine decisions are quiet advisory answers; repeats cannot cause another judgment or approval', async () => {
 		const h = harness()
 		await h.command('enable')
-		const first = await h.call('acdm_ask', ask)
+		const packet = { ...ask, idempotency_key: 'routine-1' }
+		const first = await h.call('acdm_ask', packet)
 		expect(first).toMatchObject({ status: 'auto_answered', decision: auto.decision, human_approval: false, action_performed: false })
-		for (let i = 0; i < 20; i++) expect(await h.call('acdm_ask', ask)).toMatchObject({ status: 'held', duplicate: true, human_approval: false })
+		for (let i = 0; i < 20; i++) expect(await h.call('acdm_ask', packet)).toMatchObject({ status: 'auto_answered', decision: first.decision, duplicate: true, human_approval: false, action_performed: false })
+		expect(await h.call('acdm_ask', { ...packet, question: 'Use green in a fictional note?' })).toMatchObject({ status: 'held', reason: expect.stringContaining('conflict'), human_approval: false })
 		expect(h.judges).toHaveLength(1)
 		expect([h.dialogs.length, h.notifications.length, h.messages.length]).toEqual([0, 0, 1])
 	})
-	test('incomplete packets bounce before judging; Go prerequisites survive an auto-answer', async () => {
+	test('routine question-only asks need no extra form and match the Go decision', async () => {
+		for (const optional of [{}, { recommendation: '', default: '', consequence: '' }]) {
+			const h = harness()
+			const packet = { question: ask.question, ...optional }
+			const expected = evaluate(packet, 'minimal', auto).judgment
+			expect(expected).toMatchObject({ outcome: 'auto_answer', classes: [], missing: [] })
+			expect(await h.call('acdm_ask', packet)).toMatchObject({ status: 'auto_answered', decision: expected.decision, human_approval: false, action_performed: false })
+			expect(h.judges).toHaveLength(1)
+			expect([h.dialogs.length, h.notifications.length, h.messages.length]).toEqual([0, 0, 0])
+		}
+	})
+	test('a nonempty question remains required before judging', async () => {
+		const h = harness()
+		for (const packet of [{}, { question: '' }, { ...ask, question: ' \n\t' }]) expect((await h.call('acdm_ask', packet)).status).toBe('bounced')
+		expect([h.judges.length, h.dialogs.length]).toEqual([0, 0])
+	})
+	test('only Go class prerequisites bounce incomplete reserved asks after judging', async () => {
 		const h = harness()
 		await h.command('enable.swe-ops')
-		expect(await h.call('acdm_ask', { question: 'Grant service-account access?' })).toMatchObject({ status: 'bounced', missing: ['recommendation', 'default', 'consequence'] })
-		const result = await h.call('acdm_ask', { ...ask, question: 'Grant service-account access?' })
-		expect(result.status).toBe('bounced')
-		expect(result.missing).toContain('the exact command that makes the access change')
-		expect(result.missing).toContain('a test showing what stays denied')
-		expect([h.judges.length, h.dialogs.length]).toEqual([1, 0])
+		for (const packet of [{ question: 'Grant service-account access?' }, { ...ask, question: 'Grant service-account access?' }]) {
+			const expected = evaluate(packet, 'swe-ops', auto).judgment
+			expect(expected.outcome).toBe('bounce')
+			expect(await h.call('acdm_ask', packet)).toMatchObject({ status: 'bounced', missing: expected.missing, classes: expected.classes, human_approval: false })
+		}
+		expect([h.judges.length, h.dialogs.length]).toEqual([2, 0])
 	})
-	test('judge failure, invalid output and classless uncertainty hold quietly, never approve', async () => {
-		for (const generate of [async () => { throw new Error('unavailable') }, async () => ({}), async () => ({ ...auto, outcome: 'escalate' }), async () => ({ ...auto, classes: ['unknown'] }), async () => ({ ...auto, decision: '' })]) {
+	test('classless escalation uses Go normalization without a human ping', async () => {
+		const raw = { ...auto, outcome: 'escalate' }
+		const expected = evaluate(ask, 'minimal', raw).judgment
+		const h = harness({ generate: async () => raw })
+		expect(expected).toMatchObject({ outcome: 'auto_answer', classes: [], missing: [] })
+		expect(await h.call('acdm_ask', ask)).toMatchObject({ status: 'auto_answered', decision: expected.decision, human_approval: false })
+		expect([h.judges.length, h.dialogs.length, h.notifications.length]).toEqual([1, 0, 0])
+	})
+	test('empty judge decisions use Go fallback text including a stated default', async () => {
+		for (const fallback of ['', 'Keep the existing color.']) {
+			const packet = { question: ask.question, default: fallback }
+			const raw = { ...auto, decision: '' }
+			const expected = evaluate(packet, 'minimal', raw).judgment
+			const h = harness({ generate: async () => raw })
+			expect(expected.outcome).toBe('auto_answer')
+			expect(expected.decision.trim()).not.toBe('')
+			if (fallback) expect(expected.decision).toContain(fallback)
+			expect(await h.call('acdm_ask', packet)).toMatchObject({ status: 'auto_answered', decision: expected.decision, human_approval: false })
+			expect([h.judges.length, h.dialogs.length]).toEqual([1, 0])
+		}
+	})
+	test('unsupported claimed classes, judge classes and removals are ignored by Go', async () => {
+		for (const [claimed, judged, removed] of [[['unknown'], [], []], [[], ['unknown'], []], [[], [], [{ class: 'unknown', evidence: 'Not an enabled policy class.' }]], [['unknown'], ['unknown'], [{ class: 'unknown', evidence: 'Not an enabled policy class.' }]]]) {
+			for (const reserved of [false, true]) {
+				const packet = { ...ask, classes_claimed: reserved ? [...claimed, 'access'] : claimed }
+				const raw = { ...auto, classes: judged, classes_removed: removed }
+				const expected = evaluate(packet, 'swe-ops', raw).judgment
+				const h = harness({ generate: async () => raw })
+				await h.command('enable.swe-ops')
+				const result = await h.call('acdm_ask', packet)
+				if (reserved) {
+					expect(expected).toMatchObject({ outcome: 'bounce', classes: ['access'] })
+					expect(result).toMatchObject({ status: 'bounced', missing: expected.missing, classes: expected.classes, human_approval: false })
+				} else {
+					expect(expected).toMatchObject({ outcome: 'auto_answer', classes: [], missing: [] })
+					expect(result).toMatchObject({ status: 'auto_answered', decision: expected.decision, human_approval: false })
+				}
+				expect([h.judges.length, h.dialogs.length]).toEqual([1, 0])
+			}
+		}
+	})
+	test('judge failure and structurally invalid output hold quietly, never approve', async () => {
+		for (const generate of [async () => { throw new Error('unavailable') }, ...[{}, { ...auto, outcome: 'unknown' }, { ...auto, classes: 'access' }, { ...auto, missing: [42] }, { ...auto, decision: null }, { ...auto, classes_removed: 'unknown' }, { ...auto, classes_removed: [{ class: 'unknown' }] }].map((raw) => async () => raw)]) {
 			const h = harness({ generate })
 			await h.command('enable')
 			expect(await h.call('acdm_ask', ask)).toMatchObject({ status: 'held', human_approval: false })
