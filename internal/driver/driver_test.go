@@ -593,10 +593,85 @@ func TestANXHumanAskOmitsAgentPacketAndRepeatedRecommendation(t *testing.T) {
 	}
 }
 
+func TestANXLongRecommendationLabels(t *testing.T) {
+	const legacy = "Recommendation (see full text in details)"
+	const action = "Approve the change"
+	const prefix = "Recommendation:\n  Approve\t the change "
+	long := prefix + strings.Repeat("after review ", 70)
+	long = long[:867]
+	for _, tc := range []struct{ name, judged, want string }{
+		{"judged", "  Approve\n  today  ", action + strings.Repeat(" after review", 13) + " after…"},
+		{"no judge", "", action + strings.Repeat(" after review", 13) + " after…"},
+		{"long judgment", strings.Repeat("Later ", 50), action + strings.Repeat(" after review", 13) + " after…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := types.DeliverRequest{
+				Envelope: types.Envelope{Question: long, Recommendation: long},
+				Judged:   types.Judged{Recommendation: tc.judged},
+			}
+			var button string
+			run := func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
+				button = args[slices.Index(args, "--recommend")+1]
+				return []byte(`{"ok":true,"result":{"ask_id":"ask-1"}}`), nil
+			}
+			if _, err := NewANXDriver(run, time.Second).Deliver(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if button != tc.want {
+				t.Fatalf("button = %q, want %q", button, tc.want)
+			}
+			item := types.Escalation{Envelope: req.Envelope}
+			if tc.judged != "" {
+				item.Judged = &req.Judged
+			}
+			for _, answer := range []string{button, legacy} {
+				if got := ExpandANXChoice(item, answer); got != long {
+					t.Errorf("answer %q did not restore the full terms", answer)
+				}
+			}
+		})
+	}
+}
+
+func TestANXChoiceLabelsReserveLiteralAnswers(t *testing.T) {
+	const sentence = "Ship v1.2 today."
+	long := sentence + strings.Repeat(" More context.", 20)
+	alt := long + " Wait for confirmation."
+	item := types.Escalation{
+		Envelope: types.Envelope{Recommendation: long, Default: alt,
+			Evidence: map[string]any{"alternatives": []string{"Wait"}}},
+		Judged: &types.Judged{Recommendation: "Wait"},
+	}
+	choices := anxChoices(item.Envelope, item.Judged.Recommendation)
+	if len(choices) != 3 {
+		t.Fatalf("got %d choices, want 3", len(choices))
+	}
+	for i, want := range []string{sentence, "Wait", sentence + " (2)"} {
+		if choices[i].label != want || ExpandANXChoice(item, want) != choices[i].text {
+			t.Errorf("choice %d did not round-trip under %q", i, want)
+		}
+	}
+}
+
+func TestANXChoiceLabelsReserveGeneratedFallback(t *testing.T) {
+	long := "Ship v1.2 today." + strings.Repeat(" More context.", 20)
+	item := types.Escalation{
+		Envelope: types.Envelope{Recommendation: long},
+		Judged:   &types.Judged{Recommendation: "Defer the decision"},
+	}
+	choices := anxChoices(item.Envelope, item.Judged.Recommendation)
+	if len(choices) != 2 || choices[0].label == choices[1].label {
+		t.Fatalf("labels collide: %+v", choices)
+	}
+	if got := ExpandANXChoice(item, "Defer the decision"); got != "Defer the decision" {
+		t.Errorf("deferral expanded to %q", got)
+	}
+}
+
 func TestANXDetailsCompareNormalizedText(t *testing.T) {
 	long := strings.Repeat("Review\n  carefully. ", 15)
 	flat := strings.TrimSpace(strings.ReplaceAll(long, "\n  ", " "))
-	choices := anxChoices(types.Envelope{}, long)
+	choices := anxChoices(types.Envelope{Recommendation: long}, "")
 	const marker = "acdm delivery_id: delivery-item"
 	for _, tc := range []struct{ situation, extra, notice, want string }{
 		{"Context: " + flat, " Context:\t" + long, "", marker},
@@ -650,7 +725,8 @@ func TestANXAnswerButtonsKeepFullTerms(t *testing.T) {
 		if !hasMarker(details, "delivery-item") || !strings.Contains(details, long) || !strings.Contains(details, alt) {
 			t.Fatalf("missing terms or marker: %q", details)
 		}
-		if get("--recommend") != "Recommendation (see full text in details)" || get("--alt") != limit || !slices.Contains(args, "Alternative 2 (see full text in details)") {
+		preview := strings.Repeat("例", 199) + "…"
+		if get("--recommend") != preview || get("--alt") != limit || !slices.Contains(args, preview+" (2)") {
 			t.Fatalf("unexpected buttons: %v", args)
 		}
 		if get("--if-no-answer") != alt {
