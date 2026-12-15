@@ -127,6 +127,7 @@ func anxChoices(env types.Envelope, judged string) []anxChoice {
 			alt = "Decline the request"
 		}
 		choices = append(choices, anxChoice{text: alt})
+		seen[alt] = true
 	}
 	// Reserve old labels (including collision suffixes) so in-flight answers
 	// cannot be mistaken for a new preview or a literal alternative.

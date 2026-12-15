@@ -653,6 +653,21 @@ func TestANXChoiceLabelsReserveLiteralAnswers(t *testing.T) {
 	}
 }
 
+func TestANXChoiceLabelsReserveGeneratedFallback(t *testing.T) {
+	long := "Ship v1.2 today." + strings.Repeat(" More context.", 20)
+	item := types.Escalation{
+		Envelope: types.Envelope{Recommendation: long},
+		Judged:   &types.Judged{Recommendation: "Defer the decision"},
+	}
+	choices := anxChoices(item.Envelope, item.Judged.Recommendation)
+	if len(choices) != 2 || choices[0].label == choices[1].label {
+		t.Fatalf("labels collide: %+v", choices)
+	}
+	if got := ExpandANXChoice(item, "Defer the decision"); got != "Defer the decision" {
+		t.Errorf("deferral expanded to %q", got)
+	}
+}
+
 func TestANXDetailsCompareNormalizedText(t *testing.T) {
 	long := strings.Repeat("Review\n  carefully. ", 15)
 	flat := strings.TrimSpace(strings.ReplaceAll(long, "\n  ", " "))
