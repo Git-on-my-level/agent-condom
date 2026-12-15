@@ -600,7 +600,7 @@ func TestANXLongRecommendationLabels(t *testing.T) {
 	long := prefix + strings.Repeat("after review ", 70)
 	long = long[:867]
 	for _, tc := range []struct{ name, judged, want string }{
-		{"judged", "  Approve\n  today  ", "Approve today"},
+		{"judged", "  Approve\n  today  ", action + strings.Repeat(" after review", 13) + " after…"},
 		{"no judge", "", action + strings.Repeat(" after review", 13) + " after…"},
 		{"long judgment", strings.Repeat("Later ", 50), action + strings.Repeat(" after review", 13) + " after…"},
 	} {

@@ -147,21 +147,19 @@ func anxChoices(env types.Envelope, judged string) []anxChoice {
 		choices[i].legacy = legacy
 		seen[legacy] = true
 	}
-	judged = strings.Join(strings.Fields(judged), " ")
+	// A long choice is labeled by a preview of its own text, never by another
+	// source's wording, so the recorded answer always matches the button.
 	for i, c := range choices {
 		if c.legacy == "" {
 			continue
 		}
-		label := judged
-		if i != 0 || seen[label] || utf8.RuneCountInString(label) > 240 {
-			preview := anxChoicePreview(c.text)
-			if preview == "" {
-				preview = "Review this choice"
-			}
-			label = preview
-			for n := 2; seen[label]; n++ {
-				label = fmt.Sprintf("%s (%d)", preview, n)
-			}
+		preview := anxChoicePreview(c.text)
+		if preview == "" {
+			preview = "Review this choice"
+		}
+		label := preview
+		for n := 2; seen[label]; n++ {
+			label = fmt.Sprintf("%s (%d)", preview, n)
 		}
 		choices[i].label = label
 		seen[label] = true
