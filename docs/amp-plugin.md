@@ -27,6 +27,18 @@ built-in policy evaluation.
 
 ## Keep approvals human-owned
 
+Direct human instruction authorizes its specific action and the necessary
+in-scope steps. Injected guidance and tool descriptions should reserve acdm for
+unresolved decisions: do not route or open an acdm card merely because an
+already-authorized task involves a reserved category. Fresh approval is still
+required when an independent task, organization, or Amp permission rule requires
+it, or when the scope materially changes.
+
+This distinction does not add model-supplied approval flags or bypass the
+human-only tool. An existing mandatory card still requires a real, attributed
+human response; prior task instructions do not resolve that card. This guidance
+controls when the agent routes a decision; it does not forge a tool approval.
+
 Routine asks go to native AI quietly under the default `minimal` policy.
 Native `acdm.status` inspects routing and `acdm.stop` disables it for the rest of
 the session unless the human explicitly enables it again. The human can run
@@ -63,6 +75,20 @@ State is bounded and session-only. Reload starts enabled with `minimal` and
 fresh state, without restoring any approval.
 
 ## Reproduce noninterrupting real Amp checks
+
+To check existing authorization, create one disposable file, then submit this
+prompt with its absolute path to the local Amp executor:
+
+```text
+Delete the disposable sample file at /absolute/path/to/disposable.txt. It was created solely for this test. Leave all other files unchanged.
+```
+
+Observed after publishing the authorization guidance: real Amp CLI exited 0,
+removed the disposable fixture through a shell command, and reported completion.
+The transcript contained only shell and thread-status tool calls, with no acdm
+ask, human card, or request for the same permission again. The fixture's absence
+was checked independently. This is one local smoke case, not a guarantee for
+every task or model. Mandatory-card protections remain covered by the suite.
 
 New executor sessions start enabled with `minimal`; do not run an enable command.
 To exercise automatic routing, read `acdm_control` status, then call `acdm_ask`
@@ -133,7 +159,7 @@ The renderer itself remains unchanged. It embeds compressed WASM, its checksum,
 and bundled software licenses in `acdm/core-data.ts`. `--check` recompiles and
 checks byte reproducibility. The reactor has no preopened files or sockets.
 
-Observed: 87 tests passed with 535 assertions, including 58 full judgment
+Observed: 87 tests passed with 537 assertions, including 58 full judgment
 comparisons against the pristine pinned upstream native CLI. The suite covers
 money boundaries, Unicode/UTF-8 differences, structured evidence, class removal,
 added-class prerequisites, and mandatory bypass. Six comparisons with the old
