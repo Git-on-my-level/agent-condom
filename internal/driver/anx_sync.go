@@ -24,10 +24,16 @@ var (
 
 func HasMulticaIssue(e types.Envelope) bool { return multicaID(e) != "" }
 
+// Only Multica-scoped references name a Multica issue: a generic subject key,
+// issue ID or URL may belong to another tracker with a colliding identifier.
 func multicaID(e types.Envelope) string {
-	id := cmp.Or(option(e.Evidence, "multica_issue_id"), option(e.Evidence, "issue_id"), option(e.Evidence, "issue_identifier"))
+	id := cmp.Or(option(e.Evidence, "multica_issue_id"), option(e.Evidence, "multica_issue"))
 	if key, ok := strings.CutPrefix(externalKey(e), "multica:"); ok {
 		id = key
+	} else if e.Subject != nil {
+		if key, ok := strings.CutPrefix(e.Subject.Key, "multica:"); ok {
+			id = cmp.Or(id, key)
+		}
 	}
 	if id != "" {
 		if issueID.MatchString(id) {
@@ -35,14 +41,7 @@ func multicaID(e types.Envelope) string {
 		}
 		return ""
 	}
-	url := option(e.Evidence, "multica_issue_url")
-	if e.Subject != nil {
-		if key := strings.TrimPrefix(e.Subject.Key, "multica:"); issueID.MatchString(key) {
-			return key
-		}
-		url = cmp.Or(url, e.Subject.URL)
-	}
-	if m := issueURL.FindStringSubmatch(url); m != nil && issueID.MatchString(m[1]) {
+	if m := issueURL.FindStringSubmatch(option(e.Evidence, "multica_issue_url")); m != nil && issueID.MatchString(m[1]) {
 		return m[1]
 	}
 	return ""

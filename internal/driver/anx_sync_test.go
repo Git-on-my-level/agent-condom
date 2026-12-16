@@ -65,8 +65,25 @@ func TestANXIssueRef(t *testing.T) {
 		"https://github.com/owner/repo/issues/123":             "",
 		"https://multica.example/issue/--help":                 "",
 	} {
-		if got := multicaID(types.Envelope{Subject: &types.Subject{URL: url}}); got != want {
+		if got := multicaID(types.Envelope{Evidence: map[string]any{"multica_issue_url": url}}); got != want {
 			t.Errorf("issue for %q = %q, want %q", url, got, want)
+		}
+	}
+	for _, env := range []types.Envelope{
+		{Subject: &types.Subject{Key: "SCA-123", URL: "https://tracker.example/issues/SCA-123"}},
+		{Evidence: map[string]any{"issue_id": "SCA-123", "issue_identifier": "SCA-123"}},
+	} {
+		if got := multicaID(env); got != "" {
+			t.Errorf("generic reference inferred Multica issue %q", got)
+		}
+	}
+	for _, env := range []types.Envelope{
+		{Subject: &types.Subject{Key: "multica:SCA-123"}},
+		{Evidence: map[string]any{"multica_issue": "SCA-123"}},
+		{Evidence: map[string]any{"multica_issue_id": "SCA-123"}},
+	} {
+		if got := multicaID(env); got != "SCA-123" {
+			t.Errorf("Multica reference = %q", got)
 		}
 	}
 }
