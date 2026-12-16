@@ -32,6 +32,9 @@ type Envelope struct {
 	Question        string         `json:"question"`
 	Kind            string         `json:"kind,omitempty"`
 	Subject         *Subject       `json:"subject,omitempty"`
+	SubjectKey      string         `json:"subject_key,omitempty"`
+	ExternalRef     string         `json:"external_ref,omitempty"`
+	SubjectRef      string         `json:"subject_ref,omitempty"`
 	Asker           *Asker         `json:"asker,omitempty"`
 	Recommendation  string         `json:"recommendation,omitempty"`
 	Default         string         `json:"default,omitempty"`

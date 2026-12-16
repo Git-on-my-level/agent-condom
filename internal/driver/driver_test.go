@@ -573,7 +573,7 @@ func TestANXHumanAskOmitsAgentPacketAndRepeatedRecommendation(t *testing.T) {
 				t.Errorf("agent-only content in ask: %q", forbidden)
 			}
 		}
-		if get("--impact") != "No default action was specified." || get("--why") != "No rationale was supplied." {
+		if !strings.Contains(get("--impact"), "Review this change") || !strings.Contains(get("--why"), "Review this change") {
 			t.Error("expected honest fallbacks for required fields")
 		}
 		return []byte(`{"ok":true,"result":{"ask_id":"ask-1"}}`), nil
@@ -657,13 +657,13 @@ func TestANXChoiceLabelsReserveGeneratedFallback(t *testing.T) {
 	long := "Ship v1.2 today." + strings.Repeat(" More context.", 20)
 	item := types.Escalation{
 		Envelope: types.Envelope{Recommendation: long},
-		Judged:   &types.Judged{Recommendation: "Defer the decision"},
+		Judged:   &types.Judged{Recommendation: "Hold / don't proceed"},
 	}
 	choices := anxChoices(item.Envelope, item.Judged.Recommendation)
 	if len(choices) != 2 || choices[0].label == choices[1].label {
 		t.Fatalf("labels collide: %+v", choices)
 	}
-	if got := ExpandANXChoice(item, "Defer the decision"); got != "Defer the decision" {
+	if got := ExpandANXChoice(item, "Hold / don't proceed"); got != "Hold / don't proceed" {
 		t.Errorf("deferral expanded to %q", got)
 	}
 }

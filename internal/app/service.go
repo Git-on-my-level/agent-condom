@@ -24,6 +24,8 @@ type service struct {
 	relay  *peer.AnswerRelay
 }
 
+func (s service) WakeANX() { s.engine.WakeANX() }
+
 func (s service) Submit(ctx context.Context, env types.Envelope) (types.Escalation, bool, error) {
 	result, err := s.engine.Intake(ctx, env)
 	return result.Escalation, result.Created, apiError(err)

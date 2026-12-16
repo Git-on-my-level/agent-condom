@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -179,6 +180,39 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 		for handle, result := range out.Results {
 			for _, id := range byHandle[handle] {
 				results[id] = result
+			}
+		}
+		anx, local := d.(*driver.ANXDriver)
+		if !local || r.local == nil || r.cfg.Channels[channel].Options["sync_external"] != true {
+			continue
+		}
+		r.mu.Lock()
+		due := !r.clock.Now().Before(r.syncAfter[channel])
+		if due {
+			r.syncAfter[channel] = r.clock.Now().Add(2 * time.Minute)
+		}
+		r.mu.Unlock()
+		if !due {
+			continue
+		}
+		for _, del := range deliveries {
+			if del.Channel != channel || del.Status != types.DeliveryDelivered || len(byHandle[del.Handle]) != 1 {
+				continue
+			}
+			current, listed := results[del.DeliveryID]
+			if listed && current.State != types.PollOpen {
+				continue
+			}
+			item, err := r.local.GetEscalation(ctx, del.EscalationID)
+			if err == nil && item.Closed == nil {
+				var result types.PollResult
+				result, err = anx.Reconcile(ctx, del, item.Envelope, listed)
+				if result.ExternalClosure != "" || result.State == types.PollAnswered {
+					results[del.DeliveryID] = result
+				}
+			}
+			if err != nil {
+				failures = append(failures, fmt.Errorf("reconcile %s: %w", del.DeliveryID, err))
 			}
 		}
 	}

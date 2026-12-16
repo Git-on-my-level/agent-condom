@@ -11,7 +11,7 @@ import (
 // ApplyPoll applies a trusted local driver's response to the exact active
 // delivery it observed. The public answer endpoint still requires a token.
 func (s *Store) ApplyPoll(ctx context.Context, observed types.Delivery, poll types.PollResult) (Transition, error) {
-	if poll.State != types.PollDismissed &&
+	if poll.ExternalClosure == "" && poll.State != types.PollDismissed &&
 		(poll.State != types.PollAnswered || strings.TrimSpace(poll.Choice) == "" && strings.TrimSpace(poll.Text) == "") {
 		return Transition{}, nil
 	}
@@ -30,7 +30,18 @@ func (s *Store) ApplyPoll(ctx context.Context, observed types.Delivery, poll typ
 			return nil
 		}
 		now := s.clock.Now().UTC()
+		if poll.ExternalClosure != "" {
+			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
+				State: types.ClosedAnsweredElsewhere, Reason: poll.ExternalClosure,
+				Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
+			}, nil)
+			return err
+		}
 		if poll.State == types.PollAnswered {
+			if poll.FallbackCallback != nil && (e.Envelope.Callback == nil || e.Envelope.Callback.Type == types.CallbackWait) {
+				// Only the queued callback snapshot changes. Keep the original intake intact.
+				e.Envelope.Callback = poll.FallbackCallback
+			}
 			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
 				State: types.ClosedResolved, Choice: poll.Choice, Text: poll.Text, By: poll.By,
 				Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,

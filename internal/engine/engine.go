@@ -79,6 +79,7 @@ type Engine struct {
 	evaluator  JudgeEvaluator
 	router     ChannelRouter
 	opts       Options
+	wake       chan struct{}
 	workerMu   sync.Mutex
 	withdrawMu sync.Mutex
 }
@@ -95,7 +96,7 @@ func New(db *store.Store, evaluator JudgeEvaluator, router ChannelRouter, opts O
 	if opts.CallbackTimeout <= 0 {
 		opts.CallbackTimeout = 30 * time.Second
 	}
-	return &Engine{db: db, evaluator: evaluator, router: router, opts: opts}, nil
+	return &Engine{db: db, evaluator: evaluator, router: router, opts: opts, wake: make(chan struct{}, 1)}, nil
 }
 
 func (e *Engine) IntakeJSON(ctx context.Context, body io.Reader) (store.IntakeResult, error) {
@@ -142,6 +143,14 @@ func (e *Engine) close(ctx context.Context, id string, closed types.ClosedInfo) 
 	return result.Escalation, err
 }
 
+// WakeANX coalesces webhook retries while a worker tick is already pending.
+func (e *Engine) WakeANX() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Run processes an immediate tick and then waits interval between ticks.
 // ReportError, when supplied, receives transient worker errors.
 func (e *Engine) Run(ctx context.Context, interval time.Duration, reportError func(error)) error {
@@ -155,11 +164,12 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, reportError fu
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			if err := e.Tick(ctx); err != nil && reportError != nil {
-				reportError(err)
-			}
-			timer.Reset(interval)
+		case <-e.wake:
 		}
+		if err := e.Tick(ctx); err != nil && reportError != nil {
+			reportError(err)
+		}
+		timer.Reset(interval)
 	}
 }
 
@@ -371,6 +381,10 @@ func (e *Engine) poll(ctx context.Context) error {
 				continue
 			}
 			poll.Choice = driver.ExpandANXChoice(item, poll.Choice)
+			poll.Text = driver.ExpandANXChoice(item, poll.Text)
+			if e.opts.Config.Channels[d.Channel].Options["sync_external"] == true && driver.HasMulticaIssue(item.Envelope) {
+				poll.FallbackCallback = &types.CallbackSpec{Type: "multica"}
+			}
 		}
 		transition, applyErr := e.db.ApplyPoll(ctx, d, poll)
 		if applyErr == nil {

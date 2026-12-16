@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,11 @@ type handler struct{ service Service }
 func NewHandler(service Service) http.Handler {
 	h := handler{service: service}
 	mux := http.NewServeMux()
+	if secret := os.Getenv("ACDM_ANX_WAKE_SECRET"); secret != "" {
+		if target, ok := service.(interface{ WakeANX() }); ok {
+			mux.HandleFunc("POST /v1/anx/wake", anxWake(secret, target.WakeANX))
+		}
+	}
 	mux.HandleFunc("POST /v1/escalations", h.submit)
 	mux.HandleFunc("GET /v1/escalations/{id}", h.get)
 	mux.HandleFunc("POST /v1/escalations/{id}/withdraw", action(service.Withdraw))
