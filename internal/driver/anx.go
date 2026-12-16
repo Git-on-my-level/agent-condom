@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,25 +107,23 @@ type anxChoice struct{ label, text, legacy string }
 
 // Derive the same labels from the saved envelope and judgment on send and answer.
 func anxChoices(env types.Envelope, judged string) []anxChoice {
-	recommend := env.Recommendation
-	if recommend == "" {
-		recommend = judged
-	}
-	if recommend == "" {
-		recommend = "Proceed with the request"
-	}
+	return briefFor(env, types.Judged{Recommendation: judged}).choices(env.Default)
+}
+
+func (b anxBrief) choices(defaultAction string) []anxChoice {
+	recommend := b.recommend
 	choices := []anxChoice{{text: recommend}}
 	seen := map[string]bool{recommend: true, "": true}
-	for _, alt := range append(evidenceValues[string](env.Evidence, "alternatives"), env.Default) {
+	for _, alt := range append(b.alternatives, defaultAction) {
 		if !seen[alt] && len(choices) < 6 {
 			choices = append(choices, anxChoice{text: alt})
 			seen[alt] = true
 		}
 	}
 	if len(choices) == 1 {
-		alt := "Defer the decision"
+		alt := "Hold / don't proceed"
 		if recommend == alt {
-			alt = "Decline the request"
+			alt = "Approve: " + b.title
 		}
 		choices = append(choices, anxChoice{text: alt})
 		seen[alt] = true
@@ -177,15 +176,7 @@ func anxChoicePreview(text string) string {
 			return string(runes[:i+1])
 		}
 	}
-	if len(runes) <= limit {
-		return line
-	}
-	// Leave room for the ellipsis, even for a single unbroken word.
-	prefix := string(runes[:limit])
-	if space := strings.LastIndexByte(prefix, ' '); space >= 0 {
-		return prefix[:space] + "…"
-	}
-	return string(runes[:limit-1]) + "…"
+	return compactTitle(line, limit)
 }
 
 // ExpandANXChoice restores the actual terms before the answer reaches callbacks
@@ -248,34 +239,11 @@ func anxDetails(situation, extra, notice string, choices []anxChoice, deliveryID
 
 func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
 	options := mergeOptions(d.options, req.Options)
-	data := packetFields(types.DeliverRequest{Envelope: req.Envelope, Judged: req.Judged})
-	situation := req.Envelope.Question
-	if value := option(req.Envelope.Evidence, "situation"); value != "" {
-		situation = value
-	}
-	// Both impact and why are required by anx ask.
-	impact := strings.TrimSpace(option(req.Envelope.Evidence, "impact"))
-	if impact == "" {
-		impact = "No default action was specified."
-		if req.Envelope.Default != "" {
-			impact = "The requester specified a fallback if unanswered."
-		}
-	}
-	why := req.Judged.Reasoning
-	if value := option(req.Envelope.Evidence, "recommendation_why"); value != "" {
-		why = value
-	}
-	if strings.TrimSpace(why) == "" {
-		why = "No rationale was supplied."
-	}
-	choices := anxChoices(req.Envelope, req.Judged.Recommendation)
-	details := anxDetails(situation, option(req.Envelope.Evidence, "details"), req.Notice, choices, req.DeliveryID)
-	title := []rune(strings.Join(strings.Fields(data.Topic), " "))
-	if len(title) > 160 {
-		title = append(title[:159], '…')
-	}
+	b := briefFor(req.Envelope, req.Judged)
+	choices := b.choices(req.Envelope.Default)
+	details := anxDetails(b.situation, b.details, req.Notice, choices, req.DeliveryID)
 	args := []string{"ask", "--delivery", "none",
-		"--situation", situation, "--impact", impact, "--recommend", choices[0].label, "--why", why,
+		"--situation", b.situation, "--impact", b.impact, "--recommend", choices[0].label, "--why", b.why,
 		// Title equality does not identify a delivery. The details marker
 		// and exact ask ID are the identities used by the router.
 		"--again",
@@ -284,12 +252,8 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 		args = append(args, "--alt", choice.label)
 	}
 	args = append(args, "--details", details)
-	links := evidenceValues[reviewLink](req.Envelope.Evidence, "review_links")
-	if data.SubjectURL != "" {
-		links = append(links, reviewLink{Label: "Subject", URL: data.SubjectURL})
-	}
 	linkURLs := make(map[string]bool)
-	for _, link := range links {
+	for _, link := range b.links {
 		if link.URL == "" || linkURLs[link.URL] {
 			continue
 		}
@@ -306,13 +270,17 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	if req.Envelope.Deadline != nil {
 		args = append(args, "--by", req.Envelope.Deadline.Format(time.RFC3339))
 	}
-	if subject := option(options, "subject_ref"); subject != "" {
+	subject := cmp.Or(req.Envelope.SubjectRef, option(req.Envelope.Evidence, "subject_ref"))
+	if subject == "" && req.Envelope.Subject != nil && strings.HasPrefix(req.Envelope.Subject.Key, "card:") {
+		subject = req.Envelope.Subject.Key
+	}
+	if subject = cmp.Or(subject, option(options, "subject_ref")); subject != "" {
 		args = append(args, "--subject-ref", subject)
 	}
-	if req.Envelope.Default != "" {
-		args = append(args, "--if-no-answer", req.Envelope.Default)
+	if b.fallback != "" {
+		args = append(args, "--if-no-answer", b.fallback)
 	}
-	args = append(args, "--", string(title))
+	args = append(args, "--", b.title)
 	var result anxItem
 	if err := d.call(ctx, options, &result, args...); err != nil {
 		return types.DeliverResponse{}, err
@@ -412,18 +380,22 @@ func (d *ANXDriver) Poll(ctx context.Context, req types.PollRequest) (types.Poll
 	}
 	byID := make(map[string]anxItem, len(items))
 	for _, item := range items {
-		byID[item.ID] = item
+		byID[strings.TrimPrefix(item.ID, "event:")] = item
 	}
 	for _, handle := range req.Handles {
-		item, exists := byID[handle]
+		item, exists := byID[strings.TrimPrefix(handle, "event:")]
 		switch {
 		case !exists:
 			// A projection may lag or omit older answers. Absence is
 			// insufficient evidence to dismiss a delivery.
 			continue
 		case item.Status == "answered" && item.Answer != nil:
+			choice := item.Answer.Outcome
+			if choice == "answered" {
+				choice = item.Answer.Text
+			}
 			out.Results[handle] = types.PollResult{
-				State: types.PollAnswered, Choice: item.Answer.Outcome,
+				State: types.PollAnswered, Choice: choice,
 				Text: item.Answer.Text, By: item.Answer.Responder,
 			}
 		case item.Status == "open":

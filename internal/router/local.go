@@ -15,6 +15,7 @@ import (
 // LocalStore supplies admission and shared-handle checks for an owner that
 // manages its own delivery checkpoints.
 type LocalStore interface {
+	GetEscalation(context.Context, string) (types.Escalation, error)
 	AdmissionStore
 	HandleInUse(ctx context.Context, channel, handle, excludeDeliveryID string) (bool, error)
 }

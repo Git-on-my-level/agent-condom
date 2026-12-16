@@ -110,8 +110,11 @@ const (
 
 // PollResult includes answer details when State is PollAnswered.
 type PollResult struct {
-	State  PollState `json:"state"`
-	Choice string    `json:"choice,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	By     string    `json:"by,omitempty"`
+	// Owner-only instructions. Neither can be supplied by an exec or peer driver.
+	ExternalClosure  string        `json:"-"`
+	FallbackCallback *CallbackSpec `json:"-"`
+	State            PollState     `json:"state"`
+	Choice           string        `json:"choice,omitempty"`
+	Text             string        `json:"text,omitempty"`
+	By               string        `json:"by,omitempty"`
 }

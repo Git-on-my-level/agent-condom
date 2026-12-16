@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -46,6 +47,9 @@ func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload
 	spec := payload.Escalation.Envelope.Callback
 	if spec == nil {
 		return false, errors.New("missing callback spec")
+	}
+	if spec.Type == "multica" {
+		return true, driver.NotifyMultica(ctx, payload)
 	}
 	argv, env := spec.Argv, spec.Env
 	if spec.Preset != "" {
