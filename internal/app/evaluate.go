@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/cli"
@@ -45,6 +46,17 @@ func newEvaluator(cfg *config.Config, clock types.Clock) (*evaluator, error) {
 	return &evaluator{projects: projects, clock: clock}, nil
 }
 
+// useStateOverrides feeds the node's own overrides.jsonl (cannot_execute
+// records) to projects that do not name an overrides source.
+func (e *evaluator) useStateOverrides(dir string) {
+	for name, project := range e.projects {
+		if project.judge.OverridesFile == "" && len(project.judge.OverridesCmd) == 0 {
+			project.judge.OverridesFile = filepath.Join(dir, engine.OverridesFile)
+			e.projects[name] = project
+		}
+	}
+}
+
 func (e *evaluator) Evaluate(ctx context.Context, req engine.EvaluationRequest) (types.Judged, error) {
 	return e.run(ctx, req.Escalation.Envelope, e.clock.Now(), req.Precedents, cli.EvalOptions{})
 }
@@ -69,7 +81,11 @@ func (e *evaluator) run(ctx context.Context, env types.Envelope, now time.Time, 
 		}
 	} else {
 		// ChainRunner records runner failures on the normalized fallback.
-		judged, _ = project.judge.Run(ctx, env, project.policy, now, local, skip)
+		runner := project.judge
+		if opts.NoVerify {
+			runner.Config.VerifyAutoAnswer = nil
+		}
+		judged, _ = runner.Run(ctx, env, project.policy, now, local, skip)
 	}
 	if err := ctx.Err(); err != nil {
 		return types.Judged{}, err
@@ -96,7 +112,7 @@ func (e replayEvaluator) Evaluate(ctx context.Context, entry types.CorpusEntry, 
 	if entry.EvaluatedAt != nil {
 		now = *entry.EvaluatedAt
 	}
-	judged, err := e.run(ctx, entry.Envelope, now, nil, cli.EvalOptions{NoJudge: !rejudge, JudgeRaw: entry.JudgeRaw})
+	judged, err := e.run(ctx, entry.Envelope, now, nil, cli.EvalOptions{NoJudge: !rejudge, JudgeRaw: entry.JudgeRaw, NoVerify: true})
 	return judged, judged.Route, err
 }
 

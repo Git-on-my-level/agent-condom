@@ -34,8 +34,14 @@ func TestSingleNodeCLI(t *testing.T) {
 
 	judge := script(t, bin, "fixture-judge", `
 prompt=$(cat)
-if printf '%s' "$prompt" | grep -q "retain under precedent"; then
-  printf '%s\n' '{"outcome":"auto_answer","decision":"precedent observed"}'
+if printf '%s' "$prompt" | grep -q "Change a protected resource"; then
+  if ! printf '%s' "$prompt" | grep -q "operator review"; then
+    printf '%s\n' '{"outcome":"bounce","classes":["protected"],"missing":["provide context"]}'
+  elif printf '%s' "$prompt" | grep -q "retain under precedent"; then
+    printf '%s\n' '{"outcome":"escalate","classes":["protected"],"decision":"precedent observed"}'
+  else
+    printf '%s\n' '{"outcome":"escalate","classes":["protected"],"decision":"review it"}'
+  fi
 elif printf '%s' "$prompt" | grep -q "external baseline"; then
   printf '%s\n' '{"outcome":"auto_answer","decision":"external precedent observed","precedent_ids":["external-rule"]}'
 else
@@ -366,8 +372,14 @@ chain = ["review"]
 	}
 	command(0, "", "replay", "--corpus", corpus, "--rejudge", "--fail-on-leak")
 	candidate := filepath.Join(dir, "candidate.toml")
-	write(t, candidate, strings.Replace(body, "enabled = true", "enabled = false", 1))
-	leaks := parse[replay.Matrix](t, command(2, "", append(args, "--config", candidate)...)).Leaks
+	// Policy edits cannot overrule a stored judge decision, so a leak comes
+	// from a candidate judge that auto-answers everything.
+	permissive := script(t, bin, "fixture-permissive", `
+cat >/dev/null
+printf '%s\n' '{"outcome":"auto_answer","decision":"go"}'
+`)
+	write(t, candidate, strings.Replace(body, judge, permissive, 1))
+	leaks := parse[replay.Matrix](t, command(2, "", append(args, "--rejudge", "--config", candidate)...)).Leaks
 	if len(leaks) == 0 || leaks[0].Candidate.Outcome != types.OutcomeAutoAnswer {
 		t.Fatalf("candidate replay leaks: %+v", leaks)
 	}

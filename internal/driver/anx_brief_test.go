@@ -26,7 +26,7 @@ func askArgs(t *testing.T, e types.Envelope, options map[string]any) []string {
 
 func TestANXStructuredBrief(t *testing.T) {
 	e := types.Envelope{
-		Question: `ASK David — [@Sam](mention://agent/abc) merge the patch?
+		Question: `ASK Avery — [@Sam](mention://agent/abc) merge the patch?
 **Context:** Sign-in times out.
 Stakes: New users can't connect.
 I recommend deploying the patch.
@@ -59,6 +59,19 @@ CALLBACK: https://private.invalid/token`,
 	text := strings.Join(args, " ")
 	if !strings.Contains(text, `{"subject_key":"github:pr:owner/repo#119"}`) || strings.Contains(text, "mention://") || strings.Contains(text, "private.invalid") || slices.Contains(args, "--subject-key") {
 		t.Fatal(text)
+	}
+}
+
+func TestANXDirectiveNamesAnyHuman(t *testing.T) {
+	for _, question := range []string{"ASK Avery — merge the patch?", "ask Robin: merge the patch?", "ASK Jo / HUMAN_GATE (default: hold): merge the patch?", "HUMAN_GATE: merge the patch?"} {
+		args := askArgs(t, types.Envelope{Question: question}, nil)
+		if args[len(args)-1] != "merge the patch?" {
+			t.Errorf("%q titled %q", question, args[len(args)-1])
+		}
+	}
+	args := askArgs(t, types.Envelope{Question: "ASK whether to merge the patch?"}, nil)
+	if args[len(args)-1] != "ASK whether to merge the patch?" {
+		t.Errorf("lowercase word stripped: %q", args[len(args)-1])
 	}
 }
 

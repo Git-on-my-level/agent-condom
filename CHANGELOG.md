@@ -7,7 +7,37 @@ and this project uses semantic versioning once it reaches v1.
 
 ## [Unreleased]
 
+### Changed
+
+- The judge decides. Keyword regex detectors, `classes_claimed` and
+  prerequisite (`requires` / `[prereq.*]`) checks are advisory hints in the
+  prompt and no longer force escalations or bounces; configs that use them
+  still load. A judge escalation with no class is no longer downgraded.
+  Without a judge, P0 and any class hint fail closed to `escalate`.
+- `builtin:swe-ops` drops its keyword detectors and prerequisite regexes and
+  adds a `human_only` class.
+- The envelope `deadline` is the agent's wait only. Escalations stay open for
+  at least `min_human_ttl` (project, default `24h`), and ANX `--by` is at least
+  `min_human_ttl` after delivery (channel, default `24h` for `anx`).
+- Without `alerts.undeliverable_requeue`, a chain exhausted by transient
+  failures retries with capped backoff until the escalation expires instead of
+  closing `undeliverable`.
+- ANX briefs strip `ASK <Name>` directives for any name.
+
+### Removed
+
+- The third-person `human_action` draft guard and its `acdm report` counts.
+
 ### Added
+
+- `acdm cannot-execute <id> --reason` / `POST /v1/escalations/{id}/cannot-execute`
+  reopens an auto-answer to a human and appends to `overrides.jsonl`.
+- `overrides_file` / `overrides_cmd` feed human corrections to the judge
+  prompt as `{{.Overrides}}`.
+- `[judge.verify_auto_answer]`: optional second-opinion command that can
+  upgrade an auto-answer to `escalate` (fail-open by default, `fail_closed`).
+- `[judge] shadow_audit_rate` / `shadow_audit_cmd`: deterministic sampling of
+  live auto-answers into `shadow-audit.jsonl`.
 
 - `alerts.undeliverable_requeue`: re-arm an exhausted delivery chain with
   bounded backoff (one `undeliverable_requeued` alert per round) before the

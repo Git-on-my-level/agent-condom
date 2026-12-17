@@ -53,6 +53,14 @@ func Validate(cfg *Config, localNodeName string) error {
 		}
 	}
 	for name, channel := range cfg.Channels {
+		if err := validateTTL("channel."+name, channel.MinHumanTTL); err != nil {
+			return err
+		}
+	}
+	if err := validateJudgeHooks(cfg.Judge); err != nil {
+		return err
+	}
+	for name, channel := range cfg.Channels {
 		if channel.StaleAfter == "" && len(channel.StaleChain) == 0 {
 			continue
 		}
@@ -86,6 +94,36 @@ func Validate(cfg *Config, localNodeName string) error {
 		if err := validatePatterns(path+".", project.Classes, project.Prereqs); err != nil {
 			return err
 		}
+		if err := validateTTL(path, project.MinHumanTTL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTTL(path, value string) error {
+	if value == "" {
+		return nil
+	}
+	if d, err := time.ParseDuration(value); err != nil || d < 0 {
+		return fmt.Errorf("%s.min_human_ttl: invalid nonnegative duration %q", path, value)
+	}
+	return nil
+}
+
+func validateJudgeHooks(judge JudgeConfig) error {
+	if v := judge.VerifyAutoAnswer; v != nil {
+		if len(v.Argv) == 0 || v.Argv[0] == "" {
+			return fmt.Errorf("judge.verify_auto_answer.argv: a command is required")
+		}
+		if v.Timeout != "" {
+			if d, err := time.ParseDuration(v.Timeout); err != nil || d <= 0 {
+				return fmt.Errorf("judge.verify_auto_answer.timeout: invalid positive duration %q", v.Timeout)
+			}
+		}
+	}
+	if r := judge.ShadowAuditRate; r < 0 || r > 1 || r != r {
+		return fmt.Errorf("judge.shadow_audit_rate: %v is outside 0 to 1", r)
 	}
 	return nil
 }

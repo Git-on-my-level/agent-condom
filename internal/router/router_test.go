@@ -416,3 +416,35 @@ func TestLocalNotifySetsRequestNotice(t *testing.T) {
 		t.Fatalf("local notify did not propagate Notice: %+v", d.requests)
 	}
 }
+
+func TestHumanByClampsAgentDeadlineToChannelTTL(t *testing.T) {
+	d := &fakeDriver{open: make(map[string]bool)}
+	r, _, clock := makeRouter(map[string]config.ChannelConfig{
+		"anx":   {Driver: "anx", Home: "*"},
+		"short": {Driver: "anx", Home: "*", MinHumanTTL: "0s"},
+		"exec":  {Driver: "exec", Home: "*"},
+	}, map[string]types.Driver{"anx": d, "short": d, "exec": d}, nil, nil)
+	deadline := clock.Now().Add(10 * time.Minute)
+	for _, channel := range []string{"anx", "short", "exec"} {
+		if _, err := r.Notify(context.Background(), channel, types.DeliverRequest{
+			DeliveryID: channel, Envelope: types.Envelope{Project: "sample", Question: "Ship?", Deadline: &deadline},
+		}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(d.requests) != 3 {
+		t.Fatalf("requests = %+v", d.requests)
+	}
+	if by := d.requests[0].HumanBy; by == nil || by.Before(clock.Now().Add(24*time.Hour)) {
+		t.Fatalf("anx human_by = %v, want at least 24h out", by)
+	}
+	for _, req := range d.requests[1:] {
+		if req.HumanBy == nil || !req.HumanBy.Equal(deadline) {
+			t.Fatalf("%s human_by = %v, want the agent deadline", req.DeliveryID, req.HumanBy)
+		}
+	}
+	late := clock.Now().Add(72 * time.Hour)
+	if by := (config.ChannelConfig{Driver: "anx"}).HumanBy(&late, clock.Now()); by == nil || !by.Equal(late) {
+		t.Fatalf("a later agent deadline must win: %v", by)
+	}
+}

@@ -63,7 +63,6 @@ type MoneyThreshold struct {
 type compiledClass struct {
 	Class
 	detectors []detector
-	requires  []string
 }
 
 // Policy is the compiled, immutable policy for one project. A zero value has
@@ -265,14 +264,13 @@ func compile(def packDefinition, order []string, project config.ProjectConfig) (
 		if class.Enabled != nil && !*class.Enabled {
 			continue
 		}
-		compiled := compiledClass{
-			Class:    Class{Name: name, Description: class.Description},
-			requires: class.Requires,
-		}
+		compiled := compiledClass{Class: Class{Name: name, Description: class.Description}}
 		for _, required := range class.Requires {
 			prereq, exists := p.prereqs[required]
 			if !exists {
-				return Policy{}, fmt.Errorf("class.%s: unknown prerequisite %q", name, required)
+				// Prerequisites are advisory; one retired from a pack (such
+				// as swe-ops' recommendation or renders) is a no-op.
+				continue
 			}
 			compiled.Requirements = append(compiled.Requirements, prereq.message)
 		}

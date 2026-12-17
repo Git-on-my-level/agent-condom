@@ -3,6 +3,7 @@ package types
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Driver is the shared contract for local, exec, and peer channels. A driver
@@ -41,6 +42,10 @@ type DeliverRequest struct {
 	// The owner sends notices separately so the home can render its own token.
 	Notice       string `json:"notice,omitempty"`
 	Notification bool   `json:"notification,omitempty"`
+	// HumanBy is when the human's answer window closes on this channel. It
+	// is never earlier than the envelope deadline, which is only the
+	// agent's advisory wait. The channel's home sets it.
+	HumanBy *time.Time `json:"human_by,omitempty"`
 }
 
 // DeliverResponse reports either DeliveryDelivered or DeliveryDeferred.

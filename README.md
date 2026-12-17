@@ -58,10 +58,11 @@ acdm mcp config --client claude-code     # prints the command that wires Claude 
 
 New installs start in `shadow` mode: asks are judged and recorded but never delivered. Run `acdm mode default live` only with your human's explicit approval, once `acdm report` looks right.
 
-The `acdm report --json` fields `third_person_human_action_guarded` and
-`third_person_human_action_guarded_7d` count live drafts blocked by the
-third-person delegation guard. The seven-day count includes the selected UTC
-report date and the preceding six UTC dates.
+If acdm auto-answers something your agent cannot carry out itself (a
+sign-in-only web console, an OAuth login), run
+`acdm cannot-execute <id> --reason "..."`: the ask goes straight to a human and
+the correction is recorded in `overrides.jsonl`, which the judge sees as
+few-shot context on later asks.
 
 **Amp:** `acdm mcp config --client amp` prints the `amp mcp add` command for a local install. For Amp threads on other machines or orbs, run `acdm mcp serve` on the daemon host behind HTTPS and add it as a Remote MCP server. See [Amp setup](docs/amp.md).
 

@@ -86,6 +86,10 @@ func (c *Client) Withdraw(ctx context.Context, id string) error {
 	return c.action(ctx, "/v1/escalations/"+url.PathEscape(id)+"/withdraw", nil)
 }
 
+func (c *Client) CannotExecute(ctx context.Context, id, reason string) (types.Escalation, error) {
+	return post[types.Escalation](ctx, c, "/v1/escalations/"+url.PathEscape(id)+"/cannot-execute", CannotExecuteRequest{Reason: reason})
+}
+
 func (c *Client) Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	return post[DecideResult](ctx, c, "/v1/decide", req)
 }

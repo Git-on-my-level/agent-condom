@@ -45,6 +45,7 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	if err != nil {
 		return err
 	}
+	evaluation.useStateOverrides(node.DataDir)
 	db, err := store.Open(ctx, store.Options{
 		Node: node.Name, DataDir: node.DataDir, CorpusDir: node.CorpusDir, Clock: clock,
 	})
@@ -93,7 +94,7 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	}
 	channels := channelRouter{router.NewLocal(node.Name, cfg, drivers, admission, clock)}
 	worker, err = engine.New(db, evaluation, channels, engine.Options{
-		Config: cfg, Clock: clock, CallbackPresets: cfg.Callbacks, AsyncWithdraw: true,
+		Config: cfg, Clock: clock, CallbackPresets: cfg.Callbacks, AsyncWithdraw: true, StateDir: node.DataDir,
 	})
 	if err != nil {
 		return err

@@ -95,7 +95,7 @@ grep -q 'merge the refactor?' || exit 11
 	}}
 	got, err := r.Run(context.Background(), e, p, now, nil, false)
 	wantRaw := `{"outcome":"escalate", "decision":"Merge it.", "extension":"kept"}`
-	if err != nil || got.Outcome != types.OutcomeAutoAnswer || got.JudgeIndex == nil || *got.JudgeIndex != 1 ||
+	if err != nil || got.Outcome != types.OutcomeEscalate || got.JudgeIndex == nil || *got.JudgeIndex != 1 ||
 		got.JudgeOutcome != types.OutcomeEscalate || got.Decision != "Merge it." || string(got.JudgeRaw) != wantRaw {
 		t.Fatalf("unexpected decision: %+v, %v", got, err)
 	}
@@ -149,10 +149,10 @@ func TestFinalFallback(t *testing.T) {
 		}
 	}
 	r.Config.Final = types.OutcomeAutoAnswer
-	e := types.Envelope{Question: "I recommend we notify beta testers of the maintenance window."}
+	e := types.Envelope{Question: "I recommend a $900 one-time license purchase."}
 	got, err := r.Run(ctx, e, p, now, nil, false)
-	if err == nil || got.Outcome != types.OutcomeEscalate || !slices.Equal(got.Classes, []string{"customer_comms"}) {
-		t.Fatalf("hard class fallback: %+v, %v", got, err)
+	if err == nil || got.Outcome != types.OutcomeEscalate || !slices.Equal(got.Classes, []string{"spend"}) {
+		t.Fatalf("hinted class fallback: %+v, %v", got, err)
 	}
 	r.Config.Final = types.OutcomeBounce
 	e = types.Envelope{Question: "SEV 0: queue stalls", P0: true}
@@ -176,7 +176,7 @@ func TestStandingPrecedents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prompt")
 	r := judge.ChainRunner{
 		PrecedentsCmd: []string{"/bin/sh", "-c", `
-grep -Fq '"project":"example","classes":["customer_comms"]' || exit 11
+grep -Fq '"project":"example"' || exit 11
 printf '%s' '[{"id":"external","project":"example","classes":["customer_comms"],"rule_text":"EXTERNAL_RULE","active":true}]'
 `},
 		StaticPrecedents: []config.StaticPrecedent{{ID: "static", RuleText: "STATIC_RULE"}},
@@ -187,17 +187,17 @@ printf '%s' '{"outcome":"auto_answer","precedent_ids":["external","unknown","loc
 		}}},
 	}
 	got, err := r.Run(context.Background(), e, p, now, local, false)
-	if err != nil || got.JudgeError != "" || got.Outcome != types.OutcomeEscalate ||
+	if err != nil || got.JudgeError != "" || got.Outcome != types.OutcomeAutoAnswer ||
 		!slices.Equal(got.PrecedentsCited, []string{"external", "local", "static"}) {
 		t.Fatalf("precedents result: %+v, %v", got, err)
 	}
 	prompt := read(t, path)
-	for _, value := range []string{"LOCAL_RULE", "EXTERNAL_RULE", "STATIC_RULE", "recurring_per_day", e.Question, "customer_comms"} {
+	for _, value := range []string{"LOCAL_RULE", "EXTERNAL_RULE", "STATIC_RULE", "UNRELATED_RULE", "recurring_per_day", e.Question, "customer_comms"} {
 		if !strings.Contains(prompt, value) {
 			t.Errorf("prompt missing %q", value)
 		}
 	}
-	for _, value := range []string{"EXPIRED_RULE", "INACTIVE_RULE", "OTHER_RULE", "UNRELATED_RULE"} {
+	for _, value := range []string{"EXPIRED_RULE", "INACTIVE_RULE", "OTHER_RULE"} {
 		if strings.Contains(prompt, value) {
 			t.Errorf("prompt injected inapplicable %q", value)
 		}
@@ -258,4 +258,89 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestVerifyAutoAnswerUpgradesToEscalate(t *testing.T) {
+	p := loadPolicy(t, "builtin:swe-ops")
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "verifier-input")
+	auto := config.JudgeRunner{Argv: []string{"/bin/sh", "-c", `cat >/dev/null; printf '%s' '{"outcome":"auto_answer","decision":"Rotate it in the console."}'`}}
+	e := types.Envelope{Project: "example", Question: "Rotate the API key in the billing console?"}
+	run := func(v *config.VerifyConfig) types.Judged {
+		t.Helper()
+		r := judge.ChainRunner{Config: config.JudgeConfig{Chain: []config.JudgeRunner{auto}, VerifyAutoAnswer: v}}
+		got, err := r.Run(context.Background(), e, p, now, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	verifier := func(script string, failClosed bool) *config.VerifyConfig {
+		return &config.VerifyConfig{Argv: []string{"/bin/sh", "-c", script}, Env: map[string]string{"SEEN": seen}, Timeout: "5s", FailClosed: failClosed}
+	}
+
+	got := run(verifier(`cat > "$SEEN"; printf '%s' '{"escalate":true,"reason":"sign-in-only web console"}'`, false))
+	if got.Outcome != types.OutcomeEscalate || got.Guard != "verify_auto_answer: sign-in-only web console" || got.JudgeOutcome != types.OutcomeAutoAnswer {
+		t.Fatalf("verifier did not upgrade: %+v", got)
+	}
+	var input struct {
+		Envelope types.Envelope `json:"envelope"`
+		Judged   types.Judged   `json:"judged"`
+	}
+	if err := json.Unmarshal([]byte(read(t, seen)), &input); err != nil || input.Envelope.Question != e.Question ||
+		input.Judged.Outcome != types.OutcomeAutoAnswer || input.Judged.Decision != "Rotate it in the console." {
+		t.Fatalf("verifier input = %+v, %v", input, err)
+	}
+	if got := run(verifier(`cat >/dev/null; printf '%s' '{"escalate":false}'`, false)); got.Outcome != types.OutcomeAutoAnswer {
+		t.Fatalf("approving verifier changed the outcome: %+v", got)
+	}
+	if got := run(verifier(`exit 3`, false)); got.Outcome != types.OutcomeAutoAnswer || !strings.Contains(got.JudgeError, "verify_auto_answer") {
+		t.Fatalf("fail-open verifier: %+v", got)
+	}
+	if got := run(verifier(`exit 3`, true)); got.Outcome != types.OutcomeEscalate || got.Guard != "verify_auto_answer failed closed" {
+		t.Fatalf("fail-closed verifier: %+v", got)
+	}
+	// The verifier never runs for a non-auto-answer.
+	r := judge.ChainRunner{Config: config.JudgeConfig{
+		Chain:            []config.JudgeRunner{{Argv: []string{"/bin/sh", "-c", `cat >/dev/null; printf '%s' '{"outcome":"escalate"}'`}}},
+		VerifyAutoAnswer: verifier(`exit 3`, true),
+	}}
+	if got, err := r.Run(context.Background(), e, p, now, nil, false); err != nil || got.Guard != "" || got.Outcome != types.OutcomeEscalate {
+		t.Fatalf("verifier ran on an escalation: %+v, %v", got, err)
+	}
+}
+
+func TestOverridesReachThePrompt(t *testing.T) {
+	p := loadPolicy(t, "builtin:swe-ops")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "overrides.jsonl")
+	write := `{"type":"fn_cannot_execute","project":"example","reason":"FILE_OVERRIDE"}
+not json
+{"type":"fn_cannot_execute","project":"other","reason":"OTHER_PROJECT"}
+`
+	if err := os.WriteFile(file, []byte(write), 0600); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(dir, "prompt")
+	r := judge.ChainRunner{
+		OverridesFile: file,
+		OverridesCmd:  []string{"/bin/sh", "-c", `grep -q '"project":"example"' || exit 4; printf '%s' '[{"label":"escalate","note":"CMD_OVERRIDE"}]'`},
+		Config: config.JudgeConfig{Chain: []config.JudgeRunner{{
+			Argv: []string{"/bin/sh", "-c", `cat > "$PROMPT"; printf '%s' '{"outcome":"escalate"}'`},
+			Env:  map[string]string{"PROMPT": promptPath},
+		}}},
+	}
+	got, err := r.Run(context.Background(), types.Envelope{Project: "example", Question: "q"}, p, now, nil, false)
+	if err != nil || got.JudgeError != "" {
+		t.Fatalf("run: %+v, %v", got, err)
+	}
+	prompt := read(t, promptPath)
+	if !strings.Contains(prompt, "FILE_OVERRIDE") || !strings.Contains(prompt, "CMD_OVERRIDE") || strings.Contains(prompt, "OTHER_PROJECT") {
+		t.Fatalf("prompt overrides wrong:\n%s", prompt)
+	}
+	// A missing file is not an error.
+	r.OverridesFile, r.OverridesCmd = filepath.Join(dir, "absent.jsonl"), nil
+	if got, err := r.Run(context.Background(), types.Envelope{Project: "example", Question: "q"}, p, now, nil, false); err != nil || got.JudgeError != "" {
+		t.Fatalf("missing overrides file: %+v, %v", got, err)
+	}
 }

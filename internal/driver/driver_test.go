@@ -304,6 +304,32 @@ func TestANXDeliverPollFindWithdraw(t *testing.T) {
 	}
 }
 
+func TestANXByUsesHumanWindowNotAgentDeadline(t *testing.T) {
+	var by []string
+	d := NewANXDriver(func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		if i := slices.Index(argv, "--by"); i >= 0 {
+			by = append(by, argv[i+1])
+		} else {
+			by = append(by, "")
+		}
+		return []byte(`{"ok":true,"result":{"ask_id":"event:ask"}}`), nil
+	}, time.Second)
+	deadline := time.Date(2026, 1, 1, 12, 10, 0, 0, time.UTC)
+	human := deadline.Add(24 * time.Hour)
+	env := types.Envelope{Question: "Rotate the API key in the billing console?", Deadline: &deadline}
+	for _, req := range []types.DeliverRequest{
+		{DeliveryID: "clamped", Envelope: env, HumanBy: &human},
+		{DeliveryID: "legacy", Envelope: env},
+	} {
+		if _, err := d.Deliver(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{human.Format(time.RFC3339), deadline.Format(time.RFC3339)}; !slices.Equal(by, want) {
+		t.Fatalf("--by = %q, want %q", by, want)
+	}
+}
+
 func TestANXInvalidFlagsIsPermanentAndSurfacesError(t *testing.T) {
 	run := func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
 		return []byte(`{"ok":false,"error":{"code":"invalid_flags","message":"flag provided but not defined: -why-different","retryable":true}}`), nil

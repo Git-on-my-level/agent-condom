@@ -1,0 +1,50 @@
+package app
+
+import (
+	"time"
+
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Git-on-my-level/agent-condom/internal/cli"
+	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+// SPEC: replay measures the judge alone; only live judgment and eval verify.
+func TestRejudgeSkipsVerifyAutoAnswer(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "verified")
+	cfg := &config.Config{
+		Projects: map[string]config.ProjectConfig{"default": {Mode: config.ModeLive}},
+		Judge: config.JudgeConfig{
+			Final: types.OutcomeEscalate,
+			Chain: []config.JudgeRunner{{Argv: []string{"/bin/sh", "-c", `cat >/dev/null; printf '%s' '{"outcome":"auto_answer","decision":"Do it."}'`}}},
+			VerifyAutoAnswer: &config.VerifyConfig{
+				Argv: []string{"/bin/sh", "-c", `cat >/dev/null; touch "$MARKER"; printf '%s' '{"escalate":true,"reason":"verified"}'`},
+				Env:  map[string]string{"MARKER": marker}, Timeout: "5s",
+			},
+		},
+	}
+	e, err := newEvaluator(cfg, types.NewFakeClock(testNow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := types.CorpusEntry{Envelope: types.Envelope{Project: "default", Question: "Proceed?"}}
+	judged, _, err := replayEvaluator{e}.Evaluate(t.Context(), entry, true)
+	if err != nil || judged.Outcome != types.OutcomeAutoAnswer {
+		t.Fatalf("rejudge = %+v, %v", judged, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("replay --rejudge ran verify_auto_answer: %v", err)
+	}
+	judged, err = e.run(t.Context(), entry.Envelope, testNow, nil, cli.EvalOptions{})
+	if err != nil || judged.Outcome != types.OutcomeEscalate {
+		t.Fatalf("eval did not verify: %+v, %v", judged, err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("eval skipped verify_auto_answer: %v", err)
+	}
+}
+
+var testNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

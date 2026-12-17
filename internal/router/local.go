@@ -94,6 +94,7 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 		defer unlock()
 	}
 	req.Options = r.deliveryOptions(ch, req.Envelope.Project)
+	req.HumanBy = ch.HumanBy(req.Envelope.Deadline, r.clock.Now())
 	// Notifications have no answer token, and must be able to report a
 	// breaker even when the notification channel is itself at capacity.
 	if !notification {
