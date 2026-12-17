@@ -41,6 +41,7 @@ type fakeRouter struct {
 	alertChans   []string
 	deliverErr   map[string]error
 	findErr      map[string]error
+	findHandle   map[string]string
 	deferChannel map[string]bool
 	alertErr     error
 	withdrawErr  error
@@ -58,6 +59,9 @@ func (r *fakeRouter) Deliver(_ context.Context, channel string, req engine.Route
 }
 
 func (r *fakeRouter) Find(_ context.Context, channel string, _ types.FindRequest) (types.FindResponse, error) {
+	if handle, ok := r.findHandle[channel]; ok {
+		return types.FindResponse{Handle: &handle}, r.findErr[channel]
+	}
 	return types.FindResponse{}, r.findErr[channel]
 }
 

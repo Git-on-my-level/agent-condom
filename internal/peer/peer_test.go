@@ -834,3 +834,34 @@ func TestCountRemoteSendsExcludesLocalOwner(t *testing.T) {
 		t.Fatalf("countRemoteSends = %d, want 1 (excluding local owner)", got)
 	}
 }
+
+func TestRemoteANXHomeClampsHumanWindow(t *testing.T) {
+	ctx := t.Context()
+	agent, home := makeNode(t, "agent"), makeNode(t, "home")
+	pins := makePins(t, agent.Node, home.Node)
+	clock := fakeClock()
+	db := openStore(t, home.Name, clock)
+	channel := config.ChannelConfig{Home: home.Name, Driver: "anx"}
+	channels := map[string]config.ChannelConfig{"remote": channel}
+	surface := newTestDriver()
+	dispatch := NewHomeDispatch(home.Name, channels, localDrivers{"remote": surface}, db, clock)
+	server := startPeer(t, home, pins, NewServer(ServerOptions{
+		Node: home.Name, Pins: pins, Channels: channels, Drivers: dispatch,
+	}))
+	home.Address = server.URL
+	proxy := NewHTTPPeerDriver(makeClient(t, agent, pins, home.Node), "remote", channel, nil)
+	deadline := clock.Now().Add(10 * time.Minute)
+	req := types.DeliverRequest{
+		DeliveryID: "one", EscalationID: "agent-example",
+		Envelope: types.Envelope{Question: "Proceed?", Deadline: &deadline},
+	}
+	if out, err := proxy.Deliver(ctx, req); err != nil || out.Handle == "" {
+		t.Fatalf("delivery = %+v, %v", out, err)
+	}
+	surface.mu.Lock()
+	outgoing := surface.last
+	surface.mu.Unlock()
+	if outgoing.HumanBy == nil || outgoing.HumanBy.Before(clock.Now().Add(24*time.Hour)) {
+		t.Fatalf("HumanBy = %v, want >= now+24h", outgoing.HumanBy)
+	}
+}

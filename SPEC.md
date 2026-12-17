@@ -122,7 +122,7 @@ Optional `detect` primitives (`money_threshold`, `regex`, `field_present`, `fiel
 To prevent humans from answering the same edge case repeatedly:
 - Precedents live in SQLite (`acdm rule add|list|expire`), static TOML (`[[project.<name>.precedent]]`), or an optional external exec hook (`precedents_cmd`, e.g., reading an external rulings registry).
 - Active precedents for the project (newest 50) are injected into the judge prompt as prior human rulings, with their class scopes; the judge decides whether one applies.
-- **Overrides:** `[project.<name>] overrides_file` (JSONL) and `overrides_cmd` (stdin `{"project":...}`, stdout a JSON array) supply human-labelled corrections of past auto-answers, rendered as `{{.Overrides}}` (the newest 20 for the project). With neither set, the node's own `<data_dir>/overrides.jsonl` (the `cannot_execute` records) is used.
+- **Overrides:** `[project.<name>] overrides_file` (JSONL) and `overrides_cmd` (stdin `{"project":...}`, stdout a JSON array) supply human-labelled corrections of past auto-answers, rendered as `{{.Overrides}}` (the newest 20 for the project). With neither set, the node's own `<data_dir>/overrides.jsonl` (the `cannot_execute` records, marked `"confirmed": false` as the asking agent's unverified report rather than a human correction) is used.
 - When the judge relies on a precedent, it cites `precedent_ids: [...]` in its JSON output and on the receipt.
 - `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent in one step.
 - **Safety rail:** A precedent informs the judge; `p0` passthrough and receipts remain auditable.

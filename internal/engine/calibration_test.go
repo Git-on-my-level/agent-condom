@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,9 @@ func TestCannotExecuteReescalatesWithoutRejudging(t *testing.T) {
 		records[0].Reason != "sign-in-only web console" || records[0].AutoAnswer != "Rotate the key in the billing console." ||
 		records[0].Question != env.Question {
 		t.Fatalf("overrides = %+v", records)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, engine.OverridesFile)); err != nil || !strings.Contains(string(raw), `"confirmed":false`) {
+		t.Fatalf("cannot_execute record not marked unconfirmed: %s, %v", raw, err)
 	}
 
 	// Only a closed auto-answer can be reopened.
@@ -169,5 +173,46 @@ func TestShadowAuditSamplesAutoAnswersDeterministically(t *testing.T) {
 		if engine.ShadowSampled(id, 0.3) != engine.ShadowSampled(id, 0.3) {
 			t.Fatal("sampling is not deterministic")
 		}
+	}
+}
+
+func TestUncertainOutageRetriesAcrossHumanTTL(t *testing.T) {
+	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = types.ErrUncertain
+	item := intake(t, f, packet("timeouts"))
+	for range 200 {
+		tick(t, f)
+		f.clock.Advance(6 * time.Minute)
+	}
+	if got := escalation(t, f, item.ID); got.State == types.StateClosed {
+		t.Fatalf("uncertain exhaustion closed the ask early: %+v", got.Closed)
+	}
+	delete(f.router.deliverErr, "operator")
+	f.clock.Advance(time.Hour)
+	tick(t, f)
+	if got := escalation(t, f, item.ID); got.State != types.StateDelivered {
+		t.Fatalf("recovered channel did not deliver: %+v", got)
+	}
+}
+
+func TestFoundDeliveryStartsHumanWindow(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "anx"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = types.ErrUncertain
+	deadline := testTime.Add(10 * time.Minute)
+	env := packet("found-late")
+	env.Deadline = &deadline
+	item := intake(t, f, env)
+	tick(t, f)
+	f.router.findHandle = map[string]string{"operator": "found-handle"}
+	f.clock.Advance(20 * time.Hour)
+	tick(t, f)
+	if got := escalation(t, f, item.ID); got.State != types.StateDelivered {
+		t.Fatalf("found delivery not recorded: %+v", got)
+	}
+	expires, err := f.db.ExpiresAt(t.Context(), item.ID)
+	if err != nil || expires.Before(f.clock.Now().Add(config.DefaultMinHumanTTL)) {
+		t.Fatalf("found delivery expires at %s, want >= now+%s: %v", expires, config.DefaultMinHumanTTL, err)
 	}
 }

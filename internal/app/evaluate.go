@@ -81,7 +81,11 @@ func (e *evaluator) run(ctx context.Context, env types.Envelope, now time.Time, 
 		}
 	} else {
 		// ChainRunner records runner failures on the normalized fallback.
-		judged, _ = project.judge.Run(ctx, env, project.policy, now, local, skip)
+		runner := project.judge
+		if opts.NoVerify {
+			runner.Config.VerifyAutoAnswer = nil
+		}
+		judged, _ = runner.Run(ctx, env, project.policy, now, local, skip)
 	}
 	if err := ctx.Err(); err != nil {
 		return types.Judged{}, err
@@ -108,7 +112,7 @@ func (e replayEvaluator) Evaluate(ctx context.Context, entry types.CorpusEntry, 
 	if entry.EvaluatedAt != nil {
 		now = *entry.EvaluatedAt
 	}
-	judged, err := e.run(ctx, entry.Envelope, now, nil, cli.EvalOptions{NoJudge: !rejudge, JudgeRaw: entry.JudgeRaw})
+	judged, err := e.run(ctx, entry.Envelope, now, nil, cli.EvalOptions{NoJudge: !rejudge, JudgeRaw: entry.JudgeRaw, NoVerify: true})
 	return judged, judged.Route, err
 }
 

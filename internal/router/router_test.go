@@ -444,7 +444,7 @@ func TestHumanByClampsAgentDeadlineToChannelTTL(t *testing.T) {
 		}
 	}
 	late := clock.Now().Add(72 * time.Hour)
-	if by := humanBy(config.ChannelConfig{Driver: "anx"}, types.Envelope{Deadline: &late}, clock.Now()); by == nil || !by.Equal(late) {
+	if by := (config.ChannelConfig{Driver: "anx"}).HumanBy(&late, clock.Now()); by == nil || !by.Equal(late) {
 		t.Fatalf("a later agent deadline must win: %v", by)
 	}
 }

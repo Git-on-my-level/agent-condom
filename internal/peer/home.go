@@ -258,6 +258,8 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		options["packet_template"] = ""
 		req.Options = options
 	}
+	// The home clamps the human window; the proxy cannot see this channel's TTL.
+	req.HumanBy = cfg.HumanBy(req.Envelope.Deadline, now)
 	receipt := homeReceipt{Owner: owner, Escalation: req.EscalationID, Subject: subject, TokenHash: hash, Attempted: now, Notification: req.Notification}
 	receipts[req.DeliveryID] = receipt
 	if err := d.home.save(ctx, d.name, receipts); err != nil {

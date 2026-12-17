@@ -173,6 +173,29 @@ message = "a verified restore"
 	}
 }
 
+// A config written against the retired swe-ops prerequisites still compiles.
+func TestRetiredSWEPrerequisitesCompile(t *testing.T) {
+	var project config.ProjectConfig
+	_, err := toml.Decode(`
+extends = "builtin:swe-ops"
+
+[class.access]
+requires = ["recommendation", "direct_refs", "command", "deny_test"]
+
+[class.user_visible]
+requires = ["recommendation", "deny_test", "renders"]
+`, &project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := load(t, project)
+	for _, class := range p.Classes() {
+		if len(class.Requirements) != 0 {
+			t.Fatalf("retired prerequisite produced a requirement: %+v", class)
+		}
+	}
+}
+
 func TestMinimalAndPolicyValidation(t *testing.T) {
 	p := load(t, config.ProjectConfig{Extends: "builtin:minimal"})
 	e := types.Envelope{Question: "delete database; rotate credentials; $501 one-time"}
@@ -181,7 +204,6 @@ func TestMinimalAndPolicyValidation(t *testing.T) {
 	}
 	for _, project := range []config.ProjectConfig{
 		{Extends: "builtin:missing"},
-		{Classes: map[string]config.ClassConfig{"test": {Requires: []string{"undefined"}}}},
 		{Classes: map[string]config.ClassConfig{"test": {Detect: []config.Detector{{Type: "regex", Any: []string{"["}}}}}},
 		{Classes: map[string]config.ClassConfig{"test": {Detect: []config.Detector{{Type: "unknown"}}}}},
 	} {

@@ -62,7 +62,10 @@ type CannotExecuteRecord struct {
 	JudgeOutcome types.Outcome `json:"judge_outcome,omitempty"`
 	Classes      []string      `json:"classes,omitempty"`
 	Reason       string        `json:"reason"`
-	At           time.Time     `json:"at"`
+	// Confirmed is always false: the reason is the calling agent's own
+	// capability report, not a human correction, and the judge is told so.
+	Confirmed bool      `json:"confirmed"`
+	At        time.Time `json:"at"`
 }
 
 // CannotExecute reopens a closed auto-answer and sends it to a human without

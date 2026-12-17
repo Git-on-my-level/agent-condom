@@ -69,20 +69,6 @@ func (r *Router) deliveryOptions(ch config.ChannelConfig, project string) map[st
 	return options
 }
 
-// humanBy returns when the human's window closes: the later of the agent's
-// deadline and the channel's minimum human TTL from now.
-func humanBy(ch config.ChannelConfig, env types.Envelope, now time.Time) *time.Time {
-	ttl := ch.HumanTTL()
-	if ttl <= 0 {
-		return env.Deadline
-	}
-	by := now.Add(ttl).UTC()
-	if env.Deadline != nil && env.Deadline.After(by) {
-		by = *env.Deadline
-	}
-	return &by
-}
-
 func (r *Router) Deliver(ctx context.Context, channel string, req types.DeliverRequest, notice string) (types.DeliverResponse, error) {
 	return r.deliver(ctx, channel, req, notice, false)
 }
@@ -108,7 +94,7 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 		defer unlock()
 	}
 	req.Options = r.deliveryOptions(ch, req.Envelope.Project)
-	req.HumanBy = humanBy(ch, req.Envelope, r.clock.Now())
+	req.HumanBy = ch.HumanBy(req.Envelope.Deadline, r.clock.Now())
 	// Notifications have no answer token, and must be able to report a
 	// breaker even when the notification channel is itself at capacity.
 	if !notification {

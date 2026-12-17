@@ -278,16 +278,22 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 	default:
 		d.Status = types.DeliveryFailed
 	}
+	if d.Status == types.DeliveryDelivered {
+		return d.Status, e.recordDelivered(ctx, d)
+	}
+	return d.Status, e.db.RecordDelivery(ctx, d)
+}
+
+// recordDelivered records a delivery that reached the human and starts the
+// human's window then: every path to DeliveryDelivered goes through here.
+func (e *Engine) recordDelivered(ctx context.Context, d types.Delivery) error {
 	if err := e.db.RecordDelivery(ctx, d); err != nil {
-		return d.Status, err
+		return err
 	}
-	if ttl := channel.HumanTTL(); d.Status == types.DeliveryDelivered && ttl > 0 {
-		// The human's window starts when the ask reaches them.
-		if err := e.db.ExtendExpiry(ctx, item.ID, e.opts.Clock.Now().Add(ttl)); err != nil {
-			return d.Status, err
-		}
+	if ttl := e.opts.Config.Channels[d.Channel].HumanTTL(); ttl > 0 {
+		return e.db.ExtendExpiry(ctx, d.EscalationID, e.opts.Clock.Now().Add(ttl))
 	}
-	return d.Status, nil
+	return nil
 }
 
 // reconcileDelivery returns an empty status when an uncertain attempt may be retried.
@@ -306,7 +312,7 @@ func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condit
 	}
 	if found.Handle != nil && *found.Handle != "" {
 		d.Status, d.Handle, d.NextRetryAt = types.DeliveryDelivered, *found.Handle, nil
-		return d.Status, e.db.RecordDelivery(ctx, d)
+		return d.Status, e.recordDelivered(ctx, d)
 	}
 	if d.Status == types.DeliveryUncertain {
 		return "", nil
@@ -320,6 +326,10 @@ func (e *Engine) recordUncertain(ctx context.Context, d types.Delivery, conditio
 		d.Status = types.DeliveryUncertain
 		retry := e.opts.Clock.Now().Add(10 * time.Minute)
 		d.NextRetryAt = &retry
+	} else if err := e.db.SetKV(ctx, transientKey(d.EscalationID), "1"); err != nil {
+		// A timeout says nothing permanent about the channel: like
+		// ErrTransient, the exhausted chain is requeued until expiry.
+		return "", err
 	}
 	return d.Status, e.db.RecordDelivery(ctx, d)
 }

@@ -233,6 +233,20 @@ func (c ChannelConfig) HumanTTL() time.Duration {
 	return parseTTL(c.MinHumanTTL)
 }
 
+// HumanBy returns when the human's window closes on this channel: the later
+// of the agent's deadline and the channel's minimum human TTL from now.
+func (c ChannelConfig) HumanBy(deadline *time.Time, now time.Time) *time.Time {
+	ttl := c.HumanTTL()
+	if ttl <= 0 {
+		return deadline
+	}
+	by := now.Add(ttl).UTC()
+	if deadline != nil && deadline.After(by) {
+		by = *deadline
+	}
+	return &by
+}
+
 // HumanTTL returns the project's minimum escalation lifetime.
 func (p ProjectConfig) HumanTTL() time.Duration {
 	if p.MinHumanTTL == "" {

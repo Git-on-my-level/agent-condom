@@ -29,13 +29,11 @@ a prompt and reads back a decision. Setup steps are in
    A timeout, non-zero exit, or missing valid JSON counts as a failed attempt.
    When every runner fails, `judge.final` applies: `auto_answer`, `escalate`
    or `bounce`. The starter config uses `escalate`.
-6. **Floor.** The judge can **add** reserved classes. It can never remove a
-   class the deterministic floor detected. A hard-blocked class escalates
-   whatever `judge.final` says.
-7. **Guard.** After the judge answers, acdm applies a guard matrix. It
-   corrects the decision against the floor and the route. For example, a
-   reserved class with an `auto_answer` from the judge still escalates. The
-   raw judge output is stored with the decision, so `acdm replay` can recheck it.
+6. **Hints, not a floor.** Deterministic class detection only hints; the
+   judge decides which classes apply. Hints bind only when no judge answers.
+7. **Guard.** After the judge answers, acdm normalizes the decision against
+   the route and P0 signals. The raw judge output is stored with the
+   decision, so `acdm replay` can recheck it.
 8. **Read-only.** A judge must not use tools, edit files or contact anyone. The
    argv examples below turn tools and sandbox writes off.
 9. **Time budget.** The worst case for a chain is the sum over runners of

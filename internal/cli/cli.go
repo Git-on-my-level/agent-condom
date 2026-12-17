@@ -61,6 +61,8 @@ type Runtime interface {
 type EvalOptions struct {
 	NoJudge  bool
 	JudgeRaw json.RawMessage
+	// NoVerify skips verify_auto_answer, so replay measures the judge alone.
+	NoVerify bool
 }
 
 type FleetNode struct {
