@@ -2,7 +2,7 @@
 
 **A self-hostable human firewall for AI agent fleets.**
 
-When an autonomous agent thinks it needs a human decision, it submits an escalation to the `acdm` node on its own machine. `acdm` decides autonomously by default, bounces incomplete asks back to the agent, escalates only declared reserved classes to pluggable human surfaces under strict concurrency caps, logs every decision to an auditable corpus, and returns the answer to the asker.
+When an autonomous agent thinks it needs a human decision, it submits an escalation to the `acdm` node on its own machine. `acdm` decides autonomously by default, bounces incomplete asks back to the agent, escalates what its judge decides needs a human to pluggable human surfaces under strict concurrency caps, logs every decision to an auditable corpus, and returns the answer to the asker.
 
 - **Repository:** `Git-on-my-level/agent-condom` (public, Apache-2.0)
 - **Binary / CLI:** `acdm` (single static Go binary, pure-Go SQLite, zero cgo)
@@ -58,9 +58,9 @@ Optional fields:
 - `kind` (string, default `"decision"`; e.g., `"human_gate"`, `"ui_approval"`)
 - `subject` (`{ "key": "...", "url": "..." }`) — used for cross-escalation surface deduplication and bounce-loop detection
 - `asker` (`{ "id": "...", "kind": "agent|member|cron", "host": "..." }`)
-- `recommendation` (string), `default` (string), `deadline` (RFC3339 UTC)
-- `evidence` (map of structured fields checked by Policy Pack prerequisites: e.g. `cost`, `blast_radius`, `command`, `deny_test`, `renders[]`, `links[]`)
-- `classes_claimed` (string[]) — hints that can only *add* reserved classes, never remove them
+- `recommendation` (string), `default` (string), `deadline` (RFC3339 UTC) — the asking agent's advisory wait (`agent_wait`). It orders work and sets urgency; it never shortens the human's answer window (§3, `min_human_ttl`).
+- `evidence` (map of structured fields shown to the judge: e.g. `cost`, `blast_radius`, `command`, `deny_test`, `renders[]`, `links[]`)
+- `classes_claimed` (string[]) — advisory class hints shown to the judge; they never override its decision
 - `p0` (bool) — bypasses bounce and channel `max_open` caps
 - `supersedes` (string) — prior `escalation_id` or `idempotency_key` to withdraw atomically before routing the new head
 - `preferred_handle` (string) — optional surface handle/thread URI (generalizes `CALLBACK:` thread wake)
@@ -75,10 +75,10 @@ Limits & Idempotency:
 
 | State | Entered by | Exits to | Max age & exit rule |
 | --- | --- | --- | --- |
-| `received` | Intake (`POST /v1/escalations`) | `judged`, `closed` (`shadowed` / `auto_answered` / `bounced`) | Judge chain attempts × timeout; then `judge.final` + class floor decide. |
+| `received` | Intake (`POST /v1/escalations`) | `judged`, `closed` (`shadowed` / `auto_answered` / `bounced`) | Judge chain attempts × timeout; then `judge.final` decides (fail-closed on P0 and class hints). |
 | `routing` | `judged` (`escalate`) | `delivered`, `deferred`, next channel in chain, `closed` (`undeliverable`) | `ack_timeout` per channel (or instant skip if peer known deaf); then next channel. |
 | `deferred` | Channel reports `deferred` (at `max_open` cap) | `delivered` when slot opens, `closed` (`expired` / `withdrawn`) | Breaker alert repeats every `alerts.repeat_h` (default 6h); expiry still applies. |
-| `delivered` | Channel reports `delivered` | `closed` (`resolved` / `withdrawn` / `expired`), `parked` | Expiry: `deadline + 24h`, or `intake + 7d` if no deadline. |
+| `delivered` | Channel reports `delivered` | `closed` (`resolved` / `withdrawn` / `expired`), `parked` | Expiry: the later of `deadline + 24h` (or `intake + 7d` with no deadline) and `intake + min_human_ttl`; each delivery extends it to at least `delivered_at + channel min_human_ttl`. |
 | `parked` | Human dismissed surface without answering | `closed` (`resolved` / `withdrawn` / `expired`) | Same expiry rule. |
 | `closed` | Terminal transition | — | Terminal. `closed.state` ∈ `auto_answered`, `bounced`, `resolved`, `withdrawn`, `expired`, `undeliverable`, `shadowed`, `answered_elsewhere`. |
 
@@ -86,9 +86,11 @@ Lifecycle invariants:
 - **Mode is fixed at intake:** A `live` escalation finishes even if the project later switches to `shadow` or `off`.
 - **First answer wins:** On the first valid `decide` for an open escalation, the owner transitions to `closed{resolved}`, inserts the callback outbox row in the same transaction, and issues `withdraw` to every other live delivery. Any later answer for a closed escalation is rejected with `"not applied: already decided on <surface>"`.
 - **Withdraw & Supersede:** `acdm withdraw <id>` (or `supersedes` on a new envelope) closes as `withdrawn` (no callback) and withdraws all active deliveries.
-- **Bounce loop protection:** A 3rd bounce for the same `(project, subject.key, asker.id)` within 24h routes to `[alerts]` when the bounce has no configured prerequisite gap. A bounce required by a configured prerequisite always returns to the asker.
+- **Bounce loop protection:** A 3rd bounce for the same `(project, subject.key, asker.id)` within 24h routes to `[alerts]`.
+- **Human TTL is not the agent's deadline:** `[project.<name>] min_human_ttl` (default `"24h"`) is the least time an escalation stays open for a human. `[channel.<name>] min_human_ttl` defaults to `"24h"` for the async `anx` driver and to none elsewhere; `"0s"` disables either. ANX `--by` is the later of the agent deadline and `delivered_at + min_human_ttl`, so a 10-minute agent deadline never withdraws a human inbox ask after 10 minutes.
+- **Cannot execute:** `acdm cannot-execute <id> --reason "..."` (`POST /v1/escalations/{id}/cannot-execute`) reopens a closed `auto_answered` escalation with a saved `escalate` judgment (guard `cannot_execute: <reason>`), routes it to a human on the next tick without judging it again, retires the earlier closed callback so the human's answer wakes the asker, and appends a `{"type":"fn_cannot_execute",...}` record to `<data_dir>/overrides.jsonl`.
 - **Undeliverable never closes silently:** If every channel in the chain fails, the full packet goes to `[alerts]`. If `[alerts]` also fails, the escalation stays open and retries the alert on subsequent ticks.
-- **Undeliverable re-queue:** With `alerts.undeliverable_requeue = ["30m", "2h", ...]`, failed channels in an exhausted chain are re-armed after each wait instead of closing, and every round sends an `undeliverable_requeued` alert. A channel that rejects invalid input before sending is recorded as `rejected` and skipped during recovery. The escalation closes `undeliverable` when no retryable channel remains or every round is spent. Alerts about the delivery path go to `alerts.out_of_band` (default: `alerts.chain`), so they need not travel over the surface that failed.
+- **Undeliverable re-queue:** With `alerts.undeliverable_requeue = ["30m", "2h", ...]`, failed channels in an exhausted chain are re-armed after each wait instead of closing, and every round sends an `undeliverable_requeued` alert. Without it, a chain exhausted by transient failures (network, 5xx, timeout) is re-armed with capped exponential backoff (5m doubling to 1h) until the escalation's expiry, with a single `undeliverable_requeued` alert; a chain that failed only permanently still closes `undeliverable` at once. A channel that rejects invalid input before sending is recorded as `rejected` and skipped during recovery. The escalation closes `undeliverable` when no retryable channel remains or every round is spent. Alerts about the delivery path go to `alerts.out_of_band` (default: `alerts.chain`), so they need not travel over the surface that failed.
 - **Stale aging:** A channel with `stale_after = "24h"` and `stale_chain = [...]` moves an escalation that has been delivered and still open on it past that age to the stale chain (for example an async batch inbox). The old delivery is withdrawn only after the new one is delivered, which frees the channel's `max_open` slot. `p0` items are never aged.
 - **Work ordering:** `p0` and `judge = false` kinds first, then earliest `deadline`, then FIFO intake time. `judge.shadow_per_day` (default 60) caps shadow judgments only; live items are always judged.
 
@@ -98,62 +100,52 @@ Lifecycle invariants:
 
 ### 4.1 Declarative Policy Packs (Zero Hardcoded Domain Classes)
 
-Core Go code implements **generic detector primitives**, not domain-specific classes:
-- `money_threshold`: parses currency amounts + period units (`/hr`, `/day`, `/wk`, `/mo`, `/yr`) against `recurring_per_day` and `one_time` limits.
-- `regex`: `any` match patterns minus `exempt` patterns (both optional).
-- `field_present` / `field_matches`: checks structured `envelope.evidence` first, falling back to regex on `question` + `recommendation` + `default` for free-text adapters.
-- `kind_is`: matches `envelope.kind` (e.g., `ui_approval`).
+The judge decides. A **Class** is a declarative description of what a human must decide; core Go code hardcodes no domain classes and no names.
 
-A **Class** is declarative TOML:
 ```toml
 [class.spend]
-description = "Recurring spend over $50/day or one-time spend over $500"
-detect = [
-  { type = "money_threshold", recurring_per_day = 50, one_time = 500 },
-  { type = "regex", any = ['\b(?:purchase|vendor contract|committed[- ]use|paid plan)\b'] },
-]
-requires = ["recommendation", "cost", "blast_radius"]
+description = "New or increased spend above the project's thresholds. A good ask states the one-time and recurring USD cost and how to roll it back."
+detect = [{ type = "money_threshold", recurring_per_day = 50, one_time = 500 }]
 ```
 
-A **Prerequisite** (`requires`) is also declarative:
-```toml
-[prereq.cost]
-field = "cost"
-text_regex = '\$\s?\d'
-message = "the cost: USD per day for recurring spend, or the one-time amount"
-```
+Optional `detect` primitives (`money_threshold`, `regex`, `field_present`, `field_matches`, `kind_is`) and `classes_claimed` produce **advisory class hints** in the prompt's deterministic analysis. `requires` and `[prereq.<name>]` tables still parse for backward compatibility; each prerequisite's `message` is shown to the judge as a class requirement, and its regexes are never enforced. Hints bind nothing while a judge answers.
 
 **Built-in embedded Policy Packs** (`extends = "builtin:<name>"`):
-- `builtin:swe-ops`: 5 battle-tested classes (`spend`, `deletion`, `access`, `customer_comms`, `user_visible`) + standard prerequisites (recommendation, no circular rec, no opaque linkless refs, cost + blast_radius for `spend`, command + deny_test for `access`, renders for `user_visible`). Projects can extend, override thresholds, add `exempt` patterns, add custom classes, or disable a class (`enabled = false`).
+- `builtin:swe-ops`: domain-agnostic classes `spend`, `deletion`, `access`, `customer_comms`, `user_visible`, `human_only` (an action only a human can take, such as a web-console sign-in or OAuth login). Its only detectors are the spend threshold and `kind_is = "ui_approval"`. Projects can extend, override thresholds, add custom classes, or disable a class (`enabled = false`).
 - `builtin:homelab`: `sudo_system`, `network_firewall`, `purchase`, `data_loss`.
 - `builtin:minimal`: `destructive`, `credentials`, `spend`.
 
-**Deterministic Floor Rule:** Detectors + `classes_claimed` form a floor. The LLM judge may **add** declared classes, and it may remove a class that was matched only by keyword-`regex` detectors by returning a `classes_removed` entry carrying the request evidence that exempts it (`{"class": ..., "evidence": ...}`). Classes claimed by the request itself (`classes_claimed`) or matched by structural detectors (`kind_is`, `field_present`, `field_matches`, `money_threshold`), removals without evidence, and removals of undetected classes are ignored — wording alone never waives them. Removing a class releases its exclusive prerequisites. The guard checks the envelope against configured prerequisites for all remaining classes on `decision` and `human_gate` asks, and for judge-added classes on any kind. Judge-only missing information can trigger a bounce on `decision` asks. P0 requests bypass bounces.
+**Judge-first rule:** A valid judge outcome stands. The judge reports the classes it judges to apply; a removal it lists in `classes_removed` is kept on the receipt for calibration only. Deterministic code keeps only physics: fail-closed schema validation of judge output, P0 passthrough, `judge = false` routes, and the final fallback when no judge answers.
 
 ### 4.2 Standing Precedents ("Approve + Remember")
 
 To prevent humans from answering the same edge case repeatedly:
 - Precedents live in SQLite (`acdm rule add|list|expire`), static TOML (`[[project.<name>.precedent]]`), or an optional external exec hook (`precedents_cmd`, e.g., reading an external rulings registry).
-- Active precedents matching `(project, classes)` are injected into the judge prompt as authoritative prior human rulings.
+- Active precedents for the project (newest 50) are injected into the judge prompt as prior human rulings, with their class scopes; the judge decides whether one applies.
+- **Overrides:** `[project.<name>] overrides_file` (JSONL) and `overrides_cmd` (stdin `{"project":...}`, stdout a JSON array) supply human-labelled corrections of past auto-answers, rendered as `{{.Overrides}}` (the newest 20 for the project). With neither set, the node's own `<data_dir>/overrides.jsonl` (the `cannot_execute` records) is used.
 - When the judge relies on a precedent, it cites `precedent_ids: [...]` in its JSON output and on the receipt.
 - `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent in one step.
-- **Safety rail:** A precedent can narrow or exempt an interpretation for the LLM judge, or map to a project-defined exemption, while `p0` and unexempted hard-class detectors remain auditable in receipts.
+- **Safety rail:** A precedent informs the judge; `p0` passthrough and receipts remain auditable.
 
 ### 4.3 Judge Fallback Chain & Guard Matrix
 
 `[[judge.chain]]` lists judge runners in priority order (overridable per project). Each entry runs an external command with the rendered prompt on stdin and parses the **last valid JSON object** containing a valid `outcome` from stdout. `{request_file}` in `argv` expands to a per-attempt temp file containing `request` + a unique `request_key`.
 
-The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and storage migrations or restores without a stated price. Configured prerequisites are checked against the submitted envelope.
+The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and storage migrations or restores without a stated price.
 
-If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Hard-blocked classes from the deterministic floor still escalate regardless of `judge.final`.
+If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Without a judge, a P0 request or any class hint escalates regardless of `judge.final`, and `bounce` on a non-decision kind escalates.
 
 **Deterministic Guard Matrix** (applied in strict order to raw judge output):
 1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
-2. Configured prerequisite missing for an applicable class on a `decision` or `human_gate` request, or for a judge-added class on any kind, on a non-P0 request → `bounce` (appending any judge-identified `missing` items).
-3. A proposed `auto_answer` that delegates the action to a named third person on a classified `human_action` request enters the existing bounce path with the draft retained. P0, non-decision kinds, and requests with another reserved class escalate.
-4. At least one reserved class applies and judge returned `auto_answer`, nothing, or `bounce` with empty `missing` → `escalate`.
-5. No reserved class applies and judge returned `escalate`, `bounce` with empty `missing`, or nothing → `auto_answer` (or `judge.final` when no judge succeeded).
+2. No valid judge output → `judge.final`, escalating instead on P0, on any class hint, or for a `bounce` on a non-decision kind.
+3. Judge returned `bounce` on a P0 request → `escalate`.
+4. Judge returned `bounce` on a non-decision kind or with empty `missing` → `escalate`.
+5. Otherwise the judge's outcome stands, including `auto_answer` on a hinted class and `escalate` with no class.
 6. `urgency = blocking` when `p0`, `judge = false`, judge said `blocking_now = true`, or (no judge succeeded AND deadline within `blocking_window_min` AND default is a hold); otherwise `async`.
+
+**Second opinion (`[judge.verify_auto_answer]`):** optional `argv`, `env`, `timeout` (default `60s`) and `fail_closed` (default `false`). It runs only when the primary judge's normalized outcome is `auto_answer`, receives `{"envelope":...,"judged":...}` on stdin, and prints `{"escalate":bool,"reason":"..."}`. `escalate: true` upgrades the outcome to `escalate` with guard `verify_auto_answer: <reason>`. A failed verifier keeps the auto-answer and records the error on `judge_error` (fail-open), or escalates with guard `verify_auto_answer failed closed` when `fail_closed = true`. Replay never runs it.
+
+**Shadow audit (`[judge] shadow_audit_rate`, `shadow_audit_cmd`):** with a rate above 0, a fixed fraction of live auto-answers, chosen by a hash of the escalation ID (the same ID is always in or out), is appended to `<data_dir>/shadow-audit.jsonl`. `shadow_audit_cmd`, when set, receives each sampled record on stdin asynchronously and never delays the answer.
 
 Every receipt stores **both** `judge_raw` (unmodified judge output + `judge_index`) and the post-guard normalized decision so `acdm replay` can verify rule changes deterministically.
 
@@ -240,7 +232,8 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm rule add\|list\|expire` | Manage local standing precedents. |
 | `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
 | `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
-| `acdm report [--date YYYY-MM-DD]` | Daily audit summary, auto-answers, and live third-person `human_action` guard counts for the selected UTC date and seven days ending on that date. |
+| `acdm report [--date YYYY-MM-DD]` | Daily audit summary and auto-answers for the selected UTC date. |
+| `acdm cannot-execute <id> --reason "..."` | Asker reports that an auto-answer cannot be carried out (for example a sign-in-only web console): reopens it straight to a human and records the correction in `overrides.jsonl`. |
 | `acdm status [--fleet]` / `acdm doctor` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
 | `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |
@@ -275,7 +268,7 @@ Running `acdm replay --corpus DIR --config candidate.toml`:
 1. **Policy Pack parity:** Golden fixture suite covering all 43 `swe-ops` cases (money/period parser, internal-ops exemptions, circular recommendations, opaque refs, access command/deny-test, UI renders, `p0` exemptions) + custom non-SWE pack (homelab/finance).
 2. **Guard matrix & judge fallback:** Prose-wrapped JSON, multiple JSON objects, invalid JSON, 2-attempt retry → fallback judge #2 → `judge.final` (`auto_answer` / `escalate` / `bounce`), hard classes still escalate on fallback, live items bypass `shadow_per_day`.
 3. **Precedents:** Active precedent injected into judge prompt & recorded on receipt; expired precedent excluded; `--remember` atomically stores precedent on resolve.
-4. **Intake & lifecycle:** Idempotent resubmit (`200`), body mismatch (`409`), oversized payload (`413`), kill between `closed` and callback send (at-least-once delivery on restart), 5 callback failures → `dead` + alert with answer text, alert failure keeps item open, 3rd bounce without a configured prerequisite gap → alert chain, expiry at `deadline+24h` and `7d`, `withdraw` & `supersedes` withdraw active handles, answer token enforcement, exclusive lock (`already_running`).
+4. **Intake & lifecycle:** Idempotent resubmit (`200`), body mismatch (`409`), oversized payload (`413`), kill between `closed` and callback send (at-least-once delivery on restart), 5 callback failures → `dead` + alert with answer text, alert failure keeps item open, 3rd bounce → alert chain, expiry at the later of `deadline+24h` (or `7d`) and `min_human_ttl`, `withdraw` & `supersedes` withdraw active handles, answer token enforcement, exclusive lock (`already_running`).
 5. **Caps & uncertain delivery:** `max_open = 5` defers 6th non-`p0` + repeats breaker alert every 6h + delivers when slot opens; `p0` bypasses cap; driver timeout → `uncertain` → `find` hit (no dup) vs `find` miss (10m retry).
 6. **Multi-machine (`httpPeerDriver`):** Zero peers reachable (R1), chain ending on remote home fails config load (R2), remote mTLS delivery + subject dedupe + remote `max_open`, deaf peer skipped without waiting, owner asleep when human resolves → stored in `pending_answers` → alert at 30m → delivered once when owner returns, dual-surface answer → first wins & second withdrawn, config-hash mismatch reported, `unknown_channel` fails fast.
 7. **Leak test (`acdm replay`):** Verified detection of induced policy leak (exit 2) vs clean refactor (exit 0).

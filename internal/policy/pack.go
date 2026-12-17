@@ -63,7 +63,6 @@ type MoneyThreshold struct {
 type compiledClass struct {
 	Class
 	detectors []detector
-	requires  []string
 }
 
 // Policy is the compiled, immutable policy for one project. A zero value has
@@ -265,10 +264,7 @@ func compile(def packDefinition, order []string, project config.ProjectConfig) (
 		if class.Enabled != nil && !*class.Enabled {
 			continue
 		}
-		compiled := compiledClass{
-			Class:    Class{Name: name, Description: class.Description},
-			requires: class.Requires,
-		}
+		compiled := compiledClass{Class: Class{Name: name, Description: class.Description}}
 		for _, required := range class.Requires {
 			prereq, exists := p.prereqs[required]
 			if !exists {

@@ -13,7 +13,6 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
-	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -72,6 +71,9 @@ type Options struct {
 	CallbackTimeout time.Duration
 	// AsyncWithdraw leaves remote side effects to the durable worker queue.
 	AsyncWithdraw bool
+	// StateDir holds overrides.jsonl and shadow-audit.jsonl. Empty disables
+	// cannot_execute and shadow audits.
+	StateDir string
 }
 
 type Engine struct {
@@ -112,7 +114,7 @@ func (e *Engine) Intake(ctx context.Context, envelope types.Envelope) (store.Int
 	if !ok && envelope.Project != "default" {
 		return store.IntakeResult{}, ErrUnknownProject
 	}
-	result, err := e.db.CreateOrGetEscalation(ctx, envelope, project.Mode)
+	result, err := e.db.CreateOrGetEscalationTTL(ctx, envelope, project.Mode, project.HumanTTL())
 	if err == nil && !e.opts.AsyncWithdraw {
 		e.tryWithdraw(ctx, result.Withdraw, "superseded")
 	}
@@ -254,7 +256,6 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			})
 			return err
 		}
-		policy.GuardHumanActionDraft(item.Envelope, &judged, item.Envelope.P0)
 		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
 			judged.Route = chain[0]
 		}
@@ -262,9 +263,8 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			return err
 		}
 		item.Judged = &judged
-	} else if item.Mode == config.ModeLive && policy.GuardHumanActionDraft(item.Envelope, item.Judged, item.Envelope.P0) {
-		if err := e.db.GuardSavedAutoAnswer(ctx, item.ID, *item.Judged); err != nil {
-			return err
+		if item.Mode == config.ModeLive {
+			e.shadowAudit(item, judged)
 		}
 	}
 	if item.Mode != config.ModeLive {
@@ -279,14 +279,9 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 		return err
 	case types.OutcomeBounce:
 		if item.State == types.StateReceived {
-			// Repeated submissions cannot waive a configured prerequisite.
-			count := 0
-			if item.Judged.Guard != types.GuardMissingPrerequisites {
-				var err error
-				count, err = e.db.RecentBounces(ctx, item.Envelope)
-				if err != nil {
-					return err
-				}
+			count, err := e.db.RecentBounces(ctx, item.Envelope)
+			if err != nil {
+				return err
 			}
 			if count < 2 {
 				_, err := e.close(ctx, item.ID, types.ClosedInfo{
@@ -335,7 +330,7 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 	switch judged.Outcome {
 	case types.OutcomeAutoAnswer, types.OutcomeEscalate:
 	case types.OutcomeBounce:
-		if item.Envelope.P0 || (item.Envelope.EffectiveKind() != types.DefaultKind && judged.Guard != types.GuardMissingPrerequisites) {
+		if item.Envelope.P0 || item.Envelope.EffectiveKind() != types.DefaultKind {
 			judged.Outcome = types.OutcomeEscalate
 			judged.Guard = "bounce_ineligible"
 		}

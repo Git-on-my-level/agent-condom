@@ -191,6 +191,28 @@ func (c command) resolve(ctx context.Context, args []string) (int, error) {
 	return 0, c.json(result)
 }
 
+// cannotExecute reports that an auto-answer cannot be carried out by the
+// asker. acdm sends the request to a human and records the correction.
+func (c command) cannotExecute(ctx context.Context, args []string) (int, error) {
+	flags := c.flags("cannot-execute")
+	reason := flags.String("reason", "", "why the auto-answer cannot be carried out")
+	if err := parse(flags, args, 1, 1, `cannot-execute ID --reason "WHY"`); err != nil {
+		return 2, err
+	}
+	if strings.TrimSpace(*reason) == "" {
+		return 2, errors.New("cannot-execute requires --reason")
+	}
+	client, err := c.client()
+	if err != nil {
+		return 0, err
+	}
+	result, err := client.CannotExecute(ctx, flags.Arg(0), *reason)
+	if err != nil {
+		return escalationError("cannot-execute", err)
+	}
+	return 0, c.json(result)
+}
+
 func (c command) action(ctx context.Context, name string, args []string) (int, error) {
 	flags := c.flags(name)
 	count, syntax := 1, "withdraw ID"

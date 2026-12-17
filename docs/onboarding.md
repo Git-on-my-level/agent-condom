@@ -181,13 +181,14 @@ an inbox channel. Step 4 and step 5 edit it.
 
 ## 4. Choose a policy pack
 
-A policy pack declares the reserved classes: the categories of ask that always
-escalate to a human. acdm ships three built-in packs:
+A policy pack declares the reserved classes: the categories of ask the judge
+escalates to a human. Detectors in a pack only hint at a class; the judge
+decides. acdm ships three built-in packs:
 
 | Pack | Classes and thresholds |
 | --- | --- |
 | `builtin:minimal` (starter default) | `destructive` (wipe, reformat, truncate, or delete/drop/purge of databases, tables, data, backups, volumes). `credentials` (credential, secret, password, key, token, IAM, sudo, or grant of access). `spend`: recurring over $50 per day or one-time over $500, or "purchase", "vendor contract", "new subscription". No prerequisites. |
-| `builtin:swe-ops` (coding and devops agents) | `spend`: recurring over $50 per day or one-time over $500, plus committed-use, reserved GPU/instance/capacity, new vendor or subscription, plan upgrade. `deletion`: delete/purge/drop of tables, collections, buckets, datasets, backups, snapshots, records, logs, archives, volumes, disks, recordings, audio. `access`: IAM, role bindings, service accounts, credentials, secrets, passwords, keys, tokens, sudo, grants, branch protection, workflow files. `customer_comms`: messages or notices to customers, users, subscribers, or the community. `user_visible`: UI, UX, onboarding, paywall, pricing, copy, feature ramps. Internal dashboards are exempt. Requirements: a concrete recommendation and linked facts for every class, plus cost and blast radius for `spend`, a command and a deny test for `access`, and renders for `user_visible`. Blocking window 120 minutes. |
+| `builtin:swe-ops` (coding and devops agents) | Judge-first: classes are descriptions the judge applies, with no keyword detectors. `spend` (spend over $50 per day recurring or $500 one-time, purchases, paid commitments), `deletion`, `access`, `customer_comms`, `user_visible` (also every `ui_approval` ask), `human_only` (web-console sign-ins, OAuth logins and other actions only a human can take). Blocking window 120 minutes. |
 | `builtin:homelab` | `sudo_system` (sudo, systemctl, launchctl, `/etc/`). `network_firewall` (firewall, port forwarding, iptables, nftables, router config, open port). `purchase`: recurring over $5 per day or one-time over $100, or "purchase", "buy new", "paid subscription". `data_loss` (wipe, reformat, factory reset, mkfs, destroy pool, delete or purge of backups, data, snapshots, volumes). |
 
 The source of these definitions is `packs/*.toml` in the repo.

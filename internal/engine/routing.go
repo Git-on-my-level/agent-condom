@@ -108,10 +108,20 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 	}
 	// Clear the round counter only after the close commits, so a crash in
 	// between cannot restart the bounded retry schedule.
-	return e.db.DeleteKV(ctx, requeueKey(item.ID))
+	return errors.Join(e.db.DeleteKV(ctx, requeueKey(item.ID)), e.db.DeleteKV(ctx, transientKey(item.ID)))
 }
 
-func requeueKey(id string) string { return "undeliverable-requeue:" + id }
+// requeueBackoff doubles from 5 minutes and is capped at one hour.
+func requeueBackoff(round int) time.Duration {
+	wait := 5 * time.Minute
+	for range min(round, 4) {
+		wait *= 2
+	}
+	return min(wait, time.Hour)
+}
+
+func requeueKey(id string) string   { return "undeliverable-requeue:" + id }
+func transientKey(id string) string { return "undeliverable-transient:" + id }
 
 func (e *Engine) outOfBandChain() []string {
 	if chain := e.opts.Config.Alerts.OutOfBand; len(chain) > 0 {
@@ -121,8 +131,11 @@ func (e *Engine) outOfBandChain() []string {
 }
 
 // requeueUndeliverable re-arms an exhausted delivery chain after the next
-// configured wait instead of closing the escalation. It reports false once
-// every round is spent. The round alert is best effort: a broken alert path
+// wait instead of closing the escalation. It uses alerts.undeliverable_requeue
+// when configured. Otherwise it backs off exponentially (capped) for as long
+// as the escalation's human TTL lasts, so a transient outage never closes an
+// ask early. Rejected deliveries are never re-armed. It reports false once
+// the schedule is spent. The round alert is best effort: a broken alert path
 // must not stop the escalation from being retried.
 func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation, chain []string) (bool, error) {
 	waits := e.opts.Config.Alerts.UndeliverableRequeue
@@ -136,12 +149,33 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 	case !errors.Is(err, store.ErrNotFound):
 		return false, err
 	}
-	if round >= len(waits) {
-		return false, nil
-	}
-	wait, err := time.ParseDuration(waits[round])
-	if err != nil || wait <= 0 {
-		return false, fmt.Errorf("alerts.undeliverable_requeue[%d]: invalid duration %q", round, waits[round])
+	var wait time.Duration
+	total := strconv.Itoa(len(waits))
+	if len(waits) > 0 {
+		if round >= len(waits) {
+			return false, nil
+		}
+		wait, err = time.ParseDuration(waits[round])
+		if err != nil || wait <= 0 {
+			return false, fmt.Errorf("alerts.undeliverable_requeue[%d]: invalid duration %q", round, waits[round])
+		}
+	} else {
+		// Only a transient outage earns open-ended retries; a permanent
+		// failure or an input rejection still closes the escalation.
+		if _, err := e.db.GetKV(ctx, transientKey(item.ID)); errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		wait = requeueBackoff(round)
+		expires, err := e.db.ExpiresAt(ctx, item.ID)
+		if err != nil {
+			return false, err
+		}
+		if !e.opts.Clock.Now().Add(wait).Before(expires) {
+			return false, nil
+		}
+		total = "until " + expires.UTC().Format(time.RFC3339)
 	}
 	retry := e.opts.Clock.Now().Add(wait)
 	rearmed := false
@@ -168,10 +202,14 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 	if err := e.db.SetKV(ctx, requeueKey(item.ID), strconv.Itoa(round+1)); err != nil {
 		return false, err
 	}
+	if len(waits) == 0 && round > 0 {
+		// The open-ended schedule alerts once, not on every backoff round.
+		return true, nil
+	}
 	alert := AlertNotification{
 		ID: fmt.Sprintf("%s:undeliverable-requeue:%d", item.ID, round+1), Condition: "undeliverable_requeued",
-		Packet: item, Error: fmt.Sprintf("delivery chain exhausted; retry %d of %d at %s",
-			round+1, len(waits), retry.UTC().Format(time.RFC3339)),
+		Packet: item, Error: fmt.Sprintf("delivery chain exhausted; retry %d of %s at %s",
+			round+1, total, retry.UTC().Format(time.RFC3339)),
 	}
 	if err := e.notifyChain(ctx, e.outOfBandChain(), alert); err != nil {
 		return true, fmt.Errorf("requeued %s, but its alert failed: %w", item.ID, err)
@@ -220,6 +258,13 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		d.Status = types.DeliveryPending
 		retry := e.opts.Clock.Now().Add(deliveryBackoff[d.Attempts-1])
 		d.NextRetryAt = &retry
+	case errors.Is(err, types.ErrTransient):
+		// Fall through the chain now; the exhausted chain is requeued for
+		// the rest of the human TTL instead of closing undeliverable.
+		if err := e.db.SetKV(ctx, transientKey(item.ID), "1"); err != nil {
+			return "", err
+		}
+		d.Status = types.DeliveryFailed
 	case err != nil:
 		d.Status = types.DeliveryFailed
 	case result.Status == types.DeliveryDelivered && result.Handle != "":
@@ -233,7 +278,16 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 	default:
 		d.Status = types.DeliveryFailed
 	}
-	return d.Status, e.db.RecordDelivery(ctx, d)
+	if err := e.db.RecordDelivery(ctx, d); err != nil {
+		return d.Status, err
+	}
+	if ttl := channel.HumanTTL(); d.Status == types.DeliveryDelivered && ttl > 0 {
+		// The human's window starts when the ask reaches them.
+		if err := e.db.ExtendExpiry(ctx, item.ID, e.opts.Clock.Now().Add(ttl)); err != nil {
+			return d.Status, err
+		}
+	}
+	return d.Status, nil
 }
 
 // reconcileDelivery returns an empty status when an uncertain attempt may be retried.

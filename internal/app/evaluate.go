@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/cli"
@@ -43,6 +44,17 @@ func newEvaluator(cfg *config.Config, clock types.Clock) (*evaluator, error) {
 		projects[name] = projectEvaluator{pack, judge.NewChainRunner(cfg.Judge, project), project.Routes}
 	}
 	return &evaluator{projects: projects, clock: clock}, nil
+}
+
+// useStateOverrides feeds the node's own overrides.jsonl (cannot_execute
+// records) to projects that do not name an overrides source.
+func (e *evaluator) useStateOverrides(dir string) {
+	for name, project := range e.projects {
+		if project.judge.OverridesFile == "" && len(project.judge.OverridesCmd) == 0 {
+			project.judge.OverridesFile = filepath.Join(dir, engine.OverridesFile)
+			e.projects[name] = project
+		}
+	}
 }
 
 func (e *evaluator) Evaluate(ctx context.Context, req engine.EvaluationRequest) (types.Judged, error) {

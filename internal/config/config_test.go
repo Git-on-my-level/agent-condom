@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -209,6 +210,32 @@ func TestValidate(t *testing.T) {
 			ch.StaleAfter, ch.StaleChain = "1h", []string{"wildcard"}
 			c.Channels["wildcard"] = ch
 		}, "must not include the channel itself"},
+		{"valid human TTLs and judge hooks", func(c *config.Config) {
+			ch := c.Channels["remote"]
+			ch.MinHumanTTL = "0s"
+			c.Channels["remote"] = ch
+			p := c.Projects["project-alpha"]
+			p.MinHumanTTL = "48h"
+			c.Projects["project-alpha"] = p
+			c.Judge.VerifyAutoAnswer = &config.VerifyConfig{Argv: []string{"verify"}, Timeout: "30s"}
+			c.Judge.ShadowAuditRate = 0.05
+		}, ""},
+		{"bad channel human TTL", func(c *config.Config) {
+			ch := c.Channels["remote"]
+			ch.MinHumanTTL = "-1h"
+			c.Channels["remote"] = ch
+		}, "channel.remote.min_human_ttl"},
+		{"bad project human TTL", func(c *config.Config) {
+			p := c.Projects["project-alpha"]
+			p.MinHumanTTL = "a day"
+			c.Projects["project-alpha"] = p
+		}, "project.project-alpha.min_human_ttl"},
+		{"verifier without a command", func(c *config.Config) {
+			c.Judge.VerifyAutoAnswer = &config.VerifyConfig{}
+		}, "judge.verify_auto_answer.argv"},
+		{"shadow audit rate above one", func(c *config.Config) {
+			c.Judge.ShadowAuditRate = 1.5
+		}, "judge.shadow_audit_rate"},
 		{"invalid project prerequisite regex", func(c *config.Config) {
 			p := c.Projects["project-alpha"]
 			p.Prereqs = map[string]config.PrereqConfig{"summary": {TextRegex: "("}}
@@ -227,6 +254,29 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("Validate = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestHumanTTLDefaults(t *testing.T) {
+	day := config.DefaultMinHumanTTL
+	for _, tc := range []struct {
+		ch   config.ChannelConfig
+		want time.Duration
+	}{
+		{config.ChannelConfig{Driver: "anx"}, day},
+		{config.ChannelConfig{Driver: "anx", MinHumanTTL: "0s"}, 0},
+		{config.ChannelConfig{Driver: "exec"}, 0},
+		{config.ChannelConfig{Driver: "exec", MinHumanTTL: "2h"}, 2 * time.Hour},
+	} {
+		if got := tc.ch.HumanTTL(); got != tc.want {
+			t.Errorf("%+v: HumanTTL = %s, want %s", tc.ch, got, tc.want)
+		}
+	}
+	if got := (config.ProjectConfig{}).HumanTTL(); got != day {
+		t.Errorf("project default = %s", got)
+	}
+	if got := (config.ProjectConfig{MinHumanTTL: "0s"}).HumanTTL(); got != 0 {
+		t.Errorf("project 0s = %s", got)
 	}
 }
 

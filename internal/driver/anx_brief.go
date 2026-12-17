@@ -10,9 +10,11 @@ import (
 )
 
 var (
-	mention          = regexp.MustCompile(`\[(@[^\]\n]+)\]\(mention://agent/[^)\s]+\)`)
-	defaultDirective = regexp.MustCompile(`(?i)^ASK David\s*\(default[^:()]*:\s*([^()]+)\)`)
-	directive        = regexp.MustCompile(`(?i)^(?:ASK David(?:\s*/\s*HUMAN_GATE)?(?:\s*\([^)]*\))?|HUMAN_GATE)\s*[:—–-]?\s*`)
+	mention = regexp.MustCompile(`\[(@[^\]\n]+)\]\(mention://agent/[^)\s]+\)`)
+	// "ASK <Name>" directives address any named human; no name is built in.
+	askName          = `(?i:ASK)\s+\p{Lu}[\p{L}\p{M}'’-]*`
+	defaultDirective = regexp.MustCompile(`^` + askName + `\s*\((?i:default)[^:()]*:\s*([^()]+)\)`)
+	directive        = regexp.MustCompile(`^(?:` + askName + `(?:\s*/\s*(?i:HUMAN_GATE))?(?:\s*\([^)]*\))?|(?i:HUMAN_GATE))\s*[:—–-]?\s*`)
 	briefField       = regexp.MustCompile(`(?i)^(context|situation|impact|stakes|recommendation|i recommend|why|rationale|alternatives?|if no answer|pr|issue|review links?|ci|review|blast radius)\s*:(.*)$`)
 	reviewURL        = regexp.MustCompile(`https?://[^\s<>()\[\]]+`)
 )

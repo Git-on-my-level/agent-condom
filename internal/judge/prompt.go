@@ -22,11 +22,21 @@ type PromptData struct {
 	Classes    []policy.Class
 	Thresholds []policy.MoneyThreshold
 	Precedents []types.Precedent
+	// Overrides are recent human corrections of auto-answers.
+	Overrides []Override
 }
 
 // RenderPrompt renders the default or project template. Only active,
 // applicable precedents are exposed to the template.
 func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent) (string, error) {
+	return RenderPromptWithOverrides(prompt, e, a, p, now, precedents, nil)
+}
+
+// RenderPromptWithOverrides also exposes human overrides as {{.Overrides}}.
+func RenderPromptWithOverrides(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent, overrides []Override) (string, error) {
+	if overrides == nil {
+		overrides = []Override{}
+	}
 	tmpl, err := promptTemplate(prompt)
 	if err != nil {
 		return "", err
@@ -38,6 +48,7 @@ func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.P
 		Classes:    p.Classes(),
 		Thresholds: p.Thresholds(),
 		Precedents: activePrecedents(precedents, e.Project, a.Classes, now),
+		Overrides:  overrides,
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
@@ -76,7 +87,13 @@ func judgeEnvelope(e types.Envelope) types.Envelope {
 	return e
 }
 
-func activePrecedents(precedents []types.Precedent, project string, classes []string, now time.Time) []types.Precedent {
+// maxPrecedents bounds the precedents shown to the judge, newest first.
+const maxPrecedents = 50
+
+// activePrecedents keeps the project's live precedents. Class scopes are
+// shown to the judge, which decides whether a precedent applies; class
+// hints no longer filter them out.
+func activePrecedents(precedents []types.Precedent, project string, _ []string, now time.Time) []types.Precedent {
 	active := make([]types.Precedent, 0, len(precedents))
 	seen := make(map[string]bool)
 	for _, rule := range precedents {
@@ -85,13 +102,12 @@ func activePrecedents(precedents []types.Precedent, project string, classes []st
 			rule.ExpiresAt != nil && !rule.ExpiresAt.After(now) {
 			continue
 		}
-		if len(rule.Classes) > 0 && !slices.ContainsFunc(rule.Classes, func(class string) bool {
-			return slices.Contains(classes, class)
-		}) {
-			continue
-		}
 		active = append(active, rule)
 		seen[rule.ID] = true
+	}
+	if len(active) > maxPrecedents {
+		slices.SortStableFunc(active, func(a, b types.Precedent) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		active = active[:maxPrecedents]
 	}
 	return active
 }

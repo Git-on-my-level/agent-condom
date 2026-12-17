@@ -1,8 +1,6 @@
 package policy
 
 import (
-	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -10,9 +8,15 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-// Analysis is the deterministic floor supplied to the judge and guard matrix.
+// Analysis is advisory evidence supplied to the judge. Only P0 and the
+// deadline/default signals feed deterministic physics; Classes are hints
+// that bind nothing unless the judge itself is unavailable.
 type Analysis struct {
-	Classes      []string `json:"classes"`
+	// Classes lists enabled classes the request claimed or a configured
+	// detector hinted at. The judge decides; these never override it.
+	Classes []string `json:"classes"`
+	// Missing is retained for prompt-template compatibility and is always
+	// empty: prerequisites are advisory text in each class's requirements.
 	Missing      []string `json:"missing"`
 	BlockingSure bool     `json:"blocking_sure"`
 	DeadlineSoon bool     `json:"deadline_soon"`
@@ -20,60 +24,29 @@ type Analysis struct {
 	P0           bool     `json:"p0"`
 
 	policy Policy
-	// hard marks classes a judge can never remove: classes the request itself
-	// claimed, and classes matched by a structural detector (kind, field, or
-	// money threshold). Only keyword-regex detections are removable.
-	hard map[string]bool
 }
 
+// prerequisite is deprecated advisory metadata: its message is shown to the
+// judge as a class requirement. Its regexes are compiled only so existing
+// configs keep validating; they are never enforced.
 type prerequisite struct {
-	field, message                string
-	text, when, reject, defaultIs *regexp.Regexp
+	message string
 }
 
 func compilePrerequisite(name string, rule prereqDefinition) (prerequisite, error) {
-	p := prerequisite{field: rule.Field, message: rule.Message}
-	if p.field == "" && rule.TextRegex == "" {
-		return p, fmt.Errorf("requires a field or text_regex")
-	}
+	p := prerequisite{message: rule.Message}
 	if p.message == "" {
 		p.message = name
 	}
-	var err error
-	if p.text, err = optionalRegex(rule.TextRegex); err != nil {
-		return p, err
-	}
-	if p.when, err = optionalRegex(rule.WhenRegex); err != nil {
-		return p, err
-	}
-	if p.reject, err = optionalRegex(rule.RejectRegex); err != nil {
-		return p, err
-	}
-	if p.defaultIs, err = optionalRegex(rule.DefaultRegex); err != nil {
-		return p, err
+	for _, pattern := range []string{rule.TextRegex, rule.WhenRegex, rule.RejectRegex, rule.DefaultRegex} {
+		if _, err := optionalRegex(pattern); err != nil {
+			return p, err
+		}
 	}
 	return p, nil
 }
 
-func (p prerequisite) satisfied(e types.Envelope, text string) bool {
-	if p.when != nil && !matches(p.when, text) {
-		return true
-	}
-	if matches(p.reject, text) {
-		return false
-	}
-	if value, exists := fieldValue(e, p.field); exists {
-		if !present(value) || matches(p.reject, evidenceText(value)) {
-			return false
-		}
-		// Conditional text requirements also verify the structured value.
-		return p.when == nil || p.text == nil || matches(p.text, evidenceText(value))
-	}
-	return matches(p.text, text) || matches(p.defaultIs, e.Default)
-}
-
-// Analyze applies enabled detectors, adds enabled claimed classes, and
-// checks each applicable prerequisite once.
+// Analyze collects advisory class hints and the P0 and deadline signals.
 func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
 	text := envelopeText(e)
 	p0 := e.P0 || matches(p.p0, text)
@@ -89,58 +62,17 @@ func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
 		policy:       p,
 	}
 	for _, class := range p.classes {
-		claimed := slices.Contains(e.ClassesClaimed, class.Name)
-		structural := false
-		detected := claimed
+		hinted := slices.Contains(e.ClassesClaimed, class.Name)
 		for _, d := range class.detectors {
-			if d.matches(e, text) {
-				detected = true
-				structural = structural || d.kind != "regex"
-			}
+			hinted = hinted || d.matches(e, text)
 		}
-		if !detected {
-			continue
+		if hinted {
+			a.Classes = append(a.Classes, class.Name)
 		}
-		a.Classes = append(a.Classes, class.Name)
-		if claimed || structural {
-			if a.hard == nil {
-				a.hard = make(map[string]bool)
-			}
-			a.hard[class.Name] = true
-		}
-	}
-	if !p0 && checksDetectedPrerequisites(e) {
-		a.Missing = p.missingPrerequisites(e, text, a.Classes)
 	}
 	return a
 }
 
-func checksDetectedPrerequisites(e types.Envelope) bool {
-	kind := e.EffectiveKind()
-	return kind == types.DefaultKind || kind == "human_gate"
-}
-
 func envelopeText(e types.Envelope) string {
 	return strings.Join([]string{e.Question, e.Default, e.Recommendation}, " ")
-}
-
-func (p Policy) missingPrerequisites(e types.Envelope, text string, classes []string) []string {
-	missing := []string{}
-	checked := make(map[string]bool)
-	for _, class := range p.classes {
-		if !slices.Contains(classes, class.Name) {
-			continue
-		}
-		for _, name := range class.requires {
-			if checked[name] {
-				continue
-			}
-			checked[name] = true
-			rule := p.prereqs[name]
-			if !rule.satisfied(e, text) {
-				missing = append(missing, rule.message)
-			}
-		}
-	}
-	return missing
 }

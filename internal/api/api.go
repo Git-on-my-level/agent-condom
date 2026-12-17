@@ -29,6 +29,14 @@ type Service interface {
 	SetMode(context.Context, string, string) error
 	RetryCallback(context.Context, string) error
 	DropCallback(context.Context, string) error
+	// CannotExecute reopens a closed auto-answer the asker cannot carry out
+	// and sends it to a human. Return ErrConflict when it was not auto-answered.
+	CannotExecute(context.Context, string, string) (types.Escalation, error)
+}
+
+// CannotExecuteRequest says why the asker cannot carry out an auto-answer.
+type CannotExecuteRequest struct {
+	Reason string `json:"reason"`
 }
 
 var (
@@ -67,13 +75,11 @@ type AddRuleRequest struct {
 }
 
 type Report struct {
-	Date                            string                    `json:"date"`
-	IntakeByMode                    map[string]int            `json:"intake_by_mode"`
-	Outcomes                        map[types.ClosedState]int `json:"outcomes"`
-	AutoAnswers                     []types.Escalation        `json:"auto_answers"`
-	ShadowJudged                    int                       `json:"shadow_judged"`
-	ThirdPersonHumanActionGuarded   int                       `json:"third_person_human_action_guarded"`
-	ThirdPersonHumanActionGuarded7d int                       `json:"third_person_human_action_guarded_7d"`
+	Date         string                    `json:"date"`
+	IntakeByMode map[string]int            `json:"intake_by_mode"`
+	Outcomes     map[types.ClosedState]int `json:"outcomes"`
+	AutoAnswers  []types.Escalation        `json:"auto_answers"`
+	ShadowJudged int                       `json:"shadow_judged"`
 }
 
 type ModeRequest struct {

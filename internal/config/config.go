@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -63,6 +64,25 @@ type JudgeConfig struct {
 	Final        types.Outcome `toml:"final" json:"final"`
 	Concurrency  int           `toml:"concurrency" json:"concurrency"`
 	ShadowPerDay int           `toml:"shadow_per_day" json:"shadow_per_day"`
+	// VerifyAutoAnswer is an optional second opinion run only when the
+	// primary judge auto-answers. It may upgrade the outcome to escalate.
+	VerifyAutoAnswer *VerifyConfig `toml:"verify_auto_answer" json:"verify_auto_answer,omitempty"`
+	// ShadowAuditRate samples this fraction (0 to 1) of live auto-answers,
+	// chosen by a hash of the escalation ID, into shadow-audit.jsonl in the
+	// data directory. ShadowAuditCmd, when set, receives each sampled record
+	// as JSON on stdin, asynchronously and best effort.
+	ShadowAuditRate float64  `toml:"shadow_audit_rate" json:"shadow_audit_rate,omitempty"`
+	ShadowAuditCmd  []string `toml:"shadow_audit_cmd" json:"shadow_audit_cmd,omitempty"`
+}
+
+// VerifyConfig runs a verifier command. It reads {"envelope":...,"judged":...}
+// on stdin and prints {"escalate":bool,"reason":"..."}. A failed verifier
+// keeps the auto-answer unless FailClosed is set. Timeout defaults to 60s.
+type VerifyConfig struct {
+	Argv       []string          `toml:"argv" json:"argv"`
+	Env        map[string]string `toml:"env" json:"env,omitempty"`
+	Timeout    string            `toml:"timeout" json:"timeout,omitempty"`
+	FailClosed bool              `toml:"fail_closed" json:"fail_closed,omitempty"`
 }
 
 // JudgeOverride replaces declared settings for one project. A nil Chain
@@ -115,6 +135,10 @@ type ChannelConfig struct {
 	// StaleChain is the ordered fallback used when StaleAfter elapses.
 	StaleChain []string       `toml:"stale_chain" json:"stale_chain,omitempty"`
 	Options    map[string]any `toml:"options" json:"options,omitempty"`
+	// MinHumanTTL (Go duration) is the least time a human gets to answer on
+	// this channel, whatever the agent's deadline. It defaults to 24h for
+	// the async "anx" driver and to none elsewhere; "0s" disables it.
+	MinHumanTTL string `toml:"min_human_ttl" json:"min_human_ttl,omitempty"`
 }
 
 // ClassConfig defines a reserved class. Enabled defaults to the inherited
@@ -150,11 +174,19 @@ type PrereqConfig struct {
 // ProjectConfig combines a policy pack with project-specific policy, routing,
 // templates, and judge settings.
 type ProjectConfig struct {
-	Extends           string                  `toml:"extends" json:"extends,omitempty"`
-	Mode              string                  `toml:"mode" json:"mode,omitempty"`
-	Prompt            string                  `toml:"prompt" json:"prompt,omitempty"`
-	PacketTemplate    string                  `toml:"packet_template" json:"packet_template,omitempty"`
-	PrecedentsCmd     []string                `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	Extends        string   `toml:"extends" json:"extends,omitempty"`
+	Mode           string   `toml:"mode" json:"mode,omitempty"`
+	Prompt         string   `toml:"prompt" json:"prompt,omitempty"`
+	PacketTemplate string   `toml:"packet_template" json:"packet_template,omitempty"`
+	PrecedentsCmd  []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	// OverridesFile and OverridesCmd supply human-labelled corrections
+	// (JSONL records, such as the cannot_execute records in the data
+	// directory's overrides.jsonl) to the judge prompt as {{.Overrides}}.
+	OverridesFile string   `toml:"overrides_file" json:"overrides_file,omitempty"`
+	OverridesCmd  []string `toml:"overrides_cmd" json:"overrides_cmd,omitempty"`
+	// MinHumanTTL (Go duration) is the least time an escalation stays open
+	// for a human. The envelope deadline is only the agent's wait. Default 24h.
+	MinHumanTTL       string                  `toml:"min_human_ttl" json:"min_human_ttl,omitempty"`
 	Precedents        []StaticPrecedent       `toml:"precedent" json:"precedents,omitempty"`
 	Routes            []Route                 `toml:"route" json:"routes"`
 	Classes           map[string]ClassConfig  `toml:"class" json:"classes,omitempty"`
@@ -185,6 +217,37 @@ type Route struct {
 	P0      *bool         `toml:"p0" json:"p0,omitempty"`
 	Judge   *bool         `toml:"judge" json:"judge,omitempty"`
 	Chain   []string      `toml:"chain" json:"chain"`
+}
+
+// DefaultMinHumanTTL is the least time a human gets to answer an escalation.
+const DefaultMinHumanTTL = 24 * time.Hour
+
+// HumanTTL returns the channel's minimum human answer window.
+func (c ChannelConfig) HumanTTL() time.Duration {
+	if c.MinHumanTTL == "" {
+		if c.Driver == "anx" {
+			return DefaultMinHumanTTL
+		}
+		return 0
+	}
+	return parseTTL(c.MinHumanTTL)
+}
+
+// HumanTTL returns the project's minimum escalation lifetime.
+func (p ProjectConfig) HumanTTL() time.Duration {
+	if p.MinHumanTTL == "" {
+		return DefaultMinHumanTTL
+	}
+	return parseTTL(p.MinHumanTTL)
+}
+
+// parseTTL treats an invalid value as zero; Validate rejects it on load.
+func parseTTL(value string) time.Duration {
+	d, err := time.ParseDuration(value)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }
 
 // LoadNode reads node.toml, applies defaults, and expands ~/ paths.

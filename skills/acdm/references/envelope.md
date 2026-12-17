@@ -34,9 +34,7 @@ Kinds are free strings. Packs and policy decide what they mean. Use the kind the
 
 ## Evidence keys
 
-Builtin packs read these keys from `evidence`. Custom keys are kept, but the builtin packs do not check them.
-
-Prerequisites look in `evidence` first. `recommendation` falls back to the top-level field, and `links` falls back to `subject.url`.
+The judge reads `evidence` along with the question. No key is required by a regex check: a missing key leads to a bounce only when the judge decides a human could not answer without it. These keys make asks easy to decide.
 
 | Key | Type | Read by | Must contain |
 | --- | --- | --- | --- |
@@ -45,22 +43,12 @@ Prerequisites look in `evidence` first. `recommendation` falls back to the top-l
 | `cost` | string | spend | A USD amount such as `$120/day` or `$1,500 one-time`. Give per day for recurring spend. |
 | `blast_radius` | string | spend | The blast radius and the rollback. Words such as "rollback", "revert", "kill switch", "reversible", "impact" or "affects". |
 | `command` | string | access | The exact command, in backticks (at least 4 characters), or a `$` prompt line, or a line indented four spaces, or a `gcloud`, `gh`, `kubectl`, `terraform` or `aws` command. |
-| `deny_test` | string | access | Evidence that what should stay denied stays denied: "denied", "stays denied", "403", "negative test", "cannot read". |
+| `deny_test` | string | access | What stays denied after the change. |
 | `renders` | string or list | user_visible | Screenshots or recordings: words such as "screenshot", "render", "recording", or a `.png`, `.jpg`, `.gif`, `.webp`, `.mp4` or `.mov` reference. |
 
-Pack classes and their requirements in the builtin packs:
+The builtin `swe-ops` classes are `spend`, `deletion`, `access`, `customer_comms`, `user_visible` and `human_only`; `minimal` and `homelab` keep keyword detectors as hints. After a bounce, `judged.missing` says what the judge needs.
 
-| Pack | Class | Detects | Requires |
-| --- | --- | --- | --- |
-| `minimal` | `destructive`, `credentials`, `spend` | Keyword and amount patterns | Nothing extra |
-| `swe-ops` | `spend` | Money thresholds (over $50/day recurring or $500 one-time), purchases, commitments | `recommendation`, `links`, `cost`, `blast_radius` |
-| `swe-ops` | `deletion` | Delete, purge, drop or wipe on data, tables, backups, records | `recommendation`, `links` |
-| `swe-ops` | `access` | IAM, credentials, secrets, keys, tokens, sudo, workflow files, branch protection | `recommendation`, `links`, `command`, `deny_test` |
-| `swe-ops` | `customer_comms` | Messages or notices to customers, users, the community | `recommendation`, `links` |
-| `swe-ops` | `user_visible` | UI, UX, onboarding, paywall, pricing, rollout to users | `recommendation`, `links`, `renders` |
-| `homelab` | `sudo_system`, `network_firewall`, `purchase`, `data_loss` | sudo or service changes, firewall or port changes, purchases, destructive data ops | Nothing extra |
-
-Prerequisite messages tell you what is missing. Read them in `judged.missing` after a bounce.
+If an auto-answer asks you to do something you cannot do yourself (sign in to a web console, complete an OAuth login), run `acdm cannot-execute <id> --reason "..."`. The ask goes to a human, and the correction teaches the judge.
 
 ## Idempotency and supersedes
 

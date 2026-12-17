@@ -55,9 +55,16 @@ func (s *Store) GetEscalation(ctx context.Context, id string) (types.Escalation,
 	return scanEscalation(s.db.QueryRowContext(ctx, "SELECT "+escalationColumns+" FROM escalations WHERE id=?", id))
 }
 
-// CreateOrGetEscalation captures the mode override and supersedes the old head
-// in the same transaction as intake. Retries only read the existing receipt.
+// CreateOrGetEscalation intakes with the default minimum human TTL.
 func (s *Store) CreateOrGetEscalation(ctx context.Context, envelope types.Envelope, configuredMode string) (IntakeResult, error) {
+	return s.CreateOrGetEscalationTTL(ctx, envelope, configuredMode, config.DefaultMinHumanTTL)
+}
+
+// CreateOrGetEscalationTTL captures the mode override and supersedes the old
+// head in the same transaction as intake. Retries only read the existing
+// receipt. The envelope deadline is the agent's advisory wait, never the
+// human's: the escalation expires no sooner than minHumanTTL after intake.
+func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Envelope, configuredMode string, minHumanTTL time.Duration) (IntakeResult, error) {
 	if err := envelope.Validate(); err != nil {
 		return IntakeResult{}, err
 	}
@@ -105,6 +112,9 @@ func (s *Store) CreateOrGetEscalation(ctx context.Context, envelope types.Envelo
 		expiry := now.Add(7 * 24 * time.Hour)
 		if envelope.Deadline != nil {
 			expiry = envelope.Deadline.Add(24 * time.Hour)
+		}
+		if floor := now.Add(minHumanTTL); expiry.Before(floor) {
+			expiry = floor
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO escalations
 			(id,idempotency_key,project,mode,envelope_json,canonical_hash,state,created_at,updated_at,
@@ -179,16 +189,21 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 		body, now, now, id))
 }
 
-// GuardSavedAutoAnswer replaces a pending draft saved before the guard ran.
-func (s *Store) GuardSavedAutoAnswer(ctx context.Context, id string, judged types.Judged) error {
-	body, err := json.Marshal(judged)
-	if err != nil {
-		return err
+// ExtendExpiry moves an open escalation's expiry to until when that is later.
+func (s *Store) ExtendExpiry(ctx context.Context, id string, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE escalations SET expires_at=?
+		WHERE id=? AND state<>'closed' AND expires_at<?`, stamp(until), id, stamp(until))
+	return err
+}
+
+// ExpiresAt returns the escalation's current expiry.
+func (s *Store) ExpiresAt(ctx context.Context, id string) (time.Time, error) {
+	var at scannedTime
+	err := s.db.QueryRowContext(ctx, "SELECT expires_at FROM escalations WHERE id=?", id).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
 	}
-	now := stamp(s.clock.Now())
-	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
-		SET judged_json=?, judged_at=?, updated_at=? WHERE id=? AND state='received'
-		AND json_extract(judged_json,'$.outcome')='auto_answer'`, body, now, now, id))
+	return at.time(), err
 }
 
 func (s *Store) StartRouting(ctx context.Context, id string) error {
@@ -402,4 +417,54 @@ func autoPrecedentText(e types.Escalation, answer Resolution) string {
 	return fmt.Sprintf("Context, not a standing rule: on %s%s, asked %q, %s decided %q. "+
 		"Use it only for the same kind of request under the same circumstances; a time-bound or situational answer does not carry over.",
 		e.ID, topic, question, by, decision)
+}
+
+// ErrNotAutoAnswered rejects reopening an escalation that was not closed
+// by an auto-answer.
+var ErrNotAutoAnswered = errors.New("escalation was not auto-answered")
+
+// ReopenForHuman turns a closed auto-answer the asker cannot execute into an
+// open escalation with a saved escalate judgment, so the next tick routes it
+// straight to a human without judging it again. The earlier closed callback
+// is retired so the human's answer can wake the asker.
+func (s *Store) ReopenForHuman(ctx context.Context, id, reason string, minHumanTTL time.Duration) (types.Escalation, error) {
+	var result types.Escalation
+	err := transact(ctx, s.db, func(tx *sql.Tx) error {
+		e, err := getEscalation(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if e.Closed == nil || e.Closed.State != types.ClosedAutoAnswered || e.Judged == nil {
+			return ErrNotAutoAnswered
+		}
+		judged := *e.Judged
+		judged.Outcome = types.OutcomeEscalate
+		judged.Guard = "cannot_execute: " + reason
+		if judged.Decision == "" {
+			judged.Decision = e.Closed.Text
+		}
+		body, err := json.Marshal(judged)
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `UPDATE escalations SET state='received', closed_json=NULL,
+			closed_at=NULL, judged_json=?, updated_at=?,
+			expires_at=CASE WHEN expires_at<? THEN ? ELSE expires_at END
+			WHERE id=? AND state='closed'`,
+			body, stamp(now), stamp(now.Add(minHumanTTL)), stamp(now.Add(minHumanTTL)), id); err != nil {
+			return err
+		}
+		closedID := id + ":" + string(types.CallbackPhaseClosed)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM callbacks WHERE callback_id=? AND status='pending'", closedID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE callbacks SET callback_id=? WHERE callback_id=?",
+			closedID+":auto_answer", closedID); err != nil {
+			return err
+		}
+		result, err = getEscalation(ctx, tx, id)
+		return err
+	})
+	return result, err
 }

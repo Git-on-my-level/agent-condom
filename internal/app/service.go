@@ -120,6 +120,14 @@ func (s service) DropCallback(ctx context.Context, id string) error {
 	return apiError(s.db.DropCallback(ctx, id))
 }
 
+func (s service) CannotExecute(ctx context.Context, id, reason string) (types.Escalation, error) {
+	result, err := s.engine.CannotExecute(ctx, id, reason)
+	if errors.Is(err, store.ErrNotAutoAnswered) {
+		return types.Escalation{}, fmt.Errorf("%w: %w", api.ErrConflict, err)
+	}
+	return result, apiError(err)
+}
+
 func (s service) validateProject(project string) error {
 	if _, ok := s.cfg.Projects[project]; !ok && project != "default" {
 		return fmt.Errorf("%w: %w: %q", api.ErrInvalid, engine.ErrUnknownProject, project)

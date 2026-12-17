@@ -267,8 +267,10 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	if req.Envelope.P0 {
 		args = append(args, "--priority", "p0")
 	}
-	if req.Envelope.Deadline != nil {
-		args = append(args, "--by", req.Envelope.Deadline.Format(time.RFC3339))
+	// The envelope deadline is the agent's wait; the human's window is
+	// HumanBy, clamped by the home's router to the channel's min_human_ttl.
+	if by := cmp.Or(req.HumanBy, req.Envelope.Deadline); by != nil {
+		args = append(args, "--by", by.Format(time.RFC3339))
 	}
 	subject := cmp.Or(req.Envelope.SubjectRef, option(req.Envelope.Evidence, "subject_ref"))
 	if subject == "" && req.Envelope.Subject != nil && strings.HasPrefix(req.Envelope.Subject.Key, "card:") {
