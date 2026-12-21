@@ -48,11 +48,12 @@ type DeliverRequest struct {
 	HumanBy *time.Time `json:"human_by,omitempty"`
 }
 
-// DeliverResponse reports either DeliveryDelivered or DeliveryDeferred.
+// DeliverResponse reports DeliveryDelivered, DeliveryDeferred or DeliverySettled.
 type DeliverResponse struct {
-	Status DeliveryStatus `json:"status"`
-	Handle string         `json:"handle,omitempty"`
-	URL    string         `json:"url,omitempty"`
+	DeferredBy string         `json:"deferred_by,omitempty"`
+	Status     DeliveryStatus `json:"status"`
+	Handle     string         `json:"handle,omitempty"`
+	URL        string         `json:"url,omitempty"`
 }
 
 // FindRequest looks up a delivery by its stable ID.

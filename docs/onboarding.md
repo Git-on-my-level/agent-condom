@@ -502,6 +502,8 @@ The output embeds the absolute path of the `acdm` binary you ran, and
 tools to use. If you later move or reinstall acdm, rerun it and update the
 config.
 
+Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report --json`.
+
 The MCP server exposes `acdm_ask`, `acdm_status` and `acdm_withdraw`. It
 deliberately has no inbox or resolve tool. Askers must never run `acdm inbox`
 or `acdm resolve`, because the answer token is visible there.

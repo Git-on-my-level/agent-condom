@@ -149,7 +149,20 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 			ch := strings.TrimPrefix(a.ID, "breaker:")
 			subjects := make([]string, 0, len(a.ObjectIDs))
 			var sample types.Escalation
+			var dailyLimit bool
+			causes := map[string]int{}
 			for i, escID := range a.ObjectIDs {
+				if e.opts.Config.Channels[ch].Driver == "anx" {
+					switch e.deferredBy[escID] {
+					case "max_open":
+						causes["anx inbox list --status open reached max_open"]++
+					case "max_per_24h":
+						dailyLimit = true
+						causes["24h delivery budget reached max_per_24h"]++
+					default:
+						causes["channel capacity"]++
+					}
+				}
 				item, err := e.db.GetEscalation(ctx, escID)
 				if err != nil {
 					subjects = append(subjects, escID)
@@ -169,6 +182,22 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 				Condition: a.Condition,
 				Packet:    sample,
 				Error:     fmt.Sprintf("channel %s at capacity; waiting (%d): %s", ch, len(a.ObjectIDs), strings.Join(subjects, ", ")),
+			}
+			if len(causes) > 0 {
+				var reasons []string
+				for cause, n := range causes {
+					reasons = append(reasons, fmt.Sprintf("%s (%d)", cause, n))
+				}
+				sort.Strings(reasons)
+				if dailyLimit {
+					ids, err := e.db.RecentSendIDs(ctx, ch, e.opts.Clock.Now().Add(-24*time.Hour))
+					if err != nil {
+						all = errors.Join(all, err)
+					} else if len(ids) > 0 {
+						reasons = append(reasons, "Local deliveries counted in 24h: "+strings.Join(ids, ", "))
+					}
+				}
+				alert.Error = fmt.Sprintf("channel %s held anx ask before sending. %s. Waiting (%d): %s", ch, strings.Join(reasons, ", "), len(subjects), strings.Join(subjects, ", "))
 			}
 			if a.LastAlertAt != nil {
 				alert.ID += ":" + a.LastAlertAt.Format(time.RFC3339Nano)

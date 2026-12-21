@@ -36,8 +36,8 @@ func (s service) Get(ctx context.Context, id string) (types.Escalation, error) {
 	return result, apiError(err)
 }
 
-func (s service) Withdraw(ctx context.Context, id string) error {
-	_, err := s.engine.Withdraw(ctx, id)
+func (s service) Withdraw(ctx context.Context, id, reason string) error {
+	_, err := s.engine.WithdrawWithReason(ctx, id, reason)
 	return apiError(err)
 }
 

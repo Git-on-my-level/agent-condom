@@ -133,7 +133,7 @@ func (r *Router) route(ctx context.Context, work Work) (Result, error) {
 	}
 	delivery := &work.Delivery
 	now := r.clock.Now()
-	if delivery.Status == types.DeliveryDelivered || delivery.Status == types.DeliveryWithdrawn ||
+	if delivery.Status == types.DeliverySettled || delivery.Status == types.DeliveryDelivered || delivery.Status == types.DeliveryWithdrawn ||
 		delivery.Status == types.DeliveryDismissed || (delivery.NextRetryAt != nil && now.Before(*delivery.NextRetryAt)) {
 		return Result{Work: work}, nil
 	}
@@ -183,7 +183,7 @@ func (r *Router) advance(ctx context.Context, work *Work, ch config.ChannelConfi
 	var existing string
 	if !remote {
 		var err error
-		var deferred bool
+		var deferred string
 		existing, deferred, err = r.admit(ctx, work.Escalation.Envelope, *del, ch, d)
 		if err != nil {
 			var readErr admissionStoreError
@@ -192,7 +192,7 @@ func (r *Router) advance(ctx context.Context, work *Work, ch config.ChannelConfi
 			}
 			return r.retry(ctx, work, err, true)
 		}
-		if deferred {
+		if deferred != "" {
 			return r.deferDelivery(ctx, work)
 		}
 	}
@@ -228,6 +228,9 @@ func (r *Router) advance(ctx context.Context, work *Work, ch config.ChannelConfi
 	}
 	out, err := d.Deliver(ctx, req)
 	switch {
+	case err == nil && out.Status == types.DeliverySettled:
+		del.Status = out.Status
+		return r.save(ctx, work)
 	case errors.Is(err, types.ErrUncertain), err == nil && (out.Status != types.DeliveryDeferred &&
 		(out.Status != types.DeliveryDelivered || out.Handle == "")):
 		del.Status = types.DeliveryUncertain

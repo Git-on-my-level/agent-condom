@@ -83,7 +83,11 @@ func (c *Client) Get(ctx context.Context, id string, wait time.Duration) (types.
 }
 
 func (c *Client) Withdraw(ctx context.Context, id string) error {
-	return c.action(ctx, "/v1/escalations/"+url.PathEscape(id)+"/withdraw", nil)
+	return c.WithdrawWithReason(ctx, id, "")
+}
+
+func (c *Client) WithdrawWithReason(ctx context.Context, id, reason string) error {
+	return c.action(ctx, "/v1/escalations/"+url.PathEscape(id)+"/withdraw", WithdrawRequest{Reason: reason})
 }
 
 func (c *Client) CannotExecute(ctx context.Context, id, reason string) (types.Escalation, error) {

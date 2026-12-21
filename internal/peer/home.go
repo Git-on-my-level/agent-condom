@@ -171,7 +171,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 			return empty, types.ErrPermanent
 		}
 		switch prior.Result.Status {
-		case types.DeliveryDelivered:
+		case types.DeliveryDelivered, types.DeliverySettled:
 			return prior.Result, nil
 		case types.DeliveryWithdrawn:
 			return empty, types.ErrPermanent
@@ -218,7 +218,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 			return empty, err
 		}
 		if sent+countRemoteSends(receipts, d.home.node, since, req.DeliveryID) >= cfg.MaxPer24H {
-			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+			return types.DeliverResponse{Status: types.DeliveryDeferred, DeferredBy: "max_per_24h"}, nil
 		}
 	}
 	if !req.Notification && cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
@@ -227,7 +227,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 			return empty, err
 		}
 		if count.Open >= cfg.MaxOpen {
-			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+			return types.DeliverResponse{Status: types.DeliveryDeferred, DeferredBy: "max_open"}, nil
 		}
 	}
 	var hash string
@@ -275,7 +275,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		} else {
 			delete(receipts, req.DeliveryID)
 		}
-	case out.Status == types.DeliveryDelivered && out.Handle != "":
+	case out.Status == types.DeliverySettled, out.Status == types.DeliveryDelivered && out.Handle != "":
 		receipt.Result = out
 		receipts[req.DeliveryID] = receipt
 	default:

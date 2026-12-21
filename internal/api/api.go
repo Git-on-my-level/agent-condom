@@ -16,7 +16,7 @@ const MaxWait = 25 * time.Second
 type Service interface {
 	Submit(context.Context, types.Envelope) (escalation types.Escalation, created bool, err error)
 	Get(context.Context, string) (types.Escalation, error)
-	Withdraw(context.Context, string) error
+	Withdraw(context.Context, string, string) error
 	// Decide verifies the token against an eligible delivery for this escalation
 	// and applies the first answer and optional precedent atomically. Return
 	// ErrForbidden for a credential mismatch, including an unknown delivery.
@@ -32,6 +32,10 @@ type Service interface {
 	// CannotExecute reopens a closed auto-answer the asker cannot carry out
 	// and sends it to a human. Return ErrConflict when it was not auto-answered.
 	CannotExecute(context.Context, string, string) (types.Escalation, error)
+}
+
+type WithdrawRequest struct {
+	Reason string `json:"reason,omitempty"`
 }
 
 // CannotExecuteRequest says why the asker cannot carry out an auto-answer.
@@ -78,6 +82,7 @@ type Report struct {
 	Date         string                    `json:"date"`
 	IntakeByMode map[string]int            `json:"intake_by_mode"`
 	Outcomes     map[types.ClosedState]int `json:"outcomes"`
+	Withdrawals  map[string]string         `json:"withdrawals,omitempty"`
 	AutoAnswers  []types.Escalation        `json:"auto_answers"`
 	ShadowJudged int                       `json:"shadow_judged"`
 }

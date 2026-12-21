@@ -26,6 +26,8 @@ func NewANXDriver(runner CommandRunner, timeout time.Duration) *ANXDriver {
 	return &ANXDriver{cmd: newCommand([]string{"anx", "--json"}, runner, timeout)}
 }
 
+var errANXConflict = errors.New("ANX write settled elsewhere")
+
 func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, args ...string) error {
 	var scoped []string
 	if workspace := option(options, "workspace"); workspace != "" {
@@ -55,11 +57,15 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 		return invalidResponse(anxVerb(args))
 	}
 	if !*response.OK {
-		if len(args) >= 3 && args[0] == "ask" && args[1] == "withdraw" &&
-			response.Error.Code == "conflict" &&
-			strings.TrimSpace(response.Error.Message) == "human attention request is already resolved" {
-			log.Printf("acdm: anx ask withdraw %q: already resolved elsewhere", args[2])
-			return nil
+		// Structured write conflicts supersede retryable and write_sent.
+		if response.Error.Code == "conflict" {
+			switch {
+			case len(args) >= 3 && args[0] == "ask" && args[1] == "withdraw":
+				log.Printf("acdm: anx ask withdraw %q: already resolved elsewhere (conflict)", args[2])
+				return nil
+			case anxVerb(args) == "deliver", args[0] == "reply":
+				return errANXConflict
+			}
 		}
 		detail := strings.TrimSpace(response.Error.Code)
 		if msg := strings.TrimSpace(response.Error.Message); msg != "" {
@@ -285,6 +291,10 @@ func (d *ANXDriver) Deliver(ctx context.Context, req types.DeliverRequest) (type
 	args = append(args, "--", b.title)
 	var result anxItem
 	if err := d.call(ctx, options, &result, args...); err != nil {
+		if errors.Is(err, errANXConflict) {
+			log.Printf("acdm: anx ask %q: conflict, settled elsewhere", req.DeliveryID)
+			return types.DeliverResponse{Status: types.DeliverySettled}, nil
+		}
 		return types.DeliverResponse{}, err
 	}
 	if result.ID == "" {

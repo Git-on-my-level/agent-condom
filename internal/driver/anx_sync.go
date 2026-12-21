@@ -172,6 +172,10 @@ func (d *ANXDriver) Reconcile(ctx context.Context, delivery types.Delivery, e ty
 				return types.PollResult{}, nil
 			}
 			if err := d.call(ctx, d.options, nil, "reply", out.Thread.Ref, evidence, "--resolve"); err != nil {
+				if errors.Is(err, errANXConflict) {
+					log.Printf("acdm: anx reply %q: conflict, settled elsewhere", delivery.DeliveryID)
+					return types.PollResult{ExternalClosure: "ANX reply conflict, settled elsewhere"}, nil
+				}
 				return types.PollResult{}, err
 			}
 		}

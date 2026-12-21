@@ -105,7 +105,17 @@ func NewHandler(service Service) http.Handler {
 	}
 	mux.HandleFunc("POST /v1/escalations", h.submit)
 	mux.HandleFunc("GET /v1/escalations/{id}", h.get)
-	mux.HandleFunc("POST /v1/escalations/{id}/withdraw", action(service.Withdraw))
+	mux.HandleFunc("POST /v1/escalations/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
+		var req WithdrawRequest
+		if r.ContentLength != 0 {
+			if err := decode(w, r, &req); err != nil {
+				respond(w, 0, nil, err)
+				return
+			}
+		}
+		err := service.Withdraw(r.Context(), r.PathValue("id"), req.Reason)
+		respond(w, http.StatusOK, Health{OK: true}, err)
+	})
 	mux.HandleFunc("POST /v1/escalations/{id}/cannot-execute", h.cannotExecute)
 	mux.HandleFunc("POST /v1/decide", h.decide)
 	mux.HandleFunc("GET /v1/rules", func(w http.ResponseWriter, r *http.Request) {

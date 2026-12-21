@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -23,6 +24,7 @@ type Evaluator interface {
 }
 
 type Snapshot struct {
+	Guard   string        `json:"guard,omitempty"`
 	Outcome types.Outcome `json:"outcome"`
 	Urgency types.Urgency `json:"urgency,omitempty"`
 	Route   string        `json:"route,omitempty"`
@@ -40,6 +42,7 @@ type Delta struct {
 // Matrix categories are independent. A bounce-to-auto-answer change, for
 // example, is both a leak and a bounce delta.
 type Matrix struct {
+	Overrides           []Delta `json:"guard_overrides,omitempty"`
 	Evaluated           int     `json:"evaluated"`
 	RoutesCompared      int     `json:"routes_compared"`
 	Leaks               []Delta `json:"leaks"`
@@ -123,8 +126,8 @@ func (matrix *Matrix) read(ctx context.Context, path string, evaluator Evaluator
 		delta := Delta{
 			File: filepath.Base(path), Line: line, Project: baseline.Envelope.Project,
 			IdempotencyKey: baseline.Envelope.IdempotencyKey,
-			Baseline:       Snapshot{Outcome: baseline.Decision, Urgency: baseline.Urgency},
-			Candidate:      Snapshot{Outcome: judged.Outcome, Urgency: judged.Urgency, Route: route},
+			Baseline:       Snapshot{Guard: recordedGuard(baseline), Outcome: baseline.Decision, Urgency: baseline.Urgency},
+			Candidate:      Snapshot{Guard: judged.Override(), Outcome: judged.Outcome, Urgency: judged.Urgency, Route: route},
 		}
 		if baseline.Route != nil {
 			delta.Baseline.Route = *baseline.Route
@@ -135,6 +138,25 @@ func (matrix *Matrix) read(ctx context.Context, path string, evaluator Evaluator
 		return fmt.Errorf("%s:%d: %w", path, line+1, err)
 	}
 	return ctx.Err()
+}
+
+// Older receipts saved the raw and final decisions but omitted the guard.
+func recordedGuard(entry types.CorpusEntry) string {
+	if entry.Guard != "" {
+		return entry.Guard
+	}
+	var raw types.JudgeOutput
+	if json.Unmarshal(entry.JudgeRaw, &raw) != nil || !validOutcome(raw.Outcome) || raw.Outcome == entry.Decision {
+		return ""
+	}
+	name := "legacy override of " + string(raw.Outcome)
+	if raw.Outcome == types.OutcomeEscalate && entry.Decision == types.OutcomeBounce && len(entry.Missing) > 0 {
+		name = "reserved-class request lacks prerequisites"
+	}
+	if len(entry.Classes) > 0 {
+		name += " (class " + strings.Join(entry.Classes, ", ") + ")"
+	}
+	return name
 }
 
 func validOutcome(outcome types.Outcome) bool {
@@ -148,6 +170,9 @@ func validOutcome(outcome types.Outcome) bool {
 func (matrix *Matrix) compare(delta Delta, routeKnown bool) {
 	matrix.Evaluated++
 	before, after := delta.Baseline, delta.Candidate
+	if before.Guard != "" || after.Guard != "" {
+		matrix.Overrides = append(matrix.Overrides, delta)
+	}
 	if before.Outcome != types.OutcomeAutoAnswer && after.Outcome == types.OutcomeAutoAnswer {
 		matrix.Leaks = append(matrix.Leaks, delta)
 	}
@@ -185,6 +210,7 @@ func (matrix Matrix) RenderTable(w io.Writer) error {
 		label string
 		delta []Delta
 	}{
+		{"GUARD OVERRIDES", matrix.Overrides},
 		{"LEAKS", matrix.Leaks},
 		{"NOISE DELTA", matrix.NoiseDelta},
 		{"BOUNCE DELTA", matrix.BounceDelta},
@@ -210,6 +236,9 @@ func describe(value Snapshot) string {
 	}
 	if value.Route != "" {
 		label += " via " + strconv.Quote(value.Route)
+	}
+	if value.Guard != "" {
+		label += " guard " + strconv.Quote(value.Guard)
 	}
 	return label
 }

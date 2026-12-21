@@ -93,6 +93,8 @@ The asker then branches on the exit code of `acdm ask`:
 | `4` | Still pending | Keep working on something reversible, then `acdm await <id>` |
 | `6` | Shadowed: the project is in shadow mode | Proceed as if acdm were absent and ask your human the usual way |
 
+Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report --json`.
+
 Exit `5` (node unreachable) and `1` (withdrawn, expired or undeliverable) are also possible. SPEC.md has the full list.
 
 ## Who answers?

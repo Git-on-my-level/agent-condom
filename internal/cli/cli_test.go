@@ -238,7 +238,7 @@ func (s *mcpService) Get(_ context.Context, _ string) (types.Escalation, error) 
 	return s.current, nil
 }
 
-func (s *mcpService) Withdraw(_ context.Context, id string) error {
+func (s *mcpService) Withdraw(_ context.Context, id, reason string) error {
 	s.withdrawn = id
 	return nil
 }

@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -76,6 +77,18 @@ type Judged struct {
 	PrecedentsCited []string        `json:"precedents_cited,omitempty"`
 }
 
+// Override describes a guard that changed a valid judge outcome.
+func (j Judged) Override() string {
+	if j.Guard == "" || j.JudgeOutcome == "" || j.JudgeOutcome == j.Outcome {
+		return ""
+	}
+	label := j.Guard
+	if len(j.Classes) > 0 {
+		label += " (class " + strings.Join(j.Classes, ", ") + ")"
+	}
+	return label
+}
+
 // EscalationState is the owner node's persisted lifecycle state.
 type EscalationState string
 
@@ -132,6 +145,7 @@ type Escalation struct {
 type DeliveryStatus string
 
 const (
+	DeliverySettled   DeliveryStatus = "settled"
 	DeliveryPending   DeliveryStatus = "pending"
 	DeliveryDelivered DeliveryStatus = "delivered"
 	DeliveryDeferred  DeliveryStatus = "deferred"
@@ -244,6 +258,7 @@ type AlertRecord struct {
 // CorpusEntry is one JSONL record used for reporting and deterministic replay.
 // Decision is the guarded outcome. Answer text is recorded in Judged.Decision.
 type CorpusEntry struct {
+	Guard          string          `json:"guard,omitempty"`
 	Route          *string         `json:"route,omitempty"` // Nil in receipts without a known route.
 	EvaluatedAt    *time.Time      `json:"evaluated_at,omitempty"`
 	Envelope       Envelope        `json:"envelope"`

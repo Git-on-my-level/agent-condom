@@ -87,3 +87,27 @@ func TestANXIssueRef(t *testing.T) {
 		}
 	}
 }
+
+func TestANXWriteConflictOnly(t *testing.T) {
+	d := NewANXDriver(func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
+		switch {
+		case args[0] == "gh":
+			return []byte(`{"state":"MERGED","url":"https://github.com/org/repo/pull/1"}`), nil
+		case args[2] == "thread":
+			return []byte(`{"ok":true,"result":{"thread":{"ref":"t","open_inbox_item_id":"i"},"entries":[{"kind":"proposal","id":"ev_1","status":"open","inbox_item_id":"i","details":"acdm delivery_id: d1"}]}}`), nil
+		default:
+			return []byte(`{"ok":false,"error":{"code":"conflict","message":"another path won","retryable":true}}`), nil
+		}
+	}, time.Second)
+	ctx := t.Context()
+	if err := d.Withdraw(ctx, types.WithdrawRequest{Handle: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OpenCount(ctx, types.OpenCountRequest{}); err == nil {
+		t.Fatal("read conflict swallowed")
+	}
+	result, err := d.Reconcile(ctx, types.Delivery{Handle: "event:ev_1", DeliveryID: "d1"}, types.Envelope{SubjectKey: "github:pr:org/repo#1"}, false)
+	if err != nil || result.ExternalClosure != "ANX reply conflict, settled elsewhere" {
+		t.Fatal(result, err)
+	}
+}

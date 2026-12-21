@@ -95,3 +95,11 @@ func TestANXBinaryBrief(t *testing.T) {
 		t.Fatalf("title cut inside a word: %q", got)
 	}
 }
+
+func TestANXOverrideBrief(t *testing.T) {
+	j := types.Judged{JudgeOutcome: types.OutcomeAutoAnswer, Outcome: types.OutcomeEscalate, Guard: "verify_auto_answer", Classes: []string{"example"}, Reasoning: "Covered by precedent", Urgency: types.UrgencyAsync}
+	b := briefFor(types.Envelope{Question: "Proceed?"}, j)
+	if !strings.Contains(b.why, "verify_auto_answer (class example)") || !strings.Contains(b.why, j.Reasoning) || strings.Contains(b.impact, "On hold") {
+		t.Fatal(b)
+	}
+}

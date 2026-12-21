@@ -12,6 +12,7 @@ type DailyReport struct {
 	Date         string                    `json:"date"`
 	IntakeByMode map[string]int            `json:"intake_by_mode"`
 	Outcomes     map[types.ClosedState]int `json:"outcomes"`
+	Withdrawals  map[string]string         `json:"withdrawals,omitempty"`
 	AutoAnswers  []types.Escalation        `json:"auto_answers"`
 	ShadowJudged int                       `json:"shadow_judged"`
 }
@@ -53,6 +54,12 @@ func (s *Store) Report(ctx context.Context, date time.Time) (DailyReport, error)
 		}
 		for _, e := range closed {
 			r.Outcomes[e.Closed.State]++
+			if e.Closed.State == types.ClosedWithdrawn {
+				if r.Withdrawals == nil {
+					r.Withdrawals = make(map[string]string)
+				}
+				r.Withdrawals[e.ID] = e.Closed.Reason
+			}
 			if e.Closed.State == types.ClosedAutoAnswered {
 				r.AutoAnswers = append(r.AutoAnswers, e)
 			}

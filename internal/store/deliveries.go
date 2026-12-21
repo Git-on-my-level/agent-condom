@@ -71,12 +71,27 @@ func (s *Store) HandleInUse(ctx context.Context, channel, handle, excludeDeliver
 	return inUse, err
 }
 
-func (s *Store) SentSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM deliveries d
+// Keep alert attribution on the same rolling window and statuses as admission.
+const recentSends = ` FROM deliveries d
 		LEFT JOIN delivery_sends s ON s.delivery_id=d.delivery_id
 		WHERE d.channel=? AND d.delivery_id<>? AND coalesce(s.started_at,d.created_at)>=?
-		AND (d.status IN ('pending','uncertain','delivered','dismissed') OR d.handle<>'')`,
+		AND (d.status IN ('pending','uncertain','delivered','dismissed') OR d.handle<>'')`
+
+func (s *Store) RecentSendIDs(ctx context.Context, channel string, since time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT d.delivery_id"+recentSends+" ORDER BY d.rowid", channel, "", stamp(since))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(row scanner) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	})
+}
+
+func (s *Store) SentSince(ctx context.Context, channel string, since time.Time, excludeDeliveryID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*)`+recentSends,
 		channel, excludeDeliveryID, stamp(since)).Scan(&count)
 	return count, err
 }
@@ -203,6 +218,12 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 			return err
 		}
 		switch d.Status {
+		case types.DeliverySettled:
+			_, err := closeTx(ctx, tx, e, types.ClosedInfo{
+				State: types.ClosedAnsweredElsewhere, Reason: "ANX ask conflict, settled elsewhere",
+				DeliveryID: d.DeliveryID, Surface: d.Channel, ClosedAt: now,
+			}, nil)
+			return err
 		case types.DeliveryDelivered:
 			e.State = types.StateDelivered
 		case types.DeliveryDeferred:
