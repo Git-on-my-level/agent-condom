@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -246,6 +247,8 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		return "", ctx.Err()
 	}
 	switch {
+	case err == nil && result.Status == types.DeliverySettled:
+		d.Status = types.DeliverySettled
 	case errors.Is(err, types.ErrUncertain) || errors.Is(ctxErr, context.DeadlineExceeded):
 		// Keep pending until Find succeeds so the same token remains valid.
 		d.Status = types.DeliveryPending
@@ -275,6 +278,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 			d.Attempts--
 		}
 		d.Status = types.DeliveryDeferred
+		e.deferredBy[item.ID] = result.DeferredBy
 	default:
 		d.Status = types.DeliveryFailed
 	}
@@ -383,7 +387,7 @@ func (e *Engine) recoverWithdrawals(ctx context.Context) error {
 	for _, d := range list {
 		item, err := e.db.GetEscalation(ctx, d.EscalationID)
 		if err == nil {
-			err = e.withdrawDelivery(ctx, d, string(item.Closed.State), true)
+			err = e.withdrawDelivery(ctx, d, cmp.Or(item.Closed.Reason, string(item.Closed.State)), true)
 		}
 		all = errors.Join(all, err)
 	}

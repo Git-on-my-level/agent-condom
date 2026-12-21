@@ -107,3 +107,14 @@ func write(t *testing.T, dir, name, body string) string {
 	}
 	return path
 }
+
+func TestReplayGuard(t *testing.T) {
+	path := write(t, t.TempDir(), "guard.jsonl", `{"envelope":{"idempotency_key":"1","project":"default","question":"Proceed?"},"decision":"bounce","judge_raw":{"outcome":"escalate"},"classes":["protected"],"missing":["scope"]}`)
+	matrix, err := replay.Run(t.Context(), path, evaluateFunc(func(context.Context, types.CorpusEntry, bool) (types.Judged, string, error) {
+		return types.Judged{Outcome: types.OutcomeBounce}, "", nil
+	}), false)
+	var out bytes.Buffer
+	if err != nil || matrix.RenderTable(&out) != nil || !strings.Contains(out.String(), "reserved-class request lacks prerequisites (class protected)") {
+		t.Fatal(err, out.String())
+	}
+}

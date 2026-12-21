@@ -118,6 +118,12 @@ func briefFor(e types.Envelope, j types.Judged) anxBrief {
 	b.impact = cmp.Or(option(ev, "impact"), option(ev, "stakes"), fields["impact"], fields["stakes"], option(ev, "blast_radius"), fields["blast radius"])
 	b.recommend = cmp.Or(e.Recommendation, option(ev, "recommendation"), fields["recommendation"], fields["i recommend"], j.Recommendation)
 	b.why = cmp.Or(option(ev, "recommendation_why"), option(ev, "why"), fields["why"], fields["rationale"], j.Reasoning, review, ci)
+	if guard := j.Override(); guard != "" && j.JudgeOutcome == types.OutcomeAutoAnswer {
+		b.why = "Guard " + guard + " requested review of an auto-answer. " + j.Reasoning
+		if j.Urgency == types.UrgencyAsync && b.impact == "" {
+			b.impact = "The judge found no current blocker. Review was requested by the guard."
+		}
+	}
 	for _, fact := range []string{ci, review} {
 		if fact != "" && fact != b.why && !strings.Contains(b.situation, fact) {
 			b.situation += "\n" + fact

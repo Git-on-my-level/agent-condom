@@ -79,7 +79,7 @@ func (s *service) Decide(_ context.Context, req api.DecideRequest) (api.DecideRe
 	return api.DecideResult{Escalation: &current}, nil
 }
 
-func (s *service) Withdraw(_ context.Context, id string) error {
+func (s *service) Withdraw(_ context.Context, id, reason string) error {
 	return s.action("withdraw", id)
 }
 

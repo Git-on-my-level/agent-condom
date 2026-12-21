@@ -36,6 +36,7 @@ const unreachableGuidance = "Local acdm node unreachable. Proceed only with a re
 
 type Client interface {
 	mcp.Client
+	WithdrawWithReason(context.Context, string, string) error
 	Decide(context.Context, api.DecideRequest) (api.DecideResult, error)
 	ListRules(context.Context) ([]types.Precedent, error)
 	AddRule(context.Context, api.AddRuleRequest) (types.Precedent, error)

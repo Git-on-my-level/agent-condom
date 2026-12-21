@@ -3,11 +3,14 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,6 +86,7 @@ type Engine struct {
 	opts       Options
 	wake       chan struct{}
 	workerMu   sync.Mutex
+	deferredBy map[string]string // Admission decisions for the current tick, keyed by escalation.
 	withdrawMu sync.Mutex
 }
 
@@ -130,17 +134,22 @@ func (e *Engine) Resolve(ctx context.Context, id string, answer store.Resolution
 }
 
 func (e *Engine) Withdraw(ctx context.Context, id string) (types.Escalation, error) {
+	return e.WithdrawWithReason(ctx, id, "")
+}
+
+func (e *Engine) WithdrawWithReason(ctx context.Context, id, reason string) (types.Escalation, error) {
+	closed := types.ClosedInfo{State: types.ClosedWithdrawn, Reason: cmp.Or(strings.TrimSpace(reason), "withdrawn by requester")}
 	if e.opts.AsyncWithdraw {
-		result, err := e.db.CloseEscalation(ctx, id, types.ClosedInfo{State: types.ClosedWithdrawn})
+		result, err := e.db.CloseEscalation(ctx, id, closed)
 		return result.Escalation, err
 	}
-	return e.close(ctx, id, types.ClosedInfo{State: types.ClosedWithdrawn})
+	return e.close(ctx, id, closed)
 }
 
 func (e *Engine) close(ctx context.Context, id string, closed types.ClosedInfo) (types.Escalation, error) {
 	result, err := e.db.CloseEscalation(ctx, id, closed)
 	if err == nil {
-		e.tryWithdraw(ctx, result.Withdraw, string(closed.State))
+		e.tryWithdraw(ctx, result.Withdraw, cmp.Or(closed.Reason, string(closed.State)))
 	}
 	return result.Escalation, err
 }
@@ -180,6 +189,7 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, reportError fu
 func (e *Engine) Tick(ctx context.Context) error {
 	e.workerMu.Lock()
 	defer e.workerMu.Unlock()
+	e.deferredBy = make(map[string]string)
 	// Retry previously pending withdrawals before processing new terminal
 	// actions, which already get their own immediate attempt.
 	return errors.Join(
@@ -202,7 +212,7 @@ func (e *Engine) expire(ctx context.Context) error {
 	}
 	var all error
 	for _, item := range list {
-		_, err := e.close(ctx, item.ID, types.ClosedInfo{State: types.ClosedExpired})
+		_, err := e.close(ctx, item.ID, types.ClosedInfo{State: types.ClosedExpired, Reason: "human response window expired"})
 		all = errors.Join(all, ignoreClosed(err))
 	}
 	return all
@@ -337,6 +347,20 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 	default:
 		return types.Judged{}, false, fmt.Errorf("unsupported judged outcome %q", judged.Outcome)
 	}
+	if guard := judged.Override(); guard != "" {
+		switch {
+		case judged.Outcome == types.OutcomeBounce:
+			judged.Decision = "Guard " + guard + " returned this request for correction."
+			if len(judged.Missing) > 0 {
+				judged.Decision = "Guard " + guard + " requires " + strings.TrimRight(strings.Join(judged.Missing, ", "), ".") + "."
+			}
+		case judged.JudgeOutcome == types.OutcomeAutoAnswer:
+			var raw types.JudgeOutput
+			if json.Unmarshal(judged.JudgeRaw, &raw) == nil && raw.Outcome == types.OutcomeAutoAnswer && !raw.BlockingNow {
+				judged.Urgency = types.UrgencyAsync
+			}
+		}
+	}
 	if item.Envelope.P0 {
 		judged.Urgency = types.UrgencyBlocking
 	}
@@ -383,7 +407,7 @@ func (e *Engine) poll(ctx context.Context) error {
 		}
 		transition, applyErr := e.db.ApplyPoll(ctx, d, poll)
 		if applyErr == nil {
-			e.tryWithdraw(ctx, transition.Withdraw, string(types.ClosedResolved))
+			e.tryWithdraw(ctx, transition.Withdraw, cmp.Or(poll.ExternalClosure, string(types.ClosedResolved)))
 		}
 		err = errors.Join(err, ignoreClosed(applyErr))
 	}

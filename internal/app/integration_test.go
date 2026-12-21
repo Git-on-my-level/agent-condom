@@ -278,7 +278,7 @@ chain = ["review"]
 		t.Fatalf("status: %+v", status)
 	}
 
-	command(0, "", "withdraw", next.ID)
+	command(0, "", "withdraw", next.ID, "--reason", "superseded head")
 	if got := wait(next.ID, types.StateClosed); got.Closed.State != types.ClosedWithdrawn {
 		t.Fatalf("withdraw: %+v", got.Closed)
 	}
@@ -360,6 +360,9 @@ chain = ["review"]
 	}
 	write(t, configPath, body)
 	report := parse[api.Report](t, command(0, "", "report", "--json"))
+	if report.Withdrawals[next.ID] != "superseded head" || report.Withdrawals[replacement.ID] == "" || report.Withdrawals[waiting.ID] == "" {
+		t.Fatalf("withdrawal reasons: %v", report.Withdrawals)
+	}
 	if report.Outcomes[types.ClosedBounced] != 1 || report.Outcomes[types.ClosedResolved] != 3 {
 		t.Fatalf("report outcomes: %+v", report.Outcomes)
 	}

@@ -30,30 +30,30 @@ func NewLocal(node string, cfg *config.Config, drivers map[string]types.Driver, 
 	return r
 }
 
-func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delivery, ch config.ChannelConfig, d types.Driver) (string, bool, error) {
+func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delivery, ch config.ChannelConfig, d types.Driver) (string, string, error) {
 	existing, err := r.activeHandle(ctx, env, del.Channel, ch, d)
 	if err != nil {
-		return "", false, admissionStoreError{fmt.Errorf("lookup active handle: %w", err)}
+		return "", "", admissionStoreError{fmt.Errorf("lookup active handle: %w", err)}
 	}
 	if ch.MaxOpen > 0 && !env.P0 {
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: ch.Options})
 		if err != nil {
-			return "", false, err
+			return "", "", err
 		}
 		if count.Open >= ch.MaxOpen && existing == "" {
-			return "", true, nil
+			return "", "max_open", nil
 		}
 	}
 	if ch.MaxPer24H > 0 {
 		sent, err := r.admission.SentSince(ctx, del.Channel, r.clock.Now().Add(-24*time.Hour), del.DeliveryID)
 		if err != nil {
-			return "", false, admissionStoreError{fmt.Errorf("count recent deliveries: %w", err)}
+			return "", "", admissionStoreError{fmt.Errorf("count recent deliveries: %w", err)}
 		}
 		if sent >= ch.MaxPer24H {
-			return "", true, nil
+			return "", "max_per_24h", nil
 		}
 	}
-	return existing, false, nil
+	return existing, "", nil
 }
 
 func (r *Router) deliveryOptions(ch config.ChannelConfig, project string) map[string]any {
@@ -107,8 +107,8 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 			}
 			return types.DeliverResponse{}, err
 		}
-		if deferred {
-			return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+		if deferred != "" {
+			return types.DeliverResponse{Status: types.DeliveryDeferred, DeferredBy: deferred}, nil
 		}
 		req.ExistingHandle = existing
 	}

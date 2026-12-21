@@ -215,8 +215,11 @@ func (c command) cannotExecute(ctx context.Context, args []string) (int, error) 
 
 func (c command) action(ctx context.Context, name string, args []string) (int, error) {
 	flags := c.flags(name)
-	count, syntax := 1, "withdraw ID"
+	count, syntax := 1, "withdraw ID [--reason TEXT]"
+	var reason string
 	switch name {
+	case "withdraw":
+		flags.StringVar(&reason, "reason", "", "why the ask is being withdrawn")
 	case "mode":
 		count, syntax = 2, "mode PROJECT off|shadow|live"
 	case "callback":
@@ -249,7 +252,7 @@ func (c command) action(ctx context.Context, name string, args []string) (int, e
 			err = client.DropCallback(ctx, flags.Arg(1))
 		}
 	default:
-		err = client.Withdraw(ctx, flags.Arg(0))
+		err = client.WithdrawWithReason(ctx, flags.Arg(0), reason)
 	}
 	return 0, err
 }

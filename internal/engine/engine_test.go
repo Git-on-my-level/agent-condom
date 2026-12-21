@@ -53,7 +53,7 @@ func (r *fakeRouter) Deliver(_ context.Context, channel string, req engine.Route
 		return types.DeliverResponse{}, err
 	}
 	if r.deferChannel[channel] {
-		return types.DeliverResponse{Status: types.DeliveryDeferred}, nil
+		return types.DeliverResponse{Status: types.DeliveryDeferred, DeferredBy: "max_per_24h"}, nil
 	}
 	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: "handle-" + req.DeliveryID}, nil
 }
@@ -645,7 +645,11 @@ func TestRoutedReceiptAndPermanentCallbackFailure(t *testing.T) {
 }
 
 func TestDeferredPreservesFailureBudgetAndBreakerAlert(t *testing.T) {
-	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "anx"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	previous := intake(t, f, packet("previous"))
+	tick(t, f)
 	f.router.deferChannel = map[string]bool{"operator": true}
 	env := packet("deferred-budget")
 	env.Subject = &types.Subject{Key: "ISSUE-99"}
@@ -660,7 +664,7 @@ func TestDeferredPreservesFailureBudgetAndBreakerAlert(t *testing.T) {
 	if err != nil || d.Status != types.DeliveryDeferred || d.Attempts != 0 {
 		t.Fatalf("deferred delivery should not burn failure budget: %+v, %v", d, err)
 	}
-	if len(f.router.alerts) != 1 || f.router.alerts[0].Condition != store.AlertBreaker || !strings.Contains(f.router.alerts[0].Error, "ISSUE-99") {
+	if len(f.router.alerts) != 1 || f.router.alerts[0].Condition != store.AlertBreaker || !strings.Contains(f.router.alerts[0].Error, "ISSUE-99") || !strings.Contains(f.router.alerts[0].Error, "max_per_24h") || !strings.Contains(f.router.alerts[0].Error, previous.ID+":delivery:0") {
 		t.Fatalf("expected one breaker alert naming subject: %+v", f.router.alerts)
 	}
 

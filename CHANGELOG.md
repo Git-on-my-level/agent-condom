@@ -9,6 +9,10 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Changed
 
+- ANX write conflicts settle once. Breaker alerts identify the capacity check and waiting asks.
+- `acdm withdraw ID --reason TEXT` records the reason in the receipt and daily JSON report.
+- Guard overrides explain bounces and escalations and appear in replay.
+
 - The judge decides. Keyword regex detectors, `classes_claimed` and
   prerequisite (`requires` / `[prereq.*]`) checks are advisory hints in the
   prompt and no longer force escalations or bounces; configs that use them

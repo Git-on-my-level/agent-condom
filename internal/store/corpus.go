@@ -52,7 +52,7 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 	}
 	j := e.Judged
 	entry := types.CorpusEntry{
-		Envelope: e.Envelope, JudgeRaw: j.JudgeRaw, Decision: j.Outcome, Classes: j.Classes,
+		Guard: j.Override(), Envelope: e.Envelope, JudgeRaw: j.JudgeRaw, Decision: j.Outcome, Classes: j.Classes,
 		ClassesRemoved: j.ClassesRemoved, Urgency: j.Urgency, Missing: j.Missing,
 		EvaluatedAt: j.EvaluatedAt,
 	}

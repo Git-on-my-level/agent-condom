@@ -210,6 +210,9 @@ func (r channelRouter) Alert(ctx context.Context, channel string, alert engine.A
 	result, err := r.Router.Notify(ctx, channel, types.DeliverRequest{
 		DeliveryID: alert.ID, EscalationID: alert.Packet.ID, Envelope: envelope, Judged: judged,
 	}, details)
+	if err == nil && result.Status == types.DeliverySettled {
+		return nil
+	}
 	if err == nil && (result.Status != types.DeliveryDelivered || result.Handle == "") {
 		err = fmt.Errorf("channel %s did not accept alert %s", channel, alert.Condition)
 	}
