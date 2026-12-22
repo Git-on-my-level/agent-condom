@@ -62,8 +62,10 @@ func (s *Store) CreateOrGetEscalation(ctx context.Context, envelope types.Envelo
 
 // CreateOrGetEscalationTTL captures the mode override and supersedes the old
 // head in the same transaction as intake. Retries only read the existing
-// receipt. The envelope deadline is the agent's advisory wait, never the
-// human's: the escalation expires no sooner than minHumanTTL after intake.
+// receipt. An ask that repeats an open one coalesces onto it; one that revises
+// it replaces it and stays with the human if the old one was theirs. The
+// envelope deadline is the agent's advisory wait, never the human's: the
+// escalation expires no sooner than minHumanTTL after intake.
 func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Envelope, configuredMode string, minHumanTTL time.Duration) (IntakeResult, error) {
 	if err := envelope.Validate(); err != nil {
 		return IntakeResult{}, err
@@ -92,6 +94,15 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		}
+		if id, existingHash, err = coalescedInto(ctx, tx, envelope.Project, envelope.IdempotencyKey); err != nil {
+			return err
+		} else if id != "" {
+			if existingHash != hash {
+				return ErrIdempotencyConflict
+			}
+			result.Escalation, err = getEscalation(ctx, tx, id)
+			return err
+		}
 
 		var override *string
 		var value string
@@ -116,10 +127,32 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 		if floor := now.Add(minHumanTTL); expiry.Before(floor) {
 			expiry = floor
 		}
+		mode := config.ResolveMode(override, configuredMode)
+		old, err := livingAsk(ctx, tx, envelope)
+		if err != nil {
+			return err
+		}
+		if old != nil && old.Mode == config.ModeLive {
+			// A live ask finishes live, even across a later mode switch.
+			mode = config.ModeLive
+			same, err := sameFacts(old.Envelope, envelope)
+			if err != nil {
+				return err
+			}
+			// A dismissed ask has no surface left, so a repeat must replace it
+			// to reach the human again.
+			if same && old.State != types.StateParked {
+				if err := coalesce(ctx, tx, envelope, hash, old.ID, expiry); err != nil {
+					return err
+				}
+				result.Escalation = *old
+				return nil
+			}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO escalations
 			(id,idempotency_key,project,mode,envelope_json,canonical_hash,state,created_at,updated_at,
 			subject_key,asker_id,deadline,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, envelope.IdempotencyKey, envelope.Project, config.ResolveMode(override, configuredMode),
+			id, envelope.IdempotencyKey, envelope.Project, mode,
 			body, hash, types.StateReceived, stamp(now), stamp(now), subject, asker,
 			nullableStamp(envelope.Deadline), stamp(expiry))
 		if err != nil {
@@ -130,20 +163,19 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 			return err
 		}
 		result.Created = true
-		if envelope.Supersedes == "" {
+		if old == nil {
 			return nil
 		}
-		old, err := scanEscalation(tx.QueryRowContext(ctx, "SELECT "+escalationColumns+`
-			FROM escalations WHERE project=? AND id<>? AND (id=? OR idempotency_key=?)
-			ORDER BY id=? DESC LIMIT 1`,
-			envelope.Project, id, envelope.Supersedes, envelope.Supersedes, envelope.Supersedes))
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && old.Closed != nil) {
-			return nil
-		}
+		held, err := humanHeld(ctx, tx, *old)
 		if err != nil {
 			return err
 		}
-		closed, err := closeTx(ctx, tx, old, types.ClosedInfo{
+		if held {
+			if err := setKV(ctx, tx, humanHeldKey(id), "1"); err != nil {
+				return err
+			}
+		}
+		closed, err := closeTx(ctx, tx, *old, types.ClosedInfo{
 			State: types.ClosedWithdrawn, Reason: "superseded by " + id, ClosedAt: now,
 		}, nil)
 		result.Withdraw = closed.Withdraw
@@ -153,6 +185,110 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 		return IntakeResult{}, err
 	}
 	return result, nil
+}
+
+// livingAsk returns the open ask this envelope repeats or revises, or nil. An
+// asker names it with supersedes. Otherwise only the same asker repeating the
+// same question on the same subject counts: one subject can carry several
+// different decisions, and replacing one with another would drop it.
+func livingAsk(ctx context.Context, tx *sql.Tx, envelope types.Envelope) (*types.Escalation, error) {
+	if target := envelope.Supersedes; target != "" {
+		id, _, err := coalescedInto(ctx, tx, envelope.Project, target)
+		if err != nil {
+			return nil, err
+		}
+		if id != "" {
+			target = id
+		}
+		old, err := scanEscalation(tx.QueryRowContext(ctx, "SELECT "+escalationColumns+`
+			FROM escalations WHERE project=? AND (id=? OR idempotency_key=?)
+			ORDER BY id=? DESC LIMIT 1`, envelope.Project, target, target, target))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && old.Closed != nil) {
+			return nil, nil
+		}
+		return &old, err
+	}
+	if envelope.Subject == nil || envelope.Subject.Key == "" || envelope.Asker == nil || envelope.Asker.ID == "" {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+escalationColumns+` FROM escalations
+		WHERE project=? AND subject_key=? AND asker_id=? AND mode='live' AND state<>'closed'
+		ORDER BY rowid DESC`, envelope.Project, envelope.Subject.Key, envelope.Asker.ID)
+	if err != nil {
+		return nil, err
+	}
+	open, err := collect(rows, scanEscalation)
+	if err != nil {
+		return nil, err
+	}
+	for i := range open {
+		// A bounce-loop alert is not a decision; its next submission is judged.
+		bounced := open[i].Judged != nil && open[i].Judged.Outcome == types.OutcomeBounce
+		if !bounced && open[i].Envelope.SameQuestion(envelope) {
+			return &open[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func sameFacts(a, b types.Envelope) (bool, error) {
+	left, err := a.FactFingerprint()
+	if err != nil {
+		return false, err
+	}
+	right, err := b.FactFingerprint()
+	return left == right, err
+}
+
+func coalescedKey(project, key string) string { return "coalesced:" + project + "\n" + key }
+
+// coalesce records the repeated submission so its retries keep returning the
+// same ask after it closes. The ask stays open as long as the repeat would.
+func coalesce(ctx context.Context, tx *sql.Tx, envelope types.Envelope, hash, id string, expiry time.Time) error {
+	if err := setKV(ctx, tx, coalescedKey(envelope.Project, envelope.IdempotencyKey), id+" "+hash); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE escalations SET expires_at=? WHERE id=? AND expires_at<?",
+		stamp(expiry), id, stamp(expiry))
+	return err
+}
+
+// coalescedInto returns the ask an earlier submission joined and the hash of
+// that submission, or empty strings.
+func coalescedInto(ctx context.Context, tx *sql.Tx, project, key string) (id, hash string, err error) {
+	var value string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM kv WHERE key=?", coalescedKey(project, key)).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	id, hash, _ = strings.Cut(value, " ")
+	return id, hash, err
+}
+
+func humanHeldKey(id string) string { return "human-held:" + id }
+
+// humanHeld reports whether a live ask already belongs to a human, directly or
+// through the asks it replaced.
+func humanHeld(ctx context.Context, tx *sql.Tx, e types.Escalation) (bool, error) {
+	if e.Mode != config.ModeLive {
+		return false, nil
+	}
+	if e.State != types.StateReceived || (e.Judged != nil && e.Judged.Outcome == types.OutcomeEscalate) {
+		return true, nil
+	}
+	var held bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM kv WHERE key=?)", humanHeldKey(e.ID)).Scan(&held)
+	return held, err
+}
+
+// HumanHeld reports whether id replaced an open human decision, so only a
+// human may settle it.
+func (s *Store) HumanHeld(ctx context.Context, id string) (bool, error) {
+	_, err := s.GetKV(ctx, humanHeldKey(id))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func getEscalation(ctx context.Context, tx *sql.Tx, id string) (types.Escalation, error) {

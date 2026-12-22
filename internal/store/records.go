@@ -16,7 +16,13 @@ func (s *Store) GetKV(ctx context.Context, key string) (string, error) {
 }
 
 func (s *Store) SetKV(ctx context.Context, key, value string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO kv (key,value) VALUES (?,?)
+	return setKV(ctx, s.db, key, value)
+}
+
+func setKV(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key, value string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO kv (key,value) VALUES (?,?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
 }

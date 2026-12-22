@@ -9,6 +9,10 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Changed
 
+- Repeating an open ask (same asker, subject and question) returns it instead of
+  filing another. If the facts changed, the new ask replaces it.
+- A replacement for an ask already escalated to a human always escalates, so
+  `supersedes` can no longer turn a human decision into an auto-answer or bounce.
 - ANX write conflicts settle once. Breaker alerts identify the capacity check and waiting asks.
 - `acdm withdraw ID --reason TEXT` records the reason in the receipt and daily JSON report.
 - Guard overrides explain bounces and escalations and appear in replay.

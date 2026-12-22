@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -186,6 +187,26 @@ func (e Envelope) CanonicalHash() (string, error) {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+// SameQuestion reports whether two envelopes ask the same words, ignoring
+// whitespace.
+func (e Envelope) SameQuestion(other Envelope) bool {
+	return normalizeSpace(e.Question) == normalizeSpace(other.Question)
+}
+
+// FactFingerprint hashes everything that could change the decision or who
+// hears about it. It omits only submission details: the key, the supersedes
+// pointer, the agent's advisory deadline and the ID of the comment that
+// carried the ask.
+func (e Envelope) FactFingerprint() (string, error) {
+	e.IdempotencyKey, e.Supersedes, e.Deadline = "", "", nil
+	e.Question, e.Kind = normalizeSpace(e.Question), e.EffectiveKind()
+	e.Evidence = maps.Clone(e.Evidence)
+	delete(e.Evidence, "multica_comment")
+	return e.CanonicalHash()
+}
+
+func normalizeSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func (e Envelope) canonicalJSON() ([]byte, error) {
 	if e.Deadline != nil {

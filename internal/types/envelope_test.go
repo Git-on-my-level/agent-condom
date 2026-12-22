@@ -132,3 +132,43 @@ func envelopeHash(t *testing.T, e types.Envelope) string {
 	}
 	return hash
 }
+
+func TestFactFingerprint(t *testing.T) {
+	base := func() types.Envelope {
+		return types.Envelope{IdempotencyKey: "a", Project: "p", Question: "Proceed now?",
+			Evidence: map[string]any{"cost": "$5", "multica_comment": "1"}}
+	}
+	want, err := base().FactFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		change func(*types.Envelope)
+		same   bool
+	}{
+		"key":            {func(e *types.Envelope) { e.IdempotencyKey = "b" }, true},
+		"supersedes":     {func(e *types.Envelope) { e.Supersedes = "a" }, true},
+		"deadline":       {func(e *types.Envelope) { e.Deadline = &deadline }, true},
+		"comment":        {func(e *types.Envelope) { e.Evidence["multica_comment"] = "2" }, true},
+		"whitespace":     {func(e *types.Envelope) { e.Question = " Proceed\nnow? " }, true},
+		"explicit kind":  {func(e *types.Envelope) { e.Kind = types.DefaultKind }, true},
+		"evidence":       {func(e *types.Envelope) { e.Evidence["cost"] = "$6" }, false},
+		"recommendation": {func(e *types.Envelope) { e.Recommendation = "yes" }, false},
+		"default":        {func(e *types.Envelope) { e.Default = "hold" }, false},
+		"kind":           {func(e *types.Envelope) { e.Kind = "human_gate" }, false},
+		"p0":             {func(e *types.Envelope) { e.P0 = true }, false},
+		"callback":       {func(e *types.Envelope) { e.Callback = &types.CallbackSpec{Type: types.CallbackWait} }, false},
+	} {
+		env := base()
+		tc.change(&env)
+		got, err := env.FactFingerprint()
+		if err != nil || (got == want) != tc.same {
+			t.Errorf("%s: same = %v, want %v (%v)", name, got == want, tc.same, err)
+		}
+	}
+	env := base()
+	if _, err := env.FactFingerprint(); err != nil || env.Evidence["multica_comment"] != "1" {
+		t.Errorf("fingerprint changed the envelope: %+v, %v", env, err)
+	}
+}

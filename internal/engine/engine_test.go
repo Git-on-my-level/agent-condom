@@ -395,7 +395,7 @@ func TestWithdrawSupersedeAndRetryWithdrawal(t *testing.T) {
 	first := intake(t, f, env)
 	tick(t, f)
 
-	env.IdempotencyKey, env.Supersedes = "second", "first"
+	env.IdempotencyKey, env.Supersedes, env.Recommendation = "second", "first", "Revised once"
 	f.router.withdrawErr = types.ErrTransient
 	second := intake(t, f, env)
 	assertClosed(t, f, first.ID, types.ClosedWithdrawn)
@@ -407,7 +407,7 @@ func TestWithdrawSupersedeAndRetryWithdrawal(t *testing.T) {
 	if len(f.router.withdrawn) != 2 || f.router.withdrawn[0] != f.router.withdrawn[1] {
 		t.Fatalf("failed withdrawal not retried: %v", f.router.withdrawn)
 	}
-	env.IdempotencyKey, env.Supersedes = "third", second.ID
+	env.IdempotencyKey, env.Supersedes, env.Recommendation = "third", second.ID, "Revised twice"
 	third := intake(t, f, env)
 	assertClosed(t, f, second.ID, types.ClosedWithdrawn)
 	tick(t, f)

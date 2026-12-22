@@ -266,6 +266,14 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 			})
 			return err
 		}
+		held, err := e.db.HumanHeld(ctx, item.ID)
+		if err != nil {
+			return err
+		}
+		if held && judged.Outcome != types.OutcomeEscalate {
+			// A revision never takes an open decision away from the human.
+			judged.Outcome, judged.Guard = types.OutcomeEscalate, "open_human_ask"
+		}
 		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
 			judged.Route = chain[0]
 		}

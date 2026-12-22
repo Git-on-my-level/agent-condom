@@ -59,6 +59,8 @@ Scope: `(project, idempotency_key)`, per node.
 - **Comparison:** the whole envelope is compared in canonical form (key order and whitespace do not matter; any value change does).
 - **Bounced asks:** a bounced ask is closed. Resubmit with a new `idempotency_key`.
 - **`supersedes`:** names a prior `escalation_id` or `idempotency_key`. The prior ask is withdrawn (closed as `withdrawn`, no callback) and its deliveries are withdrawn, in the same step that routes the new ask.
+- **Repeats under a new key:** while your ask is open, the same `asker.id`, `subject.key` and question returns that ask if the facts are unchanged, or replaces it if they changed. A reworded question is a separate ask: name the old one in `supersedes`.
+- **Escalated asks:** replacing an ask a human already holds never gets it auto-answered or bounced. The revision goes to the human too.
 
 ## Example
 

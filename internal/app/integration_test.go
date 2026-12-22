@@ -286,6 +286,7 @@ chain = ["review"]
 	wait(waiting.ID, types.StateDelivered)
 	third.IdempotencyKey = "replacement"
 	third.Supersedes = waiting.ID
+	third.Recommendation = "Use the revised plan"
 	replacement := parse[types.Escalation](t, command(0, encode(t, third), "submit"))
 	if got := wait(waiting.ID, types.StateClosed); got.Closed.State != types.ClosedWithdrawn {
 		t.Fatalf("supersede: %+v", got.Closed)
