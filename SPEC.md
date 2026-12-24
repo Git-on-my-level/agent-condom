@@ -59,6 +59,7 @@ Optional fields:
 - `subject` (`{ "key": "...", "url": "..." }`) — used for cross-escalation surface deduplication and bounce-loop detection
 - `asker` (`{ "id": "...", "kind": "agent|member|cron", "host": "..." }`)
 - `recommendation` (string), `default` (string), `deadline` (RFC3339 UTC) — the asking agent's advisory wait (`agent_wait`). It orders work and sets urgency; it never shortens the human's answer window (§3, `min_human_ttl`).
+- `approval_requirement` (string, at most 8 KiB; if nonempty, not whitespace) — names an independent rule requiring a fresh human decision. It is not an ordinary action kind or class, nor existing in-scope task authorization.
 - `evidence` (map of structured fields shown to the judge: e.g. `cost`, `blast_radius`, `command`, `deny_test`, `renders[]`, `links[]`)
 - `classes_claimed` (string[]) — advisory class hints shown to the judge; they never override its decision
 - `p0` (bool) — bypasses bounce and channel `max_open` caps
@@ -70,6 +71,7 @@ Limits & Idempotency:
 - Max `question`: 8 KiB; max envelope body: 32 KiB (refused with HTTP `413` at intake).
 - Same `(project, idempotency_key)` + identical canonical body → returns existing escalation and its current state/answer (`200`).
 - Same `(project, idempotency_key)` + different body → refused with HTTP `409 idempotency_conflict`.
+- Idempotency compares the canonical whole envelope, including `approval_requirement`. Reuse returns the existing receipt; it grants no execution authority and is not a fresh approval.
 
 ### 3.2 Lifecycle States & Transitions
 
@@ -92,7 +94,7 @@ Lifecycle invariants:
 - **Undeliverable never closes silently:** If every channel in the chain fails, the full packet goes to `[alerts]`. If `[alerts]` also fails, the escalation stays open and retries the alert on subsequent ticks.
 - **Undeliverable re-queue:** With `alerts.undeliverable_requeue = ["30m", "2h", ...]`, failed channels in an exhausted chain are re-armed after each wait instead of closing, and every round sends an `undeliverable_requeued` alert. Without it, a chain exhausted by transient failures (network, 5xx, timeout) is re-armed with capped exponential backoff (5m doubling to 1h) until the escalation's expiry, with a single `undeliverable_requeued` alert; a chain that failed only permanently still closes `undeliverable` at once. A channel that rejects invalid input before sending is recorded as `rejected` and skipped during recovery. The escalation closes `undeliverable` when no retryable channel remains or every round is spent. Alerts about the delivery path go to `alerts.out_of_band` (default: `alerts.chain`), so they need not travel over the surface that failed.
 - **Stale aging:** A channel with `stale_after = "24h"` and `stale_chain = [...]` moves an escalation that has been delivered and still open on it past that age to the stale chain (for example an async batch inbox). The old delivery is withdrawn only after the new one is delivered, which frees the channel's `max_open` slot. `p0` items are never aged.
-- **Work ordering:** `p0` and `judge = false` kinds first, then earliest `deadline`, then FIFO intake time. `judge.shadow_per_day` (default 60) caps shadow judgments only; live items are always judged.
+- **Work ordering:** `p0`, `approval_requirement`, and `judge = false` kinds first, then earliest `deadline`, then FIFO intake time. `judge.shadow_per_day` (default 60) caps shadow judgments only; live items are always evaluated.
 
 ---
 
@@ -100,7 +102,7 @@ Lifecycle invariants:
 
 ### 4.1 Declarative Policy Packs (Zero Hardcoded Domain Classes)
 
-The judge decides. A **Class** is a declarative description of what a human must decide; core Go code hardcodes no domain classes and no names.
+The judge normally decides; an independent `approval_requirement` takes precedence. A **Class** is a declarative description of what a human must decide; core Go code hardcodes no domain classes and no names.
 
 ```toml
 [class.spend]
@@ -115,7 +117,9 @@ Optional `detect` primitives (`money_threshold`, `regex`, `field_present`, `fiel
 - `builtin:homelab`: `sudo_system`, `network_firewall`, `purchase`, `data_loss`.
 - `builtin:minimal`: `destructive`, `credentials`, `spend`.
 
-**Judge-first rule:** A valid judge outcome stands. The judge reports the classes it judges to apply; a removal it lists in `classes_removed` is kept on the receipt for calibration only. Deterministic code keeps only physics: fail-closed schema validation of judge output, P0 passthrough, `judge = false` routes, and the final fallback when no judge answers.
+**Judge-first rule:** A valid judge outcome stands unless an independent `approval_requirement` applies. The judge reports the classes it judges to apply; a removal it lists in `classes_removed` is kept on the receipt for calibration only. Deterministic rules also cover fail-closed schema validation of judge output, P0 passthrough, `judge = false` routes, and the final fallback when no judge answers.
+
+Existing explicit, in-scope human task authorization is not reconfirmed, including necessary delivery iterations. It is not an allowlist or a bypass of independent rules requiring fresh approval. Kind and class hints alone do not impose the `approval_requirement` behavior.
 
 ### 4.2 Standing Precedents ("Approve + Remember")
 
@@ -136,6 +140,7 @@ The default prompt tells the judge to estimate both one-time and recurring daily
 If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Without a judge, a P0 request or any class hint escalates regardless of `judge.final`, and `bounce` on a non-decision kind escalates.
 
 **Deterministic Guard Matrix** (applied in strict order to raw judge output):
+0. Nonempty `approval_requirement` → `escalate`, `urgency = blocking`. The engine skips the judge, precedent hooks, and verifier; standing precedents cannot waive the requirement. In live mode the ask routes to a human. Operator `off` and `shadow` modes retain their existing behavior and do not deliver the ask.
 1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
 2. No valid judge output → `judge.final`, escalating instead on P0, on any class hint, or for a `bounce` on a non-decision kind.
 3. Judge returned `bounce` on a P0 request → `escalate`.
@@ -222,6 +227,8 @@ One terminal callback fires on `auto_answered`, `bounced`, `resolved`, `expired`
 
 Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `answer_token` per delivery, stores its hash in `deliveries`, and passes the plaintext token only to the surface driver. `acdm resolve` requires `--token` (or `ACDM_ANSWER_TOKEN`). This stops an eager agent on the same machine from approving its own ask (not a hostile same-UID process reading SQLite — documented plainly in `README.md`).
 
+For an ask with a nonempty `approval_requirement`, token, peer, and poll resolution require a nonblank `By` attribution. Other asks retain their existing attribution behavior. Neither the token nor the attribution authenticates a human identity.
+
 ### 6.3 CLI & MCP Surface
 
 | Command / Endpoint | Purpose |
@@ -246,6 +253,8 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | `acdm mcp serve --origin HTTPS_ORIGIN --token-file FILE [--listen 127.0.0.1:PORT]` | Worker-only stateless Streamable HTTP MCP at `/mcp`, bound to loopback behind a same-host HTTPS proxy. Requires a private bearer-token file; shares the running local daemon, not a second state store. No operator, inbox or resolve route. |
 
 All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the working directory when it holds `node.toml`, else `$XDG_CONFIG_HOME/acdm` (default `~/.config/acdm`). Without a node config, asker commands use `127.0.0.1:7465`.
+
+Successful MCP tool results include `action_performed: false`; the tools never execute the requested action. `human_response` is true only for a `resolved` decision with nonblank `By`, `Surface`, and `DeliveryID`. It includes denials and is not itself approval. A repeated `acdm_ask` with an identical canonical envelope returns `duplicate: true` and the existing state or decision. A closed status or auto-answer does not establish human approval.
 
 The built-in `inbox` channel driver writes each delivery to `<data_dir>/inbox/<channel>/<delivery_id>.json` (dir `0700`, file `0600`); `options.dir` overrides the directory and `options.notify` runs a command with the packet on stdin after each new delivery. Alert notifications are stored as notices and do not count toward `max_open`.
 

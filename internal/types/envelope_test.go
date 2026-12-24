@@ -28,6 +28,11 @@ func TestEnvelopeValidate(t *testing.T) {
 		}, wantErr: true},
 		{name: "missing project", edit: func(e *types.Envelope) { e.Project = " " }, wantErr: true},
 		{name: "missing question", edit: func(e *types.Envelope) { e.Question = " " }, wantErr: true},
+		{name: "approval requirement", edit: func(e *types.Envelope) { e.ApprovalRequirement = "separate operator review" }},
+		{name: "blank approval requirement", edit: func(e *types.Envelope) { e.ApprovalRequirement = " \n" }, wantErr: true},
+		{name: "oversized approval requirement", edit: func(e *types.Envelope) {
+			e.ApprovalRequirement = strings.Repeat("a", types.MaxQuestionBytes+1)
+		}, wantErr: true},
 		{name: "maximum question bytes", edit: func(e *types.Envelope) {
 			e.Question = strings.Repeat("é", types.MaxQuestionBytes/2)
 		}},

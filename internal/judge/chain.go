@@ -68,7 +68,7 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy, now time.Time, local []types.Precedent, routeSkipJudge bool) (types.Judged, error) {
 	a := policy.Analyze(e, p, now)
 	final := r.Config.Final
-	if routeSkipJudge || len(r.Config.Chain) == 0 {
+	if e.ApprovalRequirement != "" || routeSkipJudge || len(r.Config.Chain) == 0 {
 		return policy.Normalize(e, nil, a, final, routeSkipJudge), nil
 	}
 	precedents, hookErr := r.precedents(ctx, e, a, now, local)
@@ -218,7 +218,7 @@ func (r ChainRunner) externalPrecedents(ctx context.Context, project string, cla
 func EvalDeterministic(e types.Envelope, raw json.RawMessage, p policy.Policy, now time.Time, final types.Outcome, routeSkipJudge bool) (types.Judged, error) {
 	a := policy.Analyze(e, p, now)
 	text := strings.TrimSpace(string(raw))
-	if routeSkipJudge || text == "" || text == "null" {
+	if e.ApprovalRequirement != "" || routeSkipJudge || text == "" || text == "null" {
 		return policy.Normalize(e, nil, a, final, routeSkipJudge), nil
 	}
 	output, decision, err := ExtractDecision(text)

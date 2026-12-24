@@ -224,7 +224,7 @@ func (e *Engine) work(ctx context.Context) error {
 		return err
 	}
 	priority := func(item types.Escalation) bool {
-		return item.Envelope.P0 || e.bypassRoute(item.Envelope) != nil
+		return item.Envelope.P0 || item.Envelope.ApprovalRequirement != "" || e.bypassRoute(item.Envelope) != nil
 	}
 	sort.SliceStable(queue, func(i, j int) bool {
 		return priority(queue[i]) && !priority(queue[j])
@@ -309,6 +309,12 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 }
 
 func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass bool) (types.Judged, bool, error) {
+	if item.Envelope.ApprovalRequirement != "" {
+		return types.Judged{
+			Outcome: types.OutcomeEscalate, Urgency: types.UrgencyBlocking,
+			Source: types.SourceRules, Guard: "independent human approval required",
+		}, false, nil
+	}
 	if bypass {
 		if rules, ok := e.evaluator.(RulesEvaluator); ok {
 			judged, err := rules.EvaluateRules(ctx, item.Envelope)
