@@ -45,6 +45,10 @@ type Envelope struct {
 	Supersedes      string         `json:"supersedes,omitempty"`
 	PreferredHandle string         `json:"preferred_handle,omitempty"`
 	Callback        *CallbackSpec  `json:"callback,omitempty"`
+
+	// ApprovalRequirement names an independent rule requiring a fresh human
+	// decision. Its presence requests stricter routing, never authorization.
+	ApprovalRequirement string `json:"approval_requirement,omitempty"`
 }
 
 // Subject identifies a work item for surface deduplication and bounce tracking.
@@ -151,6 +155,9 @@ func (e Envelope) validateFields() error {
 	}
 	if strings.TrimSpace(e.Question) == "" {
 		return errors.New("question is required")
+	}
+	if e.ApprovalRequirement != "" && (strings.TrimSpace(e.ApprovalRequirement) == "" || len(e.ApprovalRequirement) > MaxQuestionBytes) {
+		return fmt.Errorf("approval_requirement must contain 1–%d bytes naming the independent human approval requirement", MaxQuestionBytes)
 	}
 	if e.Deadline != nil {
 		_, offset := e.Deadline.Zone()

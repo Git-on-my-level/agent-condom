@@ -38,6 +38,9 @@ func (s *Store) ApplyPoll(ctx context.Context, observed types.Delivery, poll typ
 			return err
 		}
 		if poll.State == types.PollAnswered {
+			if err := validateAnswerAttribution(e.Envelope, poll.By); err != nil {
+				return err
+			}
 			if poll.FallbackCallback != nil && (e.Envelope.Callback == nil || e.Envelope.Callback.Type == types.CallbackWait) {
 				// Only the queued callback snapshot changes. Keep the original intake intact.
 				e.Envelope.Callback = poll.FallbackCallback

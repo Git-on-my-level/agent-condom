@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
@@ -50,7 +51,7 @@ type tool struct {
 const idSchema = `{"type":"object","required":["id"],"properties":{"id":{"type":"string","minLength":1}},"additionalProperties":false}`
 
 var toolList = []tool{
-	{"acdm_ask", "Ask your human firewall about destructive, credential, spending, customer-facing or user-visible actions, or when unsure. Returns a decision, missing info to fix, or pending/escalated status. Use the front door for escalations. An auto-answer does not replace explicit human approval required by tool permissions, task instructions or organisation policy.", json.RawMessage(`{
+	{"acdm_ask", "Route an unresolved decision. Do not reconfirm existing in-scope human authorization, including delivery iterations. Kind and class hints are advisory. Set approval_requirement only for an independent fresh human requirement. Returns a decision or pending status; neither closed status nor an auto-answer implies human approval. This tool never performs the action.", json.RawMessage(`{
 		"type":"object",
 		"required":["idempotency_key","project","question"],
 		"properties":{
@@ -62,6 +63,7 @@ var toolList = []tool{
 			"asker":{"type":"object"},
 			"recommendation":{"type":"string"},
 			"default":{"type":"string"},
+			"approval_requirement":{"type":"string","maxLength":8192,"description":"Independent rule requiring a fresh human decision only; not an action category or an existing in-scope authorization."},
 			"deadline":{"type":"string","format":"date-time"},
 			"evidence":{"type":"object"},
 			"classes_claimed":{"type":"array","items":{"type":"string"}},
@@ -103,11 +105,14 @@ type toolResult struct {
 }
 
 type escalationResult struct {
-	ID       string                `json:"id"`
-	Status   string                `json:"status"`
-	State    types.EscalationState `json:"state,omitempty"`
-	Decision *types.ClosedInfo     `json:"decision,omitempty"`
-	Missing  []string              `json:"missing,omitempty"`
+	ID              string                `json:"id"`
+	Status          string                `json:"status"`
+	State           types.EscalationState `json:"state,omitempty"`
+	Decision        *types.ClosedInfo     `json:"decision,omitempty"`
+	Missing         []string              `json:"missing,omitempty"`
+	ActionPerformed bool                  `json:"action_performed"`
+	HumanResponse   bool                  `json:"human_response"`
+	Duplicate       bool                  `json:"duplicate,omitempty"`
 }
 
 // Serve reads and writes one JSON-RPC message per line. It returns when input
@@ -224,7 +229,7 @@ func runTool(ctx context.Context, client Client, name string, args json.RawMessa
 		if err := envelope.Validate(); err != nil {
 			return escalationResult{}, err
 		}
-		current, _, err := client.Submit(ctx, envelope)
+		current, created, err := client.Submit(ctx, envelope)
 		if err != nil {
 			return escalationResult{}, err
 		}
@@ -232,10 +237,12 @@ func runTool(ctx context.Context, client Client, name string, args json.RawMessa
 		if err != nil {
 			return escalationResult{}, err
 		}
+		result := toolEscalation(current)
+		result.Duplicate = !created
 		if current.State != types.StateClosed {
-			return escalationResult{ID: current.ID, Status: "pending"}, nil
+			result.State = ""
 		}
-		return toolEscalation(current), nil
+		return result, nil
 	}
 
 	var target struct {
@@ -262,6 +269,10 @@ func toolEscalation(current types.Escalation) escalationResult {
 	if current.Closed != nil {
 		result.Status = string(current.Closed.State)
 		result.Decision = current.Closed
+		result.HumanResponse = current.Closed.State == types.ClosedResolved &&
+			strings.TrimSpace(current.Closed.By) != "" &&
+			strings.TrimSpace(current.Closed.Surface) != "" &&
+			strings.TrimSpace(current.Closed.DeliveryID) != ""
 		if current.Judged != nil {
 			result.Missing = current.Judged.Missing
 		}

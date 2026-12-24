@@ -259,3 +259,192 @@ func TestConcurrentShadowReservation(t *testing.T) {
 		t.Fatalf("consumed %d slots, want %d", n, limit)
 	}
 }
+
+func TestApprovalRequirementAnswers(t *testing.T) {
+	for _, path := range []string{"token", "peer", "poll"} {
+		for _, choice := range []string{"approve", "deny"} {
+			t.Run(path+"/"+choice, func(t *testing.T) {
+				s := openTestStore(t, t.TempDir())
+				ctx := t.Context()
+				env := testEnvelope("mandatory")
+				env.ApprovalRequirement = "fresh approval before publishing"
+				env.Callback = &types.CallbackSpec{Type: types.CallbackWait}
+				intake, err := s.CreateOrGetEscalation(ctx, env, "live")
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := intake.Escalation.ID
+				d := types.Delivery{DeliveryID: "delivery", EscalationID: id, Channel: "operator"}
+				token, err := s.BeginDelivery(ctx, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Status, d.Handle = types.DeliveryDelivered, "handle"
+				if err := s.RecordDelivery(ctx, d); err != nil {
+					t.Fatal(err)
+				}
+				apply := func(choice, by string) error {
+					switch path {
+					case "token":
+						_, err := s.ResolveEscalation(ctx, id, Resolution{Token: token, Choice: choice, Text: "decision", By: by})
+						return err
+					case "peer":
+						return s.ResolvePeerAnswer(ctx, types.PendingAnswer{
+							EscalationID: id, DeliveryID: d.DeliveryID, Surface: d.Channel, Choice: choice, Text: "decision", By: by,
+						})
+					default:
+						_, err := s.ApplyPoll(ctx, d, types.PollResult{
+							State: types.PollAnswered, Choice: choice, Text: "decision", By: by,
+							FallbackCallback: &types.CallbackSpec{Type: types.CallbackExec, Argv: []string{"callback"}},
+						})
+						return err
+					}
+				}
+				for _, by := range []string{"", " \t\n"} {
+					if err := apply(choice, by); err == nil {
+						t.Fatal("unattributed answer accepted")
+					}
+					e, err := s.GetEscalation(ctx, id)
+					if err != nil || e.Closed != nil || e.State != types.StateDelivered || e.Envelope.Callback.Type != types.CallbackWait {
+						t.Fatalf("unattributed answer changed escalation: %+v, %v", e, err)
+					}
+					callbacks, err := s.ListCallbacks(ctx)
+					if err != nil || len(callbacks) != 0 {
+						t.Fatalf("unattributed answer queued callback: %+v, %v", callbacks, err)
+					}
+				}
+				if _, err := s.ResolveEscalation(ctx, id, Resolution{Token: "invalid", Choice: choice, By: "member"}); !errors.Is(err, ErrInvalidToken) {
+					t.Fatalf("invalid token: %v", err)
+				}
+				if err := apply(choice, "member"); err != nil {
+					t.Fatal(err)
+				}
+				for _, retryChoice := range []string{choice, "replacement"} {
+					err := apply(retryChoice, "another member")
+					var closed *AlreadyClosedError
+					if path == "poll" && err != nil || path != "poll" && !errors.As(err, &closed) {
+						t.Fatalf("duplicate answer: %v", err)
+					}
+				}
+				e, err := s.GetEscalation(ctx, id)
+				if err != nil || e.Closed == nil || e.Closed.State != types.ClosedResolved || e.Closed.Choice != choice || e.Closed.By != "member" || e.Closed.Text != "decision" {
+					t.Fatalf("first answer not retained: %+v, %v", e.Closed, err)
+				}
+				callbacks, err := s.ListCallbacks(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path == "poll" {
+					if len(callbacks) != 1 || callbacks[0].Payload.Escalation.Closed.Choice != choice || callbacks[0].Payload.Escalation.Closed.By != "member" {
+						t.Fatalf("answer callback: %+v", callbacks)
+					}
+				} else if len(callbacks) != 0 {
+					t.Fatalf("unexpected callbacks: %+v", callbacks)
+				}
+			})
+		}
+	}
+}
+
+func TestApprovalRequirementIntakeIdempotency(t *testing.T) {
+	s := openTestStore(t, t.TempDir())
+	ctx := t.Context()
+	env := testEnvelope("mandatory-retry")
+	env.ApprovalRequirement = "fresh approval before publishing"
+	first, err := s.CreateOrGetEscalation(ctx, env, "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.CreateOrGetEscalation(ctx, env, "live")
+	if err != nil || retry.Created || retry.Escalation.ID != first.Escalation.ID || retry.Escalation.Envelope.ApprovalRequirement != env.ApprovalRequirement {
+		t.Fatalf("intake retry: %+v, %v", retry, err)
+	}
+	changed := env
+	changed.Question = "A different question?"
+	if _, err := s.CreateOrGetEscalation(ctx, changed, "live"); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("changed question: %v", err)
+	}
+	for _, requirement := range []string{"another independent requirement", ""} {
+		changed = env
+		changed.ApprovalRequirement = requirement
+		if _, err := s.CreateOrGetEscalation(ctx, changed, "live"); !errors.Is(err, ErrIdempotencyConflict) {
+			t.Fatalf("changed approval requirement %q: %v", requirement, err)
+		}
+	}
+}
+
+func TestApprovalRequirementAnswerCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path      string
+		mandatory bool
+		poll      types.PollResult
+		state     types.EscalationState
+		closed    types.ClosedState
+	}{
+		{name: "legacy token", path: "token", state: types.StateClosed, closed: types.ClosedResolved},
+		{name: "legacy peer", path: "peer", state: types.StateClosed, closed: types.ClosedResolved},
+		{name: "legacy poll", poll: types.PollResult{State: types.PollAnswered, Choice: "approve"}, state: types.StateClosed, closed: types.ClosedResolved},
+		{name: "external closure", mandatory: true, poll: types.PollResult{State: types.PollAnswered, Choice: "approve", ExternalClosure: "settled elsewhere"}, state: types.StateClosed, closed: types.ClosedAnsweredElsewhere},
+		{name: "cancellation", mandatory: true, poll: types.PollResult{ExternalClosure: "cancelled externally"}, state: types.StateClosed, closed: types.ClosedAnsweredElsewhere},
+		{name: "dismissal", mandatory: true, poll: types.PollResult{State: types.PollDismissed, Choice: "approve"}, state: types.StateParked},
+		{name: "empty answer", mandatory: true, poll: types.PollResult{State: types.PollAnswered}, state: types.StateDelivered},
+		{name: "still open", mandatory: true, poll: types.PollResult{State: types.PollOpen}, state: types.StateDelivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t, t.TempDir())
+			ctx := t.Context()
+			env := testEnvelope("compatibility")
+			if tc.mandatory {
+				env.ApprovalRequirement = "fresh approval before publishing"
+			}
+			env.Callback = &types.CallbackSpec{Type: types.CallbackExec, Argv: []string{"callback"}}
+			intake, err := s.CreateOrGetEscalation(ctx, env, "live")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := intake.Escalation.ID
+			d := types.Delivery{DeliveryID: "delivery", EscalationID: id, Channel: "operator"}
+			token, err := s.BeginDelivery(ctx, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Status, d.Handle = types.DeliveryDelivered, "handle"
+			if err := s.RecordDelivery(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.path {
+			case "token":
+				_, err = s.ResolveEscalation(ctx, id, Resolution{Token: token, Choice: "approve"})
+			case "peer":
+				err = s.ResolvePeerAnswer(ctx, types.PendingAnswer{EscalationID: id, DeliveryID: d.DeliveryID, Surface: d.Channel, Choice: "approve"})
+			default:
+				_, err = s.ApplyPoll(ctx, d, tc.poll)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := s.GetEscalation(ctx, id)
+			if err != nil || e.State != tc.state {
+				t.Fatalf("escalation state: %+v, %v", e, err)
+			}
+			if tc.closed == "" {
+				if e.Closed != nil {
+					t.Fatalf("non-decision closed escalation: %+v", e.Closed)
+				}
+			} else if e.Closed == nil || e.Closed.State != tc.closed || e.Closed.By != "" {
+				t.Fatalf("closure: %+v", e.Closed)
+			} else if tc.closed == types.ClosedResolved && e.Closed.Choice != "approve" || tc.closed != types.ClosedResolved && (e.Closed.Choice != "" || e.Closed.Text != "") {
+				t.Fatalf("decision: %+v", e.Closed)
+			}
+			callbacks, err := s.ListCallbacks(ctx)
+			wantCallbacks := 0
+			if tc.closed == types.ClosedResolved {
+				wantCallbacks = 1
+			}
+			if err != nil || len(callbacks) != wantCallbacks {
+				t.Fatalf("callbacks: %+v, %v", callbacks, err)
+			}
+		})
+	}
+}

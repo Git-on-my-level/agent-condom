@@ -237,6 +237,32 @@ func TestTimeoutKillsProcessGroupAndSkipAvoidsExec(t *testing.T) {
 	}
 }
 
+func TestIndependentApprovalSkipsAllCommandsAndReplayDecisions(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "executed")
+	command := []string{"/bin/sh", "-c", `printf executed >> "$1"; printf '%s' '{"outcome":"auto_answer","decision":"Proceed"}'`, "sh", marker}
+	r := judge.ChainRunner{
+		Config: config.JudgeConfig{
+			Chain: []config.JudgeRunner{{Argv: command}}, Final: types.OutcomeAutoAnswer,
+			VerifyAutoAnswer: &config.VerifyConfig{Argv: command},
+		},
+		PrecedentsCmd: command, OverridesCmd: command,
+	}
+	e := types.Envelope{Question: "Approve this sample?", ApprovalRequirement: "The task requires a fresh human response."}
+	got, err := r.Run(t.Context(), e, policy.Policy{}, now, nil, false)
+	if err != nil || got.Outcome != types.OutcomeEscalate || got.Source != types.SourceRules || got.JudgeRaw != nil {
+		t.Fatalf("mandatory result: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("mandatory ask executed a command: %v", err)
+	}
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(`{"outcome":"auto_answer","decision":"Proceed"}`), json.RawMessage(`invalid`)} {
+		got, err := judge.EvalDeterministic(e, raw, policy.Policy{}, now, types.OutcomeAutoAnswer, false)
+		if err != nil || got.Outcome != types.OutcomeEscalate || got.JudgeRaw != nil || got.Decision != "" {
+			t.Fatalf("mandatory replay: %+v, %v", got, err)
+		}
+	}
+}
+
 func TestProjectOverrides(t *testing.T) {
 	global := config.JudgeConfig{
 		Chain: []config.JudgeRunner{{Argv: []string{"unused"}}}, Final: types.OutcomeEscalate,

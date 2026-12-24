@@ -141,7 +141,8 @@ func TestT3ResolutionOrderAndTemplates(t *testing.T) {
 				Judged: types.Judged{Topic: "A change"},
 				Envelope: types.Envelope{
 					Kind: "review", Question: "Evaluate this change", PreferredHandle: tc.preferred,
-					Subject: &types.Subject{Key: tc.key, URL: tc.url},
+					ApprovalRequirement: "Operator must review this sample separately.",
+					Subject:             &types.Subject{Key: tc.key, URL: tc.url},
 				},
 				Options: map[string]any{"packet_template": "Review {{.Topic}} for {{.Key}}."},
 			}
@@ -151,6 +152,7 @@ func TestT3ResolutionOrderAndTemplates(t *testing.T) {
 				t.Fatalf("Deliver = %+v, %v", out, err)
 			}
 			if !strings.Contains(packet, "Review A change for "+tc.key) ||
+				!strings.Contains(packet, "Fresh human decision required: Operator must review this sample separately.") ||
 				!strings.Contains(packet, "acdm resolve item-1 --token test-token") ||
 				!hasMarker(packet, "delivery-1") {
 				t.Fatalf("invalid packet: %q", packet)

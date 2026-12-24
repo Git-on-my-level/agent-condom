@@ -22,6 +22,7 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency_conflict")
 	ErrInvalidToken        = errors.New("invalid_token")
 	ErrNotFound            = sql.ErrNoRows
+	ErrAnswerAttribution   = errors.New("answer attribution is required for approval_requirement")
 )
 
 type AlreadyRunningError struct{}

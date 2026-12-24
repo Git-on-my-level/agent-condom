@@ -77,7 +77,7 @@ func (s service) ResolvePeerAnswer(ctx context.Context, home string, answer type
 		return types.ErrPermanent
 	}
 	tr, err := s.db.ResolvePeerAnswer(ctx, answer)
-	if errors.Is(err, store.ErrInvalidToken) || errors.Is(err, policy.ErrPrecedentSecret) || errors.Is(err, policy.ErrPrecedentOneTime) {
+	if errors.Is(err, store.ErrInvalidToken) || errors.Is(err, policy.ErrPrecedentSecret) || errors.Is(err, policy.ErrPrecedentOneTime) || errors.Is(err, store.ErrAnswerAttribution) {
 		return types.ErrPermanent
 	}
 	if err == nil && tr.Precedent != nil {
@@ -166,7 +166,7 @@ func apiError(err error) error {
 		return api.ErrIdempotencyConflict
 	case errors.Is(err, store.ErrNotFound):
 		return api.ErrNotFound
-	case errors.Is(err, engine.ErrUnknownProject), errors.Is(err, policy.ErrPrecedentSecret), errors.Is(err, policy.ErrPrecedentOneTime):
+	case errors.Is(err, engine.ErrUnknownProject), errors.Is(err, policy.ErrPrecedentSecret), errors.Is(err, policy.ErrPrecedentOneTime), errors.Is(err, store.ErrAnswerAttribution):
 		return fmt.Errorf("%w: %w", api.ErrInvalid, err)
 	case errors.As(err, &closed):
 		return fmt.Errorf("%w: %w", api.ErrConflict, err)
