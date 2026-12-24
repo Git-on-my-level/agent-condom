@@ -8,11 +8,18 @@ import (
 )
 
 // Normalize turns an optional judge decision into the final judgment. The
-// judge decides. The only deterministic rules are physics: a route that skips
-// judging escalates, a P0 never bounces, a bounce must name what is missing
-// on a non-P0 decision, and invalid or absent judge output takes the final
+// judge decides unless an independent human approval is required. A route
+// that skips judging escalates, a P0 never bounces, a bounce must name missing
+// information on a non-P0 decision, and invalid or absent output takes the final
 // fallback. Class hints from Analyze never override a valid judge decision.
 func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallback types.Outcome, routeSkipJudge bool) types.Judged {
+	if e.ApprovalRequirement != "" {
+		return types.Judged{
+			Outcome: types.OutcomeEscalate, Urgency: types.UrgencyBlocking,
+			Classes: sortedClasses(a.Classes), Topic: defaultTopic(e),
+			Source: types.SourceRules, Guard: "independent human approval required",
+		}
+	}
 	if routeSkipJudge {
 		// Ignore any raw decision supplied by a replay for this route.
 		return types.Judged{

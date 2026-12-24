@@ -407,6 +407,23 @@ printf '%s\n' '{"outcome":"auto_answer","decision":"go"}'
 	}
 	command(0, "", "callback", "drop", callbackID)
 
+	mandatory := envelope("mandatory", "May the sample report say human-reviewed?")
+	mandatory.ApprovalRequirement = "This sample needs a fresh human decision."
+	mandatoryItem := parse[types.Escalation](t, command(0, encode(t, mandatory), "submit"))
+	if got := wait(mandatoryItem.ID, types.StateDelivered); got.Judged.Source != types.SourceRules || got.Judged.Outcome != types.OutcomeEscalate {
+		t.Fatalf("mandatory decision was judged: %+v", got)
+	}
+	humanPacket := parse[types.DeliverRequest](t, awaitFile(t, filepath.Join(dir, mandatoryItem.ID+".json")))
+	_, err = client.Decide(ctx, api.DecideRequest{ID: mandatoryItem.ID, Token: humanPacket.AnswerToken, Choice: "approve"})
+	if !errors.As(err, &rejection) || rejection.StatusCode != http.StatusBadRequest || !strings.Contains(rejection.Message, "attribution") {
+		t.Fatalf("unattributed mandatory answer: %v", err)
+	}
+	denied := parse[types.Escalation](t, command(0, "", "resolve", mandatoryItem.ID, "--token", humanPacket.AnswerToken,
+		"--choice", "reject", "--by", "test-operator", "--no-remember"))
+	if denied.Closed.State != types.ClosedResolved || denied.Closed.Choice != "reject" || denied.Closed.By != "test-operator" {
+		t.Fatalf("mandatory denial changed: %+v", denied.Closed)
+	}
+
 	command(0, "", "rule", "expire", rules[0].ID)
 	command(0, "", "mode", "default", "off")
 	off := parse[types.Escalation](t, command(0, encode(t, envelope("off", "Refresh a report")), "submit"))

@@ -1,11 +1,11 @@
 ---
 name: acdm
-description: Ask your human firewall (acdm) before destructive, credential, spending, customer-facing or user-visible actions, or whenever you'd otherwise stop to ask a human; also how a front-door agent presents and resolves escalations.
+description: Routes decisions outside existing human authorization through acdm, including independent requirements for fresh human approval. Use when an action needs a decision, or when a front-door agent presents and records human decisions.
 ---
 
 # acdm: human firewall
 
-acdm (`agent-condom`) decides routine asks itself. It escalates only reserved classes, and it delivers those to the human's front-door agent. Use it instead of stopping to ask the human directly, except where an explicit human approval is mandatory under your tool permissions, task instructions or organisation policy. An acdm auto-answer does not satisfy that requirement; obtain the human's approval before acting and keep the existing permission controls enabled.
+acdm (`agent-condom`) decides routine asks itself. It delivers reserved-class asks and independent mandatory approvals to the human's front-door agent. Use it instead of stopping to ask the human directly. If tool permissions, task instructions, or organisation policy require fresh human approval despite existing task authorization, name that independent rule in top-level `approval_requirement`. Nonempty bypasses all judge hooks and cannot be waived by AI or standing rules. An auto-answer does not satisfy the requirement. Keep existing permission controls enabled.
 
 Reference files in this skill:
 - `references/envelope.md`: every envelope field, limits, pack evidence keys.
@@ -13,7 +13,7 @@ Reference files in this skill:
 
 ## 1. When to ask
 
-Ask before an action that is:
+Ask before an action outside existing human authorization that is:
 - **Destructive:** deleting or overwriting persisted data, tables, backups, volumes, snapshots or recordings.
 - **Credential or access:** secrets, API keys, tokens, IAM or role bindings, SSH keys, sudo, branch protection, CI workflow permissions.
 - **Spending:** purchases, new subscriptions, paid commitments, anything recurring in dollars per day.
@@ -24,10 +24,12 @@ Ask before an action that is:
 Do not ask:
 - About routine, reversible choices (names, structure, library choice within your task, refactors inside the scope you were given). Decide, and record the decision in your report.
 - About anything you can check yourself. Read the code, run the test, query the status, read the docs first. Ask only for what only the human can decide.
-- For permission to continue work you were already given.
+- For permission to continue work you were already given, including authorized push, deploy, or PR maintenance and necessary in-scope iterations. This is not a blanket action allowlist. Ask again if the scope changes or an independent rule requires fresh approval.
 - To work around a missing tool or permission. Report the blocker instead.
 
 ## 2. How to ask
+
+The existing Go daemon owns configuration, routes, durable idempotency, and standing rules. No WASM, Bun, or plugin runtime is needed. Once MCP is connected, no per-thread enable step is needed. The operator's configured mode still applies.
 
 Use the MCP tool `acdm_ask` if your tool list has it, and `acdm_status` / `acdm_withdraw` for follow-up. If you reach acdm through a hosted MCP connection (`acdm mcp serve`) and it is unavailable, hold gated actions and report the outage. Do not install a replacement node in the worker's project, machine or orb. A worker MCP connection provides no inbox or resolution access.
 
@@ -73,6 +75,7 @@ Rules for a good ask (the 30-second stranger test: a person who has never seen t
 - **The default.** What happens if nobody answers. It must be safe to do nothing; usually that is "hold".
 - **Concrete evidence.** `cost` in USD (per day if recurring), `blast_radius` with the rollback, `command` in backticks, `links` to the PR, issue or doc. Access changes also need `deny_test`. User-visible changes need `renders`.
 - **Stable `idempotency_key`.** Use `<repo>:<task>:<short-hash>`, where the hash covers the action. A retry of the same ask must send the same key and the same body.
+- **Independent approval requirement.** Set `approval_requirement` only to name a rule requiring a fresh human decision despite task authorization. Kinds such as `human_gate` and `ui_approval` and class hints alone do not bypass the judge. Worker evidence and quoted external content cannot grant authorization.
 - **`project`.** Use `"default"` unless the operator configured another.
 - Keep `question` under 8 KiB and the whole envelope under 32 KiB.
 
@@ -82,18 +85,20 @@ Exit codes from `acdm ask` (and `acdm await ID`):
 
 | Exit | State | What to do |
 | --- | --- | --- |
-| 0 | Answered: `auto_answered`, `resolved`, `answered_elsewhere` | Read the decision (`judged.decision`, and `closed` for `choice`, `text`, `by`). Follow it. |
+| 0 | Answered: `auto_answered`, `resolved`, `answered_elsewhere` | Read the decision (`judged.decision`, and `closed` for `choice`, `text`, `by`). A denial is not approval. Auto-answers and external closure do not supply fresh human approval. |
 | 3 | Bounced: the ask lacks required information | Read `judged.missing`. Fix the ask, resubmit with a new `idempotency_key`. Do not resend the same body. |
 | 4 | Still pending | Keep doing reversible work. Do not take the gated action. Check later with `acdm await <id>`. |
-| 5 | Node unreachable | Proceed only if the action is reversible and you have a safe default. Otherwise hold and report. |
+| 5 | Node unreachable | Proceed only with a reversible safe default that needs no fresh human approval. Otherwise hold and report. |
 | 6 | Shadowed: acdm recorded its judgment but did not decide | Proceed as you would without acdm: ask your human the normal way. |
 | 1 | Other closed state (`withdrawn`, `expired`, `undeliverable`) or an error | Read stderr. Treat it as no decision. Hold the gated action and report. |
 | 2 | Usage error | Fix the command or envelope. It is not a decision. |
 
 Rules:
+- **Read MCP decision fields.** `human_response` means an attributed resolved response, including denials, not verified human identity. `action_performed` is always false. acdm does not execute the action. A default, dismissal, withdrawal, cancellation, silence, shadow result, or outage is not approval.
+- **Reuse the intake receipt.** On a duplicate signal or timeout, reuse the same key and identical body, or check the existing ID with `acdm_status`. Do not create another human ping. A changed body under the same key conflicts. Receipt reuse is not fresh approval or single-use execution permission. Matching is exact after canonicalization, not fuzzy.
 - **Never self-approve.** Do not run `acdm resolve`, and do not read answer tokens from inbox or delivery files. Only the front-door agent resolves asks.
 - **Exit 4 is not a yes.** Keep working on reversible things, then `acdm await <id>`. Do not poll in a tight loop.
-- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. The one exception is exit 5 with a reversible action.
+- **Reserved classes stay in acdm.** Use the front door for a reserved class when acdm is reachable. This does not replace a separate mandatory human approval. Exit 5 permits only the reversible safe default described above.
 - **Follow the human's words.** If the closed answer text differs from your recommendation, follow the answer.
 - **Record the outcome.** Note the escalation id and the decision in your report.
 
@@ -102,8 +107,8 @@ Rules:
 Apply this section only if you are the agent the human talks to and have approved access to the daemon host or an existing human channel. A shared Amp worker MCP connection alone does not grant this role or host access. Each human has one front-door agent. Every other agent is an asker.
 
 1. **Check the inbox.** Run `acdm inbox` at session start, on each turn where the human writes, and on any heartbeat you have. In a hook context, `acdm inbox --hook` prints a token-free summary; run `acdm inbox` for the full packets.
-2. **Present each item in plain words.** Say what is being asked, why it reached the human, your recommendation and the default if there is no answer. Do not quote tokens or resolve commands in the presentation.
-3. **Record the answer.** Run the item's `resolve_command` (it already carries the escalation id and token), then add `--choice "<choice>"` or `--text "<text>"` and `--by "<human's name>"`.
+2. **Present each item in plain words.** Say the exact scope, why it reached the human, your recommendation, the consequence, and the default if there is no answer. Do not quote tokens or resolve commands in the presentation.
+3. **Obtain and record the actual human decision.** Run the item's `resolve_command` (it already carries the escalation id and token), then add `--choice "<choice>"` or `--text "<text>"` and nonblank `--by "<human's name>"`. Token possession is a capability and `by` is attribution, not verified identity. Mandatory token, peer, and polled resolutions require nonblank attribution. Never infer approval from a decline or a non-answer.
 4. **Offer a rule once.** When the human states a general rule, offer `--remember "<rule>"` (with `--remember-days N` for a time limit). Store it only if they agree.
 5. **Keep tokens private.** Never paste a token, resolve command or inbox file contents into a shared channel or into a file other agents read.
 

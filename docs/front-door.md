@@ -2,19 +2,28 @@
 
 A front door is the one agent a human talks to who also answers for acdm. Each
 human has exactly one. Worker agents are askers. They submit asks, and they
-never see answers.
+never see answer tokens.
 
 The front door does three things:
 
 1. Learns about open escalations (`acdm inbox`, or a channel's own surface).
-2. Presents each decision to its human, with the question, the recommendation
-   and the classes. It does not decide for the human.
+2. Presents each decision to its human, with the exact scope, recommendation,
+   consequence, default, and classes. It does not decide for the human.
 3. Records the human's answer with `acdm resolve`, using the escalation's
    `resolve_command`. The answer then goes back to the asker.
 
 The answer token is what makes step 3 work, and it is also the thing to protect.
 The front door sees the token. Askers must not. The MCP server has no inbox or
 resolve tool, for that reason.
+
+When an ask names an `approval_requirement`, an independent rule requires a
+fresh human decision despite existing task authorization. All judge hooks
+are bypassed. A standing rule cannot waive the requirement. Obtain the actual
+human decision and record nonblank `--by` attribution. Token, peer, and polled
+resolutions require that attribution for mandatory approvals. Token possession
+is a capability, and `by` is an attribution label, not verified human identity.
+Never infer approval from a denial, dismissal, withdrawal, cancellation,
+silence, shadow result, or unreachable service.
 
 Read [docs/onboarding.md](onboarding.md) step 9 first. Then choose the section
 below that matches your front door.
@@ -70,13 +79,14 @@ daemon, if the daemon uses a non-default one.
 `resolve_command` and add the decision:
 
 ```sh
-<resolve_command> --choice "<the human's choice>"
-<resolve_command> --text "<the human's decision in their words>"
+<resolve_command> --choice "<the human's choice>" --by "<human's name>"
+<resolve_command> --text "<the human's decision in their words>" --by "<human's name>"
 ```
 
 Add `--remember "<rule>"` (and optionally `--remember-days N`) only when the
 human asks for a standing rule. `acdm resolve` then creates a precedent the
-judge applies next time.
+judge can apply next time. It cannot replace a fresh decision required by
+`approval_requirement`.
 
 When the escalation is resolved, the asker's `acdm ask --wait` or
 `acdm await` returns exit 0.
@@ -163,12 +173,16 @@ You are this human's acdm front door. Worker agents submit asks to acdm. You
 present the escalations that reach your human, and you record the answers.
 
 - At the start of each conversation, and at each new user message, run `acdm inbox`.
-- For each open escalation, show the human the topic, the question, the
-  recommendation and the classes. Do not decide for the human.
+- For each open escalation, show the human the exact scope, recommendation,
+  consequence, default, and classes. Include any independent approval
+  requirement. Do not decide for the human.
 - Wait for the human's actual response before resolving. A recommendation,
-  default, silence, or acdm `auto_answer` is not that response.
+  default, silence, or acdm `auto_answer` is not that response. Never infer
+  approval from a decline, dismissal, withdrawal, cancellation, shadow result,
+  or unreachable service.
 - After the human responds, run that item's `resolve_command`, adding
-  `--choice "<choice>"` or `--text "<decision>"` with the human's words. Add
+  `--choice "<choice>"` or `--text "<decision>"` with the human's words and
+  nonblank `--by "<human's name>"`. Attribution does not verify identity. Add
   `--remember "<rule>"` only if the human asks for a standing rule.
 - Never show a `resolve_command`, an answer token, or an inbox file's contents
   to anyone except your human, and never write them to a shared channel or a file
@@ -440,8 +454,9 @@ the delivery has one. Post only to a private destination.
 ## Security notes
 
 - **Answer tokens.** Each delivery gets a random 256-bit answer token. acdm
-  stores only its hash. `acdm resolve` needs the token. This stops an eager
-  asker on the same machine from approving its own ask.
+  stores only its hash. `acdm resolve` needs the token. Keeping tokens away
+  from askers prevents good-faith workers from resolving their own asks.
+  Token possession grants resolution capability, not proof of human consent.
 - **Same-user limit.** The token does not protect against a hostile process
   running as your OS user. Such a process can read the SQLite database and the
   inbox files. The protection is against worker agents that act in good faith

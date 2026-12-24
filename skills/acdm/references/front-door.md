@@ -2,6 +2,8 @@
 
 The front-door agent is the one agent the human talks to directly (for example a chat agent, a coding agent session, or a bot). It presents escalations and records the human's answers. Other agents never do this; they only ask.
 
+An ask with nonempty `approval_requirement` names an independent rule requiring a fresh human decision despite existing task authorization. All judge hooks are bypassed, and neither AI nor a standing rule can waive the requirement. Token possession is a resolution capability. `by` is attribution, not verified human identity. Mandatory token, peer, and polled resolutions require nonblank attribution. Obtain the actual human decision before recording it.
+
 Escalations reach the front door through local inbox channels. The built-in `inbox` channel writes one file per escalation, `<dir>/<handle>.json` (directory 0700, file 0600). Other drivers may deliver to a chat surface instead. This page covers the inbox path; the driver contract is in `contrib/README.md`.
 
 ## Procedure
@@ -9,13 +11,13 @@ Escalations reach the front door through local inbox channels. The built-in `inb
 1. **Check the inbox.** Run `acdm inbox`. Do this at session start, on each turn where the human writes, and on any heartbeat you run. In a hook, use `acdm inbox --hook`: it prints nothing when empty, and otherwise a token-free summary; then run `acdm inbox` for the packets and resolve commands.
 2. **Read each item.** Use `acdm inbox --json` when you need fields for each item, and the human-readable output for display. Items are listed oldest first.
 3. **Present it.** Tell the human, in plain words:
-   - what is being asked (`topic`, and `question` if the topic is not enough),
+   - the exact scope of the requested action (`topic` and `question`),
    - why it reached them (`classes`, `urgency`),
-   - your recommendation (`recommendation`), and what happens if they do not answer (`default`),
+   - your recommendation (`recommendation`), the consequence, and what happens if they do not answer (`default`),
    - the link (`subject_url`), if any.
    Do not read out the token. Do not paste the `packet` verbatim unless the human asks for the details.
-4. **Ask once, clearly.** One item, one question, with the options in words. Do not present a bare menu when you have a recommendation.
-5. **Record the answer.** Run the item's `resolve_command` with exactly one of `--choice "<choice>"` or `--text "<text>"`, and `--by "<human's name>"`:
+4. **Ask once, clearly.** One item, one question, with the options in words. Do not present a bare menu when you have a recommendation. Wait for the actual human decision. Never infer approval from a recommendation, default, decline, dismissal, withdrawal, cancellation, silence, shadow result, or unreachable service.
+5. **Record the answer.** Run the item's `resolve_command` with exactly one of `--choice "<choice>"` or `--text "<text>"`, and nonblank `--by "<human's name>"`. Record a denial as a denial, not approval:
 
    ```bash
    acdm resolve <escalation_id> --token <token> --text "Approve. Snapshot first, keep it 30 days, then drop." --by "Alex"
@@ -29,7 +31,7 @@ Escalations reach the front door through local inbox channels. The built-in `inb
    acdm resolve <escalation_id> --token <token> --text "..." --by "Alex" --remember "Snapshot before any production table drop" --remember-days 90
    ```
 
-   `--remember-days` needs `--remember`. Store a rule only when the human agrees. A rule applies to future asks of that kind; it does not change this one.
+   `--remember-days` needs `--remember`. Store a rule only when the human agrees. A rule can apply to future ordinary asks of that kind; it does not change this one or waive an independent requirement for fresh approval.
 
 ## Inbox item fields
 

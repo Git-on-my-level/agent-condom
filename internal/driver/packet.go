@@ -106,6 +106,9 @@ func RenderPacket(req types.DeliverRequest) (string, error) {
 		}
 	}
 	packet = strings.TrimSpace(packet)
+	if req.Envelope.ApprovalRequirement != "" {
+		packet += "\n\nFresh human decision required: " + req.Envelope.ApprovalRequirement
+	}
 	if data.ResolveCommand != "" && !strings.Contains(packet, data.ResolveCommand) {
 		packet += "\n\nTo record the decision, run `" + data.ResolveCommand + "`."
 	}

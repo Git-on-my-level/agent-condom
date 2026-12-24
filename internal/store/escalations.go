@@ -311,6 +311,9 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		if strings.TrimSpace(answer.Choice) == "" && strings.TrimSpace(answer.Text) == "" {
 			return errors.New("answer choice or text is required")
 		}
+		if err := validateAnswerAttribution(e.Envelope, answer.By); err != nil {
+			return err
+		}
 		now := s.clock.Now().UTC()
 		closed := types.ClosedInfo{
 			State: types.ClosedResolved, Choice: answer.Choice, Text: answer.Text, By: answer.By,
@@ -359,6 +362,13 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		return Transition{}, err
 	}
 	return result, nil
+}
+
+func validateAnswerAttribution(envelope types.Envelope, by string) error {
+	if envelope.ApprovalRequirement != "" && strings.TrimSpace(by) == "" {
+		return ErrAnswerAttribution
+	}
+	return nil
 }
 
 func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.ClosedInfo, precedent *types.Precedent) (Transition, error) {

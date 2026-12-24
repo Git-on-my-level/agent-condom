@@ -9,11 +9,25 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Changed
 
+- Optional top-level `approval_requirement` names an independent rule requiring
+  a fresh human decision. In live mode it skips the judge, hooks, and verifier
+  and routes a blocking escalation; off and shadow modes remain unchanged.
+  Token, peer, and poll resolution require nonblank attribution for these asks.
+  Attribution and answer tokens do not authenticate human identity.
+- The existing MCP tools return `human_response` for resolved decisions with
+  nonblank `By`, `Surface`, and `DeliveryID`, including denials, and always
+  report `action_performed: false`. Repeated identical asks report
+  `duplicate: true`. Canonical whole-body idempotency reuses the receipt; it
+  grants neither execution authority nor fresh approval.
+- The judge prompt respects existing in-scope task authorization without
+  reconfirming it, while preserving independent approval requirements. Action
+  kinds and class hints do not create an allowlist or mandatory approval.
 - ANX write conflicts settle once. Breaker alerts identify the capacity check and waiting asks.
 - `acdm withdraw ID --reason TEXT` records the reason in the receipt and daily JSON report.
 - Guard overrides explain bounces and escalations and appear in replay.
 
-- The judge decides. Keyword regex detectors, `classes_claimed` and
+- Except for an independent `approval_requirement`, the judge decides.
+  Keyword regex detectors, `classes_claimed` and
   prerequisite (`requires` / `[prereq.*]`) checks are advisory hints in the
   prompt and no longer force escalations or bounces; configs that use them
   still load. A judge escalation with no class is no longer downgraded.
