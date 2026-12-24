@@ -74,8 +74,7 @@ type Options struct {
 	CallbackTimeout time.Duration
 	// AsyncWithdraw leaves remote side effects to the durable worker queue.
 	AsyncWithdraw bool
-	// StateDir holds overrides.jsonl and shadow-audit.jsonl. Empty disables
-	// cannot_execute and shadow audits.
+	// StateDir holds shadow-audit.jsonl. Empty disables shadow audits.
 	StateDir string
 }
 

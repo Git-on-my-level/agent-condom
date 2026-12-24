@@ -48,8 +48,6 @@ The judge reads `evidence` along with the question. No key is required by a rege
 
 The builtin `swe-ops` classes are `spend`, `deletion`, `access`, `customer_comms`, `user_visible` and `human_only`; `minimal` and `homelab` keep keyword detectors as hints. After a bounce, `judged.missing` says what the judge needs.
 
-If an auto-answer asks you to do something you cannot do yourself (sign in to a web console, complete an OAuth login), run `acdm cannot-execute <id> --reason "..."`. The ask goes to a human, and the correction teaches the judge.
-
 ## Idempotency and supersedes
 
 Scope: `(project, idempotency_key)`, per node.

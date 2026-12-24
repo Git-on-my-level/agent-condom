@@ -29,18 +29,10 @@ type Service interface {
 	SetMode(context.Context, string, string) error
 	RetryCallback(context.Context, string) error
 	DropCallback(context.Context, string) error
-	// CannotExecute reopens a closed auto-answer the asker cannot carry out
-	// and sends it to a human. Return ErrConflict when it was not auto-answered.
-	CannotExecute(context.Context, string, string) (types.Escalation, error)
 }
 
 type WithdrawRequest struct {
 	Reason string `json:"reason,omitempty"`
-}
-
-// CannotExecuteRequest says why the asker cannot carry out an auto-answer.
-type CannotExecuteRequest struct {
-	Reason string `json:"reason"`
 }
 
 var (

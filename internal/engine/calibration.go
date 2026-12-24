@@ -19,16 +19,11 @@ import (
 )
 
 const (
-	// OverridesFile collects human-labelled corrections in the state dir.
-	OverridesFile = "overrides.jsonl"
 	// ShadowAuditFile collects sampled auto-answers for later review.
 	ShadowAuditFile = "shadow-audit.jsonl"
 
 	shadowAuditTimeout = time.Minute
 )
-
-// ErrNoStateDir reports a calibration write without a state directory.
-var ErrNoStateDir = errors.New("engine has no state directory")
 
 var appendMu sync.Mutex
 
@@ -48,62 +43,6 @@ func appendJSONL(path string, record any) error {
 	}
 	_, err = f.Write(append(line, '\n'))
 	return errors.Join(err, f.Close())
-}
-
-// CannotExecuteRecord is the overrides.jsonl entry for a false negative: an
-// auto-answer the asking agent reported it cannot carry out.
-type CannotExecuteRecord struct {
-	Type         string        `json:"type"`
-	EscalationID string        `json:"escalation_id"`
-	Project      string        `json:"project"`
-	Kind         string        `json:"kind,omitempty"`
-	Question     string        `json:"question"`
-	AutoAnswer   string        `json:"auto_answer"`
-	JudgeOutcome types.Outcome `json:"judge_outcome,omitempty"`
-	Classes      []string      `json:"classes,omitempty"`
-	Reason       string        `json:"reason"`
-	// Confirmed is always false: the reason is the calling agent's own
-	// capability report, not a human correction, and the judge is told so.
-	Confirmed bool      `json:"confirmed"`
-	At        time.Time `json:"at"`
-}
-
-// CannotExecute reopens a closed auto-answer and sends it to a human without
-// judging it again, then records the correction in overrides.jsonl.
-func (e *Engine) CannotExecute(ctx context.Context, id, reason string) (types.Escalation, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return types.Escalation{}, errors.New("a reason is required")
-	}
-	if e.opts.StateDir == "" {
-		return types.Escalation{}, ErrNoStateDir
-	}
-	before, err := e.db.GetEscalation(ctx, id)
-	if err != nil {
-		return types.Escalation{}, err
-	}
-	reopened, err := e.db.ReopenForHuman(ctx, id, reason, e.opts.Config.Projects[before.Project].HumanTTL())
-	if err != nil {
-		return types.Escalation{}, err
-	}
-	record := CannotExecuteRecord{
-		Type: "fn_cannot_execute", EscalationID: id, Project: before.Project,
-		Kind: before.Envelope.EffectiveKind(), Question: before.Envelope.Question,
-		Reason: reason, At: e.opts.Clock.Now().UTC(),
-	}
-	if before.Closed != nil {
-		record.AutoAnswer = before.Closed.Text
-	}
-	if before.Judged != nil {
-		record.JudgeOutcome, record.Classes = before.Judged.JudgeOutcome, before.Judged.Classes
-	}
-	// The escalation is already reopened; a failed record only loses
-	// calibration data, so report it without undoing the escalation.
-	if err := appendJSONL(filepath.Join(e.opts.StateDir, OverridesFile), record); err != nil {
-		log.Printf("acdm: record cannot_execute for %s: %v", id, err)
-	}
-	e.WakeANX()
-	return reopened, nil
 }
 
 // ShadowAuditRecord is one sampled live auto-answer.

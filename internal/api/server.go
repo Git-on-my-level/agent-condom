@@ -116,7 +116,6 @@ func NewHandler(service Service) http.Handler {
 		err := service.Withdraw(r.Context(), r.PathValue("id"), req.Reason)
 		respond(w, http.StatusOK, Health{OK: true}, err)
 	})
-	mux.HandleFunc("POST /v1/escalations/{id}/cannot-execute", h.cannotExecute)
 	mux.HandleFunc("POST /v1/decide", h.decide)
 	mux.HandleFunc("GET /v1/rules", func(w http.ResponseWriter, r *http.Request) {
 		rules, err := service.ListRules(r.Context())
@@ -236,20 +235,6 @@ func (h handler) decide(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, ErrForbidden) {
 		err = ErrForbidden
 	}
-	respond(w, http.StatusOK, result, err)
-}
-
-func (h handler) cannotExecute(w http.ResponseWriter, r *http.Request) {
-	var req CannotExecuteRequest
-	if err := decode(w, r, &req); err != nil {
-		respond(w, 0, nil, err)
-		return
-	}
-	if strings.TrimSpace(req.Reason) == "" {
-		respond(w, 0, nil, fmt.Errorf("%w: reason is required", ErrInvalid))
-		return
-	}
-	result, err := h.service.CannotExecute(r.Context(), r.PathValue("id"), req.Reason)
 	respond(w, http.StatusOK, result, err)
 }
 

@@ -24,7 +24,7 @@ import (
 
 const usage = `Usage: acdm <command> [options]
 Commands: init, serve, doctor, ask, submit, await, inbox, resolve, withdraw,
-          cannot-execute, rule, eval, replay, report, status, mode, callback, mcp, service,
+          rule, eval, replay, report, status, mode, callback, mcp, service,
           version
 
 Config lives in $ACDM_HOME, else ./node.toml if present, else
@@ -46,7 +46,6 @@ type Client interface {
 	SetMode(context.Context, string, string) error
 	RetryCallback(context.Context, string) error
 	DropCallback(context.Context, string) error
-	CannotExecute(context.Context, string, string) (types.Escalation, error)
 }
 
 type Runtime interface {
@@ -149,8 +148,6 @@ func (c command) run(ctx context.Context, name string, args []string) (int, erro
 		return c.escalation(ctx, name, args)
 	case "resolve":
 		return c.resolve(ctx, args)
-	case "cannot-execute":
-		return c.cannotExecute(ctx, args)
 	case "withdraw", "mode", "callback":
 		return c.action(ctx, name, args)
 	case "rule":

@@ -309,38 +309,3 @@ func TestVerifyAutoAnswerUpgradesToEscalate(t *testing.T) {
 		t.Fatalf("verifier ran on an escalation: %+v, %v", got, err)
 	}
 }
-
-func TestOverridesReachThePrompt(t *testing.T) {
-	p := loadPolicy(t, "builtin:swe-ops")
-	dir := t.TempDir()
-	file := filepath.Join(dir, "overrides.jsonl")
-	write := `{"type":"fn_cannot_execute","project":"example","reason":"FILE_OVERRIDE"}
-not json
-{"type":"fn_cannot_execute","project":"other","reason":"OTHER_PROJECT"}
-`
-	if err := os.WriteFile(file, []byte(write), 0600); err != nil {
-		t.Fatal(err)
-	}
-	promptPath := filepath.Join(dir, "prompt")
-	r := judge.ChainRunner{
-		OverridesFile: file,
-		OverridesCmd:  []string{"/bin/sh", "-c", `grep -q '"project":"example"' || exit 4; printf '%s' '[{"label":"escalate","note":"CMD_OVERRIDE"}]'`},
-		Config: config.JudgeConfig{Chain: []config.JudgeRunner{{
-			Argv: []string{"/bin/sh", "-c", `cat > "$PROMPT"; printf '%s' '{"outcome":"escalate"}'`},
-			Env:  map[string]string{"PROMPT": promptPath},
-		}}},
-	}
-	got, err := r.Run(context.Background(), types.Envelope{Project: "example", Question: "q"}, p, now, nil, false)
-	if err != nil || got.JudgeError != "" {
-		t.Fatalf("run: %+v, %v", got, err)
-	}
-	prompt := read(t, promptPath)
-	if !strings.Contains(prompt, "FILE_OVERRIDE") || !strings.Contains(prompt, "CMD_OVERRIDE") || strings.Contains(prompt, "OTHER_PROJECT") {
-		t.Fatalf("prompt overrides wrong:\n%s", prompt)
-	}
-	// A missing file is not an error.
-	r.OverridesFile, r.OverridesCmd = filepath.Join(dir, "absent.jsonl"), nil
-	if got, err := r.Run(context.Background(), types.Envelope{Project: "example", Question: "q"}, p, now, nil, false); err != nil || got.JudgeError != "" {
-		t.Fatalf("missing overrides file: %+v, %v", got, err)
-	}
-}

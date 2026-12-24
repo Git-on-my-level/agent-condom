@@ -45,7 +45,6 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 	if err != nil {
 		return err
 	}
-	evaluation.useStateOverrides(node.DataDir)
 	db, err := store.Open(ctx, store.Options{
 		Node: node.Name, DataDir: node.DataDir, CorpusDir: node.CorpusDir, Clock: clock,
 	})

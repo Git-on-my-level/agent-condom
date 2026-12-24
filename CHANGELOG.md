@@ -30,14 +30,12 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Removed
 
+- Reopening auto-answers from the CLI or API and loading corrections into judge prompts.
+  Remove correction sources from project configuration and custom prompts before upgrading.
 - The third-person `human_action` draft guard and its `acdm report` counts.
 
 ### Added
 
-- `acdm cannot-execute <id> --reason` / `POST /v1/escalations/{id}/cannot-execute`
-  reopens an auto-answer to a human and appends to `overrides.jsonl`.
-- `overrides_file` / `overrides_cmd` feed human corrections to the judge
-  prompt as `{{.Overrides}}`.
 - `[judge.verify_auto_answer]`: optional second-opinion command that can
   upgrade an auto-answer to `escalate` (fail-open by default, `fail_closed`).
 - `[judge] shadow_audit_rate` / `shadow_audit_cmd`: deterministic sampling of

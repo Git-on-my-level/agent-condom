@@ -2,18 +2,15 @@ package engine_test
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
-	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -34,51 +31,6 @@ func readJSONL[T any](t *testing.T, path string) []T {
 		records = append(records, record)
 	}
 	return records
-}
-
-func TestCannotExecuteReescalatesWithoutRejudging(t *testing.T) {
-	dir := t.TempDir()
-	var evals int
-	f := setup(t, dir, cfg(), func(context.Context, engine.EvaluationRequest) (types.Judged, error) {
-		evals++
-		return types.Judged{Outcome: types.OutcomeAutoAnswer, JudgeOutcome: types.OutcomeAutoAnswer, Decision: "Rotate the key in the billing console."}, nil
-	})
-	deadline := testTime.Add(10 * time.Minute)
-	env := packet("console")
-	env.Deadline = &deadline
-	env.Question = "Rotate the API key in the billing console?"
-	item := intake(t, f, env)
-	tick(t, f)
-	assertClosed(t, f, item.ID, types.ClosedAutoAnswered)
-
-	f.clock.Advance(time.Hour)
-	reopened, err := f.engine.CannotExecute(t.Context(), item.ID, "sign-in-only web console")
-	if err != nil || reopened.State != types.StateReceived || reopened.Closed != nil ||
-		reopened.Judged.Outcome != types.OutcomeEscalate || reopened.Judged.Guard != "cannot_execute: sign-in-only web console" {
-		t.Fatalf("reopen: %+v, %v", reopened, err)
-	}
-	tick(t, f)
-	got := escalation(t, f, item.ID)
-	if got.State != types.StateDelivered || evals != 1 || len(f.router.delivered) != 1 || f.router.delivered[0].channel != "operator" {
-		t.Fatalf("expected direct human delivery without a second judgment: state %s, evals %d, deliveries %+v", got.State, evals, f.router.delivered)
-	}
-	if expires, err := f.db.ExpiresAt(t.Context(), item.ID); err != nil || expires.Before(f.clock.Now().Add(config.DefaultMinHumanTTL)) {
-		t.Fatalf("reopened escalation expires at %s, %v", expires, err)
-	}
-	records := readJSONL[engine.CannotExecuteRecord](t, filepath.Join(dir, engine.OverridesFile))
-	if len(records) != 1 || records[0].Type != "fn_cannot_execute" || records[0].EscalationID != item.ID ||
-		records[0].Reason != "sign-in-only web console" || records[0].AutoAnswer != "Rotate the key in the billing console." ||
-		records[0].Question != env.Question {
-		t.Fatalf("overrides = %+v", records)
-	}
-	if raw, err := os.ReadFile(filepath.Join(dir, engine.OverridesFile)); err != nil || !strings.Contains(string(raw), `"confirmed":false`) {
-		t.Fatalf("cannot_execute record not marked unconfirmed: %s, %v", raw, err)
-	}
-
-	// Only a closed auto-answer can be reopened.
-	if _, err := f.engine.CannotExecute(t.Context(), item.ID, "again"); err != store.ErrNotAutoAnswered {
-		t.Fatalf("second reopen: %v", err)
-	}
 }
 
 func TestMinHumanTTLOutlivesAgentDeadline(t *testing.T) {
