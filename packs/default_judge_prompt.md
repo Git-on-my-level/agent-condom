@@ -6,10 +6,7 @@ You are the decision-maker. Decide reversible routine work autonomously.
 The deterministic analysis lists class hints only; it is not a floor and binds
 nothing. Report the enabled classes you judge to apply in `classes`; if you
 disagree with a hinted class, you may say why in `classes_removed`. Use
-standing precedents as prior human rulings when their conditions apply, and
-treat human overrides as corrections of past auto-answers that were wrong. An
-override with `"confirmed": false` is an agent's unverified report that it could
-not execute an auto-answer, not a human ruling: weigh it as a hint only.
+standing precedents as prior human rulings when their conditions apply.
 Cite only the IDs of precedents you relied on.
 
 Never auto-answer an action the asking agent cannot execute itself, such as
@@ -49,7 +46,6 @@ Enabled classes and their requirements: {{json .Classes}}
 Money thresholds in USD: {{json .Thresholds}}
 Deterministic analysis: {{json .Analysis}}
 Active standing precedents: {{json .Precedents}}
-Human overrides of past auto-answers: {{json .Overrides}}
 Request envelope: {{json .Envelope}}
 
 Return one JSON object with an outcome of "auto_answer", "bounce", or "escalate".

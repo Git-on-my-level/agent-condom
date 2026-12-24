@@ -32,10 +32,6 @@ type ChainRunner struct {
 	StaticPrecedents  []config.StaticPrecedent
 	PrecedentsCmd     []string
 	PrecedentsTimeout time.Duration
-	// OverridesFile (JSONL) and OverridesCmd (JSON array on stdout) supply
-	// human-labelled corrections rendered as {{.Overrides}}.
-	OverridesFile string
-	OverridesCmd  []string
 }
 
 // NewChainRunner applies the project's judge settings. Project.Prompt is an
@@ -58,7 +54,6 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 	return ChainRunner{
 		Config: global, Prompt: project.Prompt,
 		StaticPrecedents: project.Precedents, PrecedentsCmd: project.PrecedentsCmd,
-		OverridesFile: project.OverridesFile, OverridesCmd: project.OverridesCmd,
 	}
 }
 
@@ -72,9 +67,7 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 		return policy.Normalize(e, nil, a, final, routeSkipJudge), nil
 	}
 	precedents, hookErr := r.precedents(ctx, e, a, now, local)
-	overrides, overridesErr := r.overrides(ctx, e.Project)
-	hookErr = errors.Join(hookErr, overridesErr)
-	prompt, err := RenderPromptWithOverrides(r.Prompt, e, a, p, now, precedents, overrides)
+	prompt, err := RenderPrompt(r.Prompt, e, a, p, now, precedents)
 	if err != nil {
 		return fallback(e, a, final, errors.Join(hookErr, err))
 	}

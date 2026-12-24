@@ -120,10 +120,6 @@ func (s *service) DropCallback(_ context.Context, id string) error {
 	return s.action("drop", id)
 }
 
-func (s *service) CannotExecute(_ context.Context, id, reason string) (types.Escalation, error) {
-	return types.Escalation{ID: id, State: types.StateReceived}, s.action("cannot-execute", id+"="+reason)
-}
-
 func (s *service) action(name, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -260,13 +256,6 @@ func TestAdministrativeRoutes(t *testing.T) {
 		client.SetMode(ctx, "default", "shadow"),
 		client.RetryCallback(ctx, "node-1:closed"),
 		client.DropCallback(ctx, "node-1:closed"),
-		func() error {
-			reopened, err := client.CannotExecute(ctx, "node-1", "sign-in-only console")
-			if err == nil && reopened.State != types.StateReceived {
-				err = fmt.Errorf("reopened = %+v", reopened)
-			}
-			return err
-		}(),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -274,13 +263,10 @@ func TestAdministrativeRoutes(t *testing.T) {
 	}
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
-	for action, want := range map[string]string{"expire": rule.ID, "withdraw": "node-1", "mode": "default=shadow", "retry": "node-1:closed", "drop": "node-1:closed", "cannot-execute": "node-1=sign-in-only console"} {
+	for action, want := range map[string]string{"expire": rule.ID, "withdraw": "node-1", "mode": "default=shadow", "retry": "node-1:closed", "drop": "node-1:closed"} {
 		if svc.actions[action] != want {
 			t.Errorf("%s = %q, want %q", action, svc.actions[action], want)
 		}
-	}
-	if _, err := client.CannotExecute(ctx, "node-1", " "); !errors.Is(err, api.ErrInvalid) {
-		t.Fatalf("blank reason accepted: %v", err)
 	}
 	if report, err := client.Report(ctx, "2025-01-01"); err != nil || report.Date != "2025-01-01" {
 		t.Fatalf("Report = %+v, %v", report, err)

@@ -22,21 +22,11 @@ type PromptData struct {
 	Classes    []policy.Class
 	Thresholds []policy.MoneyThreshold
 	Precedents []types.Precedent
-	// Overrides are recent human corrections of auto-answers.
-	Overrides []Override
 }
 
 // RenderPrompt renders the default or project template. Only active,
 // applicable precedents are exposed to the template.
 func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent) (string, error) {
-	return RenderPromptWithOverrides(prompt, e, a, p, now, precedents, nil)
-}
-
-// RenderPromptWithOverrides also exposes human overrides as {{.Overrides}}.
-func RenderPromptWithOverrides(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent, overrides []Override) (string, error) {
-	if overrides == nil {
-		overrides = []Override{}
-	}
 	tmpl, err := promptTemplate(prompt)
 	if err != nil {
 		return "", err
@@ -48,7 +38,6 @@ func RenderPromptWithOverrides(prompt string, e types.Envelope, a policy.Analysi
 		Classes:    p.Classes(),
 		Thresholds: p.Thresholds(),
 		Precedents: activePrecedents(precedents, e.Project, a.Classes, now),
-		Overrides:  overrides,
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {

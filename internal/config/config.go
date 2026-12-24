@@ -179,11 +179,6 @@ type ProjectConfig struct {
 	Prompt         string   `toml:"prompt" json:"prompt,omitempty"`
 	PacketTemplate string   `toml:"packet_template" json:"packet_template,omitempty"`
 	PrecedentsCmd  []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
-	// OverridesFile and OverridesCmd supply human-labelled corrections
-	// (JSONL records, such as the cannot_execute records in the data
-	// directory's overrides.jsonl) to the judge prompt as {{.Overrides}}.
-	OverridesFile string   `toml:"overrides_file" json:"overrides_file,omitempty"`
-	OverridesCmd  []string `toml:"overrides_cmd" json:"overrides_cmd,omitempty"`
 	// MinHumanTTL (Go duration) is the least time an escalation stays open
 	// for a human. The envelope deadline is only the agent's wait. Default 24h.
 	MinHumanTTL       string                  `toml:"min_human_ttl" json:"min_human_ttl,omitempty"`
