@@ -13,12 +13,12 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-func (c command) eval(ctx context.Context, args []string) (int, error) {
+func (c *command) eval(ctx context.Context, args []string) (int, error) {
 	flags := c.flags("eval")
-	file := flags.String("file", "-", "envelope JSON file, or - for stdin")
+	file := flags.String("file", "", "envelope JSON file, or - for stdin")
 	noJudge := flags.Bool("no-judge", false, "skip external judge runners")
 	rawFile := flags.String("judge-raw", "", "recorded raw judge output file")
-	if err := parse(flags, args, 0, 0, "eval --file FILE [--no-judge] [--judge-raw FILE]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	var options EvalOptions
@@ -57,14 +57,13 @@ func (c command) eval(ctx context.Context, args []string) (int, error) {
 	return 0, c.json(result)
 }
 
-func (c command) replay(ctx context.Context, args []string) (int, error) {
+func (c *command) replay(ctx context.Context, args []string) (int, error) {
 	flags := c.flags("replay")
 	corpus := flags.String("corpus", "", "JSONL file or corpus directory")
 	candidate := flags.String("config", c.ConfigPath, "candidate policy config")
 	rejudge := flags.Bool("rejudge", false, "run the candidate's judge chain")
 	fail := flags.Bool("fail-on-leak", false, "exit 2 when a leak is detected")
-	asJSON := flags.Bool("json", false, "write JSON")
-	if err := parse(flags, args, 0, 0, "replay --corpus PATH --config FILE [--rejudge] [--fail-on-leak] [--json]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	if *corpus == "" {
@@ -92,10 +91,10 @@ func (c command) replay(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if *asJSON {
-		err = matrix.RenderJSON(c.Out)
-	} else {
+	if c.format == "text" {
 		err = matrix.RenderTable(c.Out)
+	} else {
+		err = c.json(matrix)
 	}
 	if err != nil {
 		return 0, err

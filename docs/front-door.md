@@ -33,8 +33,8 @@ command), and `resolve_command`.
 The front door reads it with:
 
 ```sh
-acdm inbox              # human-readable blocks, one per open escalation
-acdm inbox --json       # JSON array of the same items
+acdm inbox              # JSON array, one item per open escalation
+acdm inbox --text       # human-readable blocks of the same items
 acdm inbox --hook       # prints nothing when empty; otherwise a token-free summary
 acdm inbox --all        # also includes notices (informational, no resolve command)
 ```

@@ -45,6 +45,8 @@ acdm ask --file - --wait 25s <<'EOF'
 EOF
 ```
 
+`acdm ask --template` prints a valid envelope to fill in. To submit without waiting, use `acdm ask --no-wait`: it exits 0 with `"status":"admitted_pending","approved":false`, which is not approval. From another host, set `ACDM_URL` or pass `--url` if your operator gave you a node URL.
+
 Full example (a deletion ask with evidence):
 
 ```json
@@ -87,7 +89,7 @@ Exit codes from `acdm ask` (and `acdm await ID`):
 | 4 | Still pending | Keep doing reversible work. Do not take the gated action. Check later with `acdm await <id>`. |
 | 5 | Node unreachable | Proceed only if the action is reversible and you have a safe default. Otherwise hold and report. |
 | 6 | Shadowed: acdm recorded its judgment but did not decide | Proceed as you would without acdm: ask your human the normal way. |
-| 1 | Other closed state (`withdrawn`, `expired`, `undeliverable`) or an error | Read stderr. Treat it as no decision. Hold the gated action and report. |
+| 1 | Other closed state (`withdrawn`, `expired`, `undeliverable`) or an error | Read `closed` on stdout, or the JSON error on stderr. Treat it as no decision. Hold the gated action and report. |
 | 2 | Usage error | Fix the command or envelope. It is not a decision. |
 
 Rules:
@@ -112,9 +114,9 @@ Procedure detail, item fields and failure handling: `references/front-door.md`.
 ## 5. Operator quick reference
 
 ```bash
-acdm doctor                                  # config and executable checks; exit 1 only on failed
+acdm doctor --text                           # config and executable checks; exit 1 only on failed
 acdm status                                  # queue stock and dwell ages
-acdm report [--date YYYY-MM-DD]              # daily audit: auto-answered, bounced, escalated
+acdm report --text [--date YYYY-MM-DD]       # daily audit: auto-answered, bounced, escalated
 acdm mode default shadow|live                # per-project mode; set live only with the human's OK
 acdm rule list                               # standing precedents
 acdm rule add --text "RULE" [--project default] [--classes a,b] [--expires YYYY-MM-DD]

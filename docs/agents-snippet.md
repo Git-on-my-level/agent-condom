@@ -14,7 +14,7 @@ Before a destructive, credential or access change, a spend, a customer-facing me
 - Exit 4 (pending): keep doing reversible work and check later with `acdm await <id>`. Do not take the gated action meanwhile.
 - Exit 5 (unreachable): proceed only with a reversible default. Otherwise hold and report.
 - Exit 6 (shadow): acdm did not decide. Ask your human the normal way.
-- Exit 1 or 2: read stderr. Treat it as no decision.
+- Exit 1 or 2: read stdout (`closed`) and the JSON error on stderr. Treat it as no decision.
 - Never resolve your own asks or read answer tokens.
 - If your human talks to you directly, run `acdm inbox` at session start and each turn. Present each item in plain words with its recommendation, then run its `resolve_command` with `--choice` or `--text` and `--by`.
 ```

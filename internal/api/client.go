@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -28,8 +29,35 @@ func NewClient(address string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newClient("http://" + address), nil
+}
+
+// NewURLClient reaches a node through a URL. The node API has no login, so
+// plain HTTP is limited to loopback (the node itself or a tunnel to it) and
+// anything else must be an HTTPS proxy that controls access.
+func NewURLClient(raw string) (*Client, error) {
+	target, err := url.Parse(raw)
+	if err != nil || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
+		return nil, errors.New("node URL must be http://127.0.0.1:PORT or https://HOST, without credentials or a query")
+	}
+	switch target.Scheme {
+	case "http":
+		if _, err := localAddress(target.Host); err != nil || target.Host == "" {
+			return nil, errors.New("http node URLs must be 127.0.0.1 with a port; use https for other hosts")
+		}
+	case "https":
+		if target.Hostname() == "" {
+			return nil, errors.New("node URL has no host")
+		}
+	default:
+		return nil, errors.New("node URL must start with http:// or https://")
+	}
+	return newClient(target.Scheme + "://" + target.Host + strings.TrimRight(target.EscapedPath(), "/")), nil
+}
+
+func newClient(base string) *Client {
 	return &Client{
-		base: "http://" + address,
+		base: base,
 		http: &http.Client{
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
@@ -39,7 +67,7 @@ func NewClient(address string) (*Client, error) {
 			Timeout:       40 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-	}, nil
+	}
 }
 
 type HTTPError struct {
@@ -48,7 +76,7 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("local API HTTP %d: %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("node API HTTP %d: %s", e.StatusCode, e.Message)
 }
 
 func (e *HTTPError) Is(target error) bool {

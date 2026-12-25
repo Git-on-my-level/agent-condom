@@ -1,6 +1,6 @@
 # Escalation envelope
 
-The envelope is the JSON body of an ask. Send it with the MCP tool `acdm_ask`, or on stdin with `acdm ask --file -` (also `acdm submit`). Unknown top-level keys are rejected. Exactly one JSON object is allowed.
+The envelope is the JSON body of an ask. Send it with the MCP tool `acdm_ask`, or on stdin with `acdm ask --file -` (`acdm ask --template` prints a starting point). Unknown top-level keys are rejected. Exactly one JSON object is allowed.
 
 ## Fields
 

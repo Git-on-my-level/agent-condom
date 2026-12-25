@@ -355,7 +355,7 @@ chain = ["review"]
 
 	command(0, "", "doctor")
 	write(t, configPath, strings.Replace(body, "{{.Envelope.Question}}", "{{", 1))
-	if out := command(1, "", "doctor"); !strings.Contains(out, "failed  project.default.packet_template") {
+	if out := command(1, "", "doctor"); !strings.Contains(out, `"status":"failed","name":"project.default.packet_template"`) {
 		t.Fatalf("doctor did not flag the invalid template: %s", out)
 	}
 	write(t, configPath, body)

@@ -63,9 +63,9 @@ func TestAskExitCodes(t *testing.T) {
 		{name: "auto answer", state: types.ClosedAutoAnswered},
 		{name: "human answer", state: types.ClosedResolved},
 		{name: "bounced", state: types.ClosedBounced, code: 3},
-		{name: "pending", code: 4, msg: "Still pending. Run acdm await \"node-1\" to check again.\n"},
-		{name: "unreachable", err: fmt.Errorf("submit: %w", api.ErrUnreachable), code: 5, msg: "Local acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns.\n"},
-		{name: "server error", err: errors.New("invalid request"), code: 1, msg: "invalid request\n"},
+		{name: "pending", code: 4, msg: ""},
+		{name: "unreachable", err: fmt.Errorf("submit: %w", api.ErrUnreachable), code: 5, msg: `{"code":"unreachable","message":"acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns.","retryable":true,"write_sent":false,"next":"acdm doctor"}` + "\n"},
+		{name: "server error", err: errors.New("invalid request"), code: 1, msg: `{"code":"failed","message":"invalid request","retryable":false,"write_sent":false}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeClient{current: types.Escalation{ID: "node-1", State: types.StateDelivered}, err: tc.err}
@@ -77,7 +77,7 @@ func TestAskExitCodes(t *testing.T) {
 			if code != tc.code || stderr != tc.msg {
 				t.Errorf("ask = %d, stderr %q, want %d, %q", code, stderr, tc.code, tc.msg)
 			}
-			if tc.err == nil && !strings.Contains(out, `"id": "node-1"`) {
+			if tc.err == nil && !strings.Contains(out, `"id":"node-1"`) {
 				t.Errorf("missing escalation receipt: %s", out)
 			}
 		})
@@ -86,8 +86,8 @@ func TestAskExitCodes(t *testing.T) {
 
 func TestAskWaitAcceptsSeparateDuration(t *testing.T) {
 	pending := &fakeClient{current: types.Escalation{ID: "node-1", State: types.StateDelivered}}
-	code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait", "2ms"}, envelope, cli.Deps{Client: pending})
-	if code != 4 || !strings.Contains(stderr, "Still pending.") {
+	code, out, stderr := run(t, []string{"ask", "--file", "-", "--wait", "2ms"}, envelope, cli.Deps{Client: pending})
+	if code != 4 || stderr != "" || !strings.Contains(out, `"next":"acdm await node-1"`) {
 		t.Fatalf("ask --wait 2ms = %d, %s", code, stderr)
 	}
 	closed := &fakeClient{current: types.Escalation{ID: "node-1", State: types.StateClosed, Closed: &types.ClosedInfo{State: types.ClosedAutoAnswered, Text: "Proceed"}}}
@@ -113,10 +113,10 @@ func TestAskShadowedExitCode(t *testing.T) {
 		Judged: &types.Judged{Outcome: types.OutcomeAutoAnswer},
 		Closed: &types.ClosedInfo{State: types.ClosedShadowed, Text: "Proceed"},
 	}}
-	code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait=2ms"}, envelope, cli.Deps{Client: f})
-	want := "Shadow mode: acdm recorded what it would have decided (auto_answer) but did not decide. Proceed as you would without acdm.\n"
-	if code != 6 || stderr != want {
-		t.Fatalf("shadowed ask = %d, stderr %q, want 6, %q", code, stderr, want)
+	code, out, stderr := run(t, []string{"ask", "--file", "-", "--wait=2ms"}, envelope, cli.Deps{Client: f})
+	want := "Shadow mode: acdm recorded what it would have decided (auto_answer) but did not decide. Proceed as you would without acdm."
+	if code != 6 || stderr != "" || !strings.Contains(out, want) {
+		t.Fatalf("shadowed ask = %d, %s, stderr %q, want 6, %q", code, out, stderr, want)
 	}
 }
 
@@ -124,7 +124,7 @@ func TestSubmitUnreachableExitCode(t *testing.T) {
 	f := &fakeClient{err: fmt.Errorf("submit: %w", api.ErrUnreachable)}
 	for _, args := range [][]string{{"submit"}, {"submit", "--wait=2ms"}} {
 		code, _, stderr := run(t, args, envelope, cli.Deps{Client: f})
-		if code != 5 || !strings.Contains(stderr, "Local acdm node unreachable") {
+		if code != 5 || !strings.Contains(stderr, "acdm node unreachable") {
 			t.Errorf("%v = %d, stderr %q, want exit 5 with unreachable guidance", args, code, stderr)
 		}
 	}

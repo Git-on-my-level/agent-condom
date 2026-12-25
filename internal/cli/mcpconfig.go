@@ -136,10 +136,10 @@ func shellJoin(argv []string) string {
 }
 
 // mcpConfig implements `acdm mcp config [--client NAME]`.
-func (c command) mcpConfig(args []string) (int, error) {
+func (c *command) mcpConfig(args []string) (int, error) {
 	flags := c.flags("mcp config")
 	client := flags.String("client", "", "one of "+strings.Join(mcpClientNames, ", ")+" (default: all)")
-	if err := parse(flags, args, 0, 0, "mcp config [--client NAME]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	binary, err := acdmBinary()
@@ -157,23 +157,28 @@ func (c command) mcpConfig(args []string) (int, error) {
 		setup.Home = abs
 	}
 
+	names := mcpClientNames
 	if *client != "" {
-		text, err := renderMCPClient(*client, setup)
-		if err != nil {
+		names = []string{*client}
+	}
+	snippets := make(map[string]string, len(names))
+	for _, name := range names {
+		if snippets[name], err = renderMCPClient(name, setup); err != nil {
 			return 2, err
 		}
-		_, err = fmt.Fprintln(c.Out, text)
+	}
+	if c.format == "json" {
+		return 0, c.json(snippets)
+	}
+	if *client != "" {
+		_, err := fmt.Fprintln(c.Out, snippets[*client])
 		return 0, err
 	}
-	for i, name := range mcpClientNames {
-		text, err := renderMCPClient(name, setup)
-		if err != nil {
-			return 1, err
-		}
+	for i, name := range names {
 		if i > 0 {
 			fmt.Fprintln(c.Out)
 		}
-		if _, err := fmt.Fprintf(c.Out, "# %s\n%s\n", name, text); err != nil {
+		if _, err := fmt.Fprintf(c.Out, "# %s\n%s\n", name, snippets[name]); err != nil {
 			return 1, err
 		}
 	}

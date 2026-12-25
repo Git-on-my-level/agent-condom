@@ -14,12 +14,12 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/mcp"
 )
 
-func (c command) mcpServe(ctx context.Context, args []string) (int, error) {
+func (c *command) mcpServe(ctx context.Context, args []string) (int, error) {
 	flags := c.flags("mcp serve")
 	listen := flags.String("listen", "127.0.0.1:7466", "loopback listener behind the HTTPS proxy")
 	origin := flags.String("origin", "", "external HTTPS origin, for example https://acdm.example.com")
 	tokenFile := flags.String("token-file", "", "private file containing the worker bearer token")
-	if err := parse(flags, args, 0, 0, "mcp serve --origin HTTPS_ORIGIN --token-file FILE [--listen 127.0.0.1:PORT]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	if *tokenFile == "" || *origin == "" {

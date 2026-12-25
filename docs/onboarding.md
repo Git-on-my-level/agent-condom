@@ -440,7 +440,7 @@ the bare name with its absolute path, from `command -v <name>`.
 **Check the setup.**
 
 ```sh
-acdm doctor
+acdm doctor --text
 ```
 
 Each line is `status  name  detail`. Exit code 1 means at least one `failed`
@@ -502,7 +502,7 @@ The output embeds the absolute path of the `acdm` binary you ran, and
 tools to use. If you later move or reinstall acdm, rerun it and update the
 config.
 
-Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report --json`.
+Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report`.
 
 The MCP server exposes `acdm_ask`, `acdm_status` and `acdm_withdraw`. It
 deliberately has no inbox or resolve tool. Askers must never run `acdm inbox`
@@ -573,9 +573,8 @@ acdm ask --file destructive.json --wait 10s; echo "exit=$?"
 
 Expected: `exit=6` for each. Exit 6 means "shadowed": acdm recorded what it
 would have done and did not decide. This is correct for shadow mode. Each ask
-prints the escalation as JSON, with `"state": "closed"` and
-`"closed": {"state": "shadowed", ...}`, and a final line that says acdm did not
-decide.
+prints the escalation as JSON, with `"state":"closed"`,
+`"closed":{"state":"shadowed",...}`, and a `note` that says acdm did not decide.
 
 If you run these again, change the `idempotency_key` in the file first. Reusing
 a key with a different body returns `409 idempotency_conflict`.
@@ -583,11 +582,11 @@ a key with a different body returns `409 idempotency_conflict`.
 Then read the report:
 
 ```sh
-acdm report
+acdm report --text
 ```
 
 Expected: today's date, `shadow_judged=2`, and the outcome counts (`shadowed  2`).
-The report is plain text. Use `acdm report --json` for a machine-readable copy.
+Without `--text` the report is one line of JSON.
 Look at each shadowed ask in `acdm report` for what acdm would have decided.
 
 ## 11. Shadow to live
@@ -619,10 +618,10 @@ shadow test. You will act as the front door for this test only.
 ```sh
 cd "$HOME/acdm-setup-samples"
 sed 's/setup-destructive-001/setup-live-001/' destructive.json > live.json
-acdm submit --file live.json
+acdm ask --no-wait --file live.json
 ```
 
-`acdm submit` returns the escalation JSON. Read its `id`. The state is usually
+It returns `"status":"admitted_pending","approved":false`. Read its `id`. The state is usually
 `received` at that point, and it moves to `delivered` within about a second.
 Then:
 
@@ -630,7 +629,7 @@ Then:
    again if it is empty at first:
 
    ```sh
-   acdm inbox --json
+   acdm inbox
    ```
 
    Each item has `escalation_id`, `topic`, `classes`, and `resolve_command`.
@@ -644,7 +643,7 @@ Then:
 
    Replace `<resolve_command>` with the value of the item's `resolve_command`
    field. Do not paste it into any file. On success, `acdm resolve` prints the
-   escalation JSON with `"state": "closed"` and `"closed": {"state": "resolved", ...}`.
+   escalation JSON with `"state":"closed"` and `"closed":{"state":"resolved",...}`.
 
 3. Wait for the asker's result. It should be exit 0:
 

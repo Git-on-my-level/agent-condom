@@ -52,7 +52,7 @@ timeout = "90s"
 
 ```sh
 acdm service install                     # run the node in the background (launchd or systemd --user)
-acdm doctor                              # ok / warn / failed checks
+acdm doctor --text                       # ok / warn / failed checks
 acdm mcp config --client claude-code     # prints the command that wires Claude Code to acdm
 ```
 
@@ -87,7 +87,7 @@ The asker then branches on the exit code of `acdm ask`:
 | `4` | Still pending | Keep working on something reversible, then `acdm await <id>` |
 | `6` | Shadowed: the project is in shadow mode | Proceed as if acdm were absent and ask your human the usual way |
 
-Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report --json`.
+Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report`.
 
 Exit `5` (node unreachable) and `1` (withdrawn, expired or undeliverable) are also possible. SPEC.md has the full list.
 

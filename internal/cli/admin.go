@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -14,13 +15,19 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-func (c command) rule(ctx context.Context, args []string) (int, error) {
-	const syntax = "rule add|list|expire"
-	if len(args) == 0 {
-		return 2, fmt.Errorf("usage: acdm %s", syntax)
+func (c *command) rule(ctx context.Context, args []string) (int, error) {
+	action, args, err := c.subcommand(args)
+	if err != nil {
+		return 2, err
 	}
-	flags := c.flags("rule " + args[0])
-	switch args[0] {
+	if _, ok := leafHelp["rule "+action]; !ok {
+		return 2, fmt.Errorf("unknown rule action %q: use add, list or expire", action)
+	}
+	flags := c.nodeFlags("rule " + action)
+	if len(args) == 0 && action != "list" {
+		return 0, flag.ErrHelp
+	}
+	switch action {
 	case "add":
 		var req api.AddRuleRequest
 		flags.StringVar(&req.Project, "project", "default", "precedent project")
@@ -28,7 +35,7 @@ func (c command) rule(ctx context.Context, args []string) (int, error) {
 		flags.StringVar(&req.CreatedBy, "by", "", "precedent author")
 		classes := flags.String("classes", "", "comma-separated class names")
 		expires := flags.String("expires", "", "expiration date (YYYY-MM-DD, UTC)")
-		if err := parse(flags, args[1:], 0, 0, "rule add --text TEXT [--project PROJECT] [--classes CLASSES]"); err != nil {
+		if err := c.parse(flags, args, 0, 0); err != nil {
 			return 2, err
 		}
 		if strings.TrimSpace(req.RuleText) == "" || strings.TrimSpace(req.Project) == "" {
@@ -56,7 +63,7 @@ func (c command) rule(ctx context.Context, args []string) (int, error) {
 		}
 		return 0, c.json(result)
 	case "list":
-		if err := parse(flags, args[1:], 0, 0, "rule list"); err != nil {
+		if err := c.parse(flags, args, 0, 0); err != nil {
 			return 2, err
 		}
 		client, err := c.client()
@@ -68,26 +75,32 @@ func (c command) rule(ctx context.Context, args []string) (int, error) {
 			return 0, err
 		}
 		return 0, c.json(result)
-	case "expire":
-		if err := parse(flags, args[1:], 1, 1, "rule expire ID"); err != nil {
+	default:
+		if err := c.parse(flags, args, 1, 1); err != nil {
 			return 2, err
 		}
 		client, err := c.client()
 		if err != nil {
 			return 0, err
 		}
-		return 0, client.ExpireRule(ctx, flags.Arg(0))
-	default:
-		return 2, fmt.Errorf("usage: acdm %s", syntax)
+		id := flags.Arg(0)
+		if err := client.ExpireRule(ctx, id); err != nil {
+			return 0, err
+		}
+		return 0, c.confirm(map[string]string{"status": "expired", "id": id}, id+" expired")
 	}
 }
 
-func (c command) report(ctx context.Context, args []string) (int, error) {
-	flags := c.flags("report")
+func (c *command) report(ctx context.Context, args []string) (int, error) {
+	flags := c.nodeFlags("report")
 	date := flags.String("date", time.Now().UTC().Format(time.DateOnly), "UTC report date")
-	asJSON := flags.Bool("json", false, "write JSON")
-	if err := parse(flags, args, 0, 0, "report [--date YYYY-MM-DD] [--json]"); err != nil {
+	limit := flags.Int("limit", 20, "auto-answers to list")
+	all := flags.Bool("all", false, "list every auto-answer in full")
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
+	}
+	if *limit < 0 {
+		return 2, errors.New("--limit must not be negative")
 	}
 	if _, err := time.Parse(time.DateOnly, *date); err != nil {
 		return 2, errors.New("--date must be YYYY-MM-DD")
@@ -100,30 +113,79 @@ func (c command) report(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if *asJSON {
-		return 0, c.json(report)
+	if *all {
+		*limit = len(report.AutoAnswers)
+	}
+	summary := summarizeReport(report, *limit)
+	if c.format != "text" {
+		if *all {
+			return 0, c.json(report)
+		}
+		return 0, c.json(summary)
 	}
 	fmt.Fprintf(c.Out, "%s  shadow_judged=%d\n", report.Date, report.ShadowJudged)
 	fmt.Fprintln(c.Out, "Intake by mode")
 	writeCounts(c, report.IntakeByMode)
 	fmt.Fprintln(c.Out, "Outcomes")
 	writeCounts(c, report.Outcomes)
-	for _, item := range report.AutoAnswers {
-		if item.Closed != nil {
-			fmt.Fprintf(c.Out, "%s  %s\n", item.ID, item.Closed.Text)
-		}
+	for _, item := range summary.AutoAnswers {
+		fmt.Fprintf(c.Out, "%s  %s\n", item.ID, item.Text)
+	}
+	if summary.Next != "" {
+		fmt.Fprintf(c.Out, "Showing %d of %d auto-answers; run %s\n", len(summary.AutoAnswers), summary.AutoAnswersTotal, summary.Next+" --text")
 	}
 	return 0, nil
 }
 
-func (c command) status(ctx context.Context, args []string) (int, error) {
-	flags := c.flags("status")
+type reportSummary struct {
+	Date             string                    `json:"date"`
+	IntakeByMode     map[string]int            `json:"intake_by_mode,omitempty"`
+	Outcomes         map[types.ClosedState]int `json:"outcomes,omitempty"`
+	Withdrawals      map[string]string         `json:"withdrawals,omitempty"`
+	ShadowJudged     int                       `json:"shadow_judged"`
+	AutoAnswersTotal int                       `json:"auto_answers_total"`
+	AutoAnswers      []autoAnswer              `json:"auto_answers"`
+	Next             string                    `json:"next,omitempty"`
+}
+
+type autoAnswer struct {
+	ID   string `json:"id"`
+	Text string `json:"text,omitempty"`
+}
+
+// summarizeReport lists the newest auto-answers by ID and text.
+func summarizeReport(report api.Report, limit int) reportSummary {
+	summary := reportSummary{
+		Date: report.Date, IntakeByMode: report.IntakeByMode, Outcomes: report.Outcomes,
+		Withdrawals: report.Withdrawals, ShadowJudged: report.ShadowJudged,
+		AutoAnswersTotal: len(report.AutoAnswers), AutoAnswers: []autoAnswer{},
+	}
+	items := slices.Clone(report.AutoAnswers)
+	slices.SortStableFunc(items, func(a, b types.Escalation) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	if len(items) > limit {
+		items = items[:limit]
+		summary.Next = "acdm report --date " + report.Date + " --all"
+	}
+	for _, item := range items {
+		row := autoAnswer{ID: item.ID}
+		if item.Closed != nil {
+			row.Text = item.Closed.Text
+		}
+		summary.AutoAnswers = append(summary.AutoAnswers, row)
+	}
+	return summary
+}
+
+func (c *command) status(ctx context.Context, args []string) (int, error) {
+	flags := c.nodeFlags("status")
 	fleet := flags.Bool("fleet", false, "include peer health and queue stock")
-	asJSON := flags.Bool("json", false, "write JSON")
-	if err := parse(flags, args, 0, 0, "status [--fleet] [--json]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	if *fleet {
+		if c.url != "" {
+			return 2, errors.New("--fleet uses the local config and cannot be combined with --url")
+		}
 		if c.Runtime == nil {
 			return 0, errors.New("fleet status backend is unavailable")
 		}
@@ -135,7 +197,10 @@ func (c command) status(ctx context.Context, args []string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if *asJSON {
+		if c.format != "text" {
+			if results == nil {
+				results = []FleetNode{}
+			}
 			return 0, c.json(results)
 		}
 		for _, result := range results {
@@ -164,7 +229,7 @@ func (c command) status(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if *asJSON {
+	if c.format != "text" {
 		return 0, c.json(result)
 	}
 	fmt.Fprintln(c.Out, result.Node)
@@ -172,7 +237,7 @@ func (c command) status(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-func writeCounts[K ~string](c command, counts map[K]int) {
+func writeCounts[K ~string](c *command, counts map[K]int) {
 	keys := make([]K, 0, len(counts))
 	for key := range counts {
 		keys = append(keys, key)
@@ -183,15 +248,19 @@ func writeCounts[K ~string](c command, counts map[K]int) {
 	}
 }
 
-func (c command) writeStatus(status types.PeerStatus) {
+func (c *command) writeStatus(status types.PeerStatus) {
 	fmt.Fprintf(c.Out, "  oldest_open_age_sec=%d  dead_callbacks=%d  breaker_active=%t\n",
 		status.OldestOpenAgeSec, status.DeadCallbacks, status.BreakerActive)
 	writeCounts(c, status.Stock)
 }
 
-func (c command) nodeCommand(ctx context.Context, name string, args []string) (int, error) {
+func (c *command) nodeCommand(ctx context.Context, name string, args []string) (int, error) {
 	flags := c.flags(name)
-	if err := parse(flags, args, 0, 0, name); err != nil {
+	var all bool
+	if name == "doctor" {
+		flags.BoolVar(&all, "all", false, "include passing checks")
+	}
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	node, cfg, err := c.configs()
@@ -215,7 +284,22 @@ func (c command) nodeCommand(ctx context.Context, name string, args []string) (i
 		}
 		checks = append(checks, extra...)
 	}
-	failed := false
+	return c.doctor(checks, all)
+}
+
+type checkRow struct {
+	Status string `json:"status"`
+	Name   string `json:"name"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// doctor prints counts and the checks that need attention; text lists all.
+func (c *command) doctor(checks []Check, all bool) (int, error) {
+	result := struct {
+		OK     bool           `json:"ok"`
+		Counts map[string]int `json:"counts"`
+		Checks []checkRow     `json:"checks"`
+	}{Counts: map[string]int{"ok": 0, "warn": 0, "failed": 0}, Checks: []checkRow{}}
 	for _, check := range checks {
 		status := "ok"
 		switch {
@@ -223,14 +307,23 @@ func (c command) nodeCommand(ctx context.Context, name string, args []string) (i
 			status = "warn"
 		case !check.OK:
 			status = "failed"
-			failed = true
 		}
-		fmt.Fprintf(c.Out, "%s  %s  %s\n", status, check.Name, check.Detail)
+		result.Counts[status]++
+		if c.format == "text" {
+			fmt.Fprintf(c.Out, "%s  %s  %s\n", status, check.Name, check.Detail)
+		} else if all || status != "ok" {
+			result.Checks = append(result.Checks, checkRow{status, check.Name, check.Detail})
+		}
 	}
-	if failed {
-		return 1, nil
+	result.OK = result.Counts["failed"] == 0
+	code := 0
+	if !result.OK {
+		code = 1
 	}
-	return 0, nil
+	if c.format == "text" {
+		return code, nil
+	}
+	return code, c.json(result)
 }
 
 func executableChecks(cfg *config.Config, localNode string) []Check {

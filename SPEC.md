@@ -15,7 +15,7 @@ When an autonomous agent thinks it needs a human decision, it submits an escalat
 1. **One node per machine.** An escalation is owned by the node that accepted it. Only the owner mutates an escalation's lifecycle state.
 2. **Zero-peer independence (R1).** A node with zero reachable peers still accepts, judges, auto-answers, bounces, delivers on every channel it drives locally, and returns answers.
 3. **Local fallback guaranteed (R2).** Config load fails unless every route chain ends in a channel the local node can drive itself (`home` is this node or `"*"`). A chain may start with channels homed on peers; it may never end on one.
-4. **Owner-local intake (R3).** CLI and stdio agents submit only to `127.0.0.1` (`acdm ask`, `acdm submit`, or `acdm mcp`). An optional authenticated worker-only HTTP MCP gateway on the daemon's host can accept remote workers and submit to that same local daemon. It owns no policy or state and exposes no operator API. There is no cross-node submission fallback list; a gateway outage never creates a replacement node on a client. This optional central-service mode extends the original local-only submission boundary without changing single-owner lifecycle semantics.
+4. **Owner-local intake (R3).** CLI and stdio agents submit to `127.0.0.1` (`acdm ask` or `acdm mcp`), or to the one node named by `--url` / `ACDM_URL`; the daemon itself binds only to loopback. An optional authenticated worker-only HTTP MCP gateway on the daemon's host can accept remote workers and submit to that same local daemon. It owns no policy or state and exposes no operator API. There is no cross-node submission fallback list; a gateway outage never creates a replacement node on a client. This optional central-service mode extends the original local-only submission boundary without changing single-owner lifecycle semantics.
 5. **Remote channels are just drivers over mTLS (R4).** Multi-machine support uses the exact same 5-verb `Driver` interface over mutual TLS (`httpPeerDriver`), not a replicated event log. Correctness never depends on background log sync.
 6. **Domain-agnostic core (R5).** Core Go code contains zero hardcoded reserved-class names, zero hardcoded issue trackers, and zero hardcoded human-surface prompt rules. All domain policy lives in composable Policy Packs and templates.
 
@@ -225,24 +225,28 @@ Because `127.0.0.1` has no user login, the driving node mints a random 256-bit `
 | Command / Endpoint | Purpose |
 | --- | --- |
 | `acdm serve` | Run local node daemon (`127.0.0.1:7465`, optional mTLS peer listener). |
-| `acdm ask` / `acdm submit` | Submit escalation; `--wait[=DURATION]` (or `--wait DURATION`) long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance, `6` shadowed: proceed as if acdm were absent). `acdm await` uses the same codes. Exception: `submit` without a positive wait exits `0` on admission only, even while pending; this is not approval. |
+| `acdm ask` | Submit escalation; `--wait[=DURATION]` (or `--wait DURATION`) long-polls (`0` answered, `3` bounced, `4` still pending, `5` node unreachable with reversible-default guidance, `6` shadowed: proceed as if acdm were absent). `acdm await` uses the same codes. `--no-wait` exits `0` on admission with `{"status":"admitted_pending","approved":false,...}`; this is not approval. An ask that is already closed reports its normal result and code. `--template` prints a valid envelope. `acdm submit` is a deprecated alias for `ask --no-wait`. |
 | `acdm await <id>` | Long-poll for terminal decision. |
 | `acdm resolve <id> --token ...` | Surface records human decision (`--choice`, `--text`, `--by`, optional `--remember`). |
 | `acdm withdraw <id> [--reason TEXT]` | Asker cancels open escalation & withdraws all deliveries. |
 | `acdm rule add\|list\|expire` | Manage local standing precedents. |
 | `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
 | `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
-| `acdm report [--date YYYY-MM-DD]` | Daily audit summary and auto-answers for the selected UTC date. |
-| `acdm status [--fleet]` / `acdm doctor` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). |
+| `acdm report [--date YYYY-MM-DD] [--limit N \| --all]` | Daily audit summary and the newest 20 auto-answers for the selected UTC date; `--all` lists full records. |
+| `acdm status [--fleet]` / `acdm doctor [--all]` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). `doctor` lists only warnings and failures unless `--all` is given. |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
 | `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |
-| `acdm inbox [--json] [--hook] [--all]` | List open escalations delivered to local `inbox` channels and prune closed ones. `--hook` prints nothing when empty and never includes answer tokens. |
+| `acdm inbox [--hook] [--all]` | List open escalations delivered to local `inbox` channels and prune closed ones. `--hook` prints nothing when empty and never includes answer tokens. |
 | `acdm service install\|uninstall\|status [--print]` | Manage a launchd (macOS) or `systemd --user` (Linux) service running `acdm serve`. |
 | `acdm mcp config [--client NAME]` | Print MCP wiring for Amp, Claude Code, Codex, Cursor, OpenCode, Gemini CLI or a generic `mcpServers` client. |
 | `acdm mcp` | Stdio MCP server exposing `acdm_ask`, `acdm_status`, `acdm_withdraw` (legacy `gatekeeper_*` names are accepted but not listed). No inbox or resolve tool is exposed, so askers never see answer tokens. |
 | `acdm mcp serve --origin HTTPS_ORIGIN --token-file FILE [--listen 127.0.0.1:PORT]` | Worker-only stateless Streamable HTTP MCP at `/mcp`, bound to loopback behind a same-host HTTPS proxy. Requires a private bearer-token file; shares the running local daemon, not a second state store. No operator, inbox or resolve route. |
 
 All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the working directory when it holds `node.toml`, else `$XDG_CONFIG_HOME/acdm` (default `~/.config/acdm`). Without a node config, asker commands use `127.0.0.1:7465`.
+
+**Output.** Commands print one line of JSON on stdout. `--text` (or `--output text`) prints a readable form; `resolve` and `rule add` use `--text` for the answer or rule, so they take only `--output text`. `--json` is accepted everywhere. `init`, `mcp config`, `service --print` and `inbox --hook` print text by default. Errors leave stdout empty and print one JSON line of at most 300 bytes on stderr: `code`, `message`, `retryable`, `write_sent`, `next`. Results without a decision (exit 1, 3, 4, 6) stay on stdout, with a `note` where useful. `acdm help <command>` and `<command> --help` exit `0`.
+
+**Remote node.** Commands that call the node API accept `--url URL`, else `ACDM_URL`: `http://127.0.0.1:PORT` (the node or a tunnel) or `https://HOST`. The operator API has no login and rejects any `Host` other than `127.0.0.1`, so an HTTPS endpoint must be a private proxy that authenticates callers and rewrites `Host`. `inbox` items are files on the node's host; for `inbox`, `--url` only selects the node asked which items have closed.
 
 The built-in `inbox` channel driver writes each delivery to `<data_dir>/inbox/<channel>/<delivery_id>.json` (dir `0700`, file `0600`); `options.dir` overrides the directory and `options.notify` runs a command with the packet on stdin after each new delivery. Alert notifications are stored as notices and do not count toward `max_open`.
 

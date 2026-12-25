@@ -72,7 +72,7 @@ func TestMatrix(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := matrix.RenderJSON(&out); err != nil {
+	if err := json.NewEncoder(&out).Encode(matrix); err != nil {
 		t.Fatal(err)
 	}
 	var decoded replay.Matrix

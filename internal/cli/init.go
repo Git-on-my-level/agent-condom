@@ -57,11 +57,11 @@ var starterJudges = []starterJudge{
 	},
 }
 
-func (c command) init(args []string) (int, error) {
+func (c *command) init(args []string) (int, error) {
 	flags := c.flags("init")
 	name := flags.String("name", "node", "node name")
 	dir := flags.String("dir", "", "destination directory")
-	if err := parse(flags, args, 0, 0, "init [--name NAME] [--dir DIR]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	if !nodeName.MatchString(*name) {
@@ -114,6 +114,12 @@ func (c command) init(args []string) (int, error) {
 	}
 	if err := writeInitFiles(files); err != nil {
 		return 0, err
+	}
+	if c.format == "json" {
+		return 0, c.json(map[string]any{
+			"status": "created", "files": []string{nodePath, configPath, keyPath, certPath},
+			"detected_judges": append([]string{}, detected...), "next": "acdm service install",
+		})
 	}
 	fmt.Fprintf(c.Out, "Created %s, %s, %s, and %s.\n", nodePath, configPath, keyPath, certPath)
 	printNextSteps(c.Out, configPath, detected)
