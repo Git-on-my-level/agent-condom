@@ -119,6 +119,26 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+// The embedded nil Client panics if any of these reach the node.
+func TestMissingFlagValueNeverActs(t *testing.T) {
+	for _, tc := range []struct{ args, flag string }{
+		{"withdraw node-1 --reason", "reason"},
+		{"withdraw node-1 -reason", "reason"},
+		{"withdraw --reason -- node-1", "reason"},
+		{"resolve node-1 --token tok --text", "text"},
+		{"rule add --text", "text"},
+		{"mode default live --url", "url"},
+		{"ask --file", "file"},
+	} {
+		args := strings.Fields(tc.args)
+		code, out, stderr := run(t, args, envelope, cli.Deps{Client: &fakeClient{}})
+		line := parseError(t, args, out, stderr)
+		if code != 2 || line.Code != "usage" || line.Message != "flag --"+tc.flag+" needs a value" {
+			t.Errorf("%s = %d, %+v", tc.args, code, line)
+		}
+	}
+}
+
 type opsClient struct {
 	cli.Client
 	err    error

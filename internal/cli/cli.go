@@ -336,10 +336,12 @@ func (c *command) parse(flags *flag.FlagSet, args []string, minArgs, maxArgs int
 		if ok && boolean.IsBoolFlag() {
 			continue
 		}
-		if i+1 < len(args) {
-			i++
-			options = append(options, args[i])
+		// The "--" added below must not become the value.
+		if i+1 == len(args) || args[i+1] == "--" {
+			return fmt.Errorf("flag --%s needs a value", name)
 		}
+		i++
+		options = append(options, args[i])
 	}
 	if err := flags.Parse(append(append(options, "--"), positional...)); err != nil {
 		return usageError(err)
