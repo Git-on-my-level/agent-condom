@@ -26,7 +26,10 @@ security properties are narrower than a sandbox, so read this section before
 relying on it.
 
 - **Local API.** The daemon binds to loopback (`127.0.0.1`) for the local API.
-  It is not meant to be exposed on a network interface.
+  It is not meant to be exposed on a network interface. The CLI's `--url` and
+  `ACDM_URL` do not change this: use them with a tunnel, or with a private
+  HTTPS proxy that authenticates every caller. Anyone who reaches the API can
+  change modes and rules.
 - **Optional remote workers.** `acdm mcp serve` is a separate worker-only
   listener, also bound to loopback. Publish only its `/mcp` endpoint through a
   trusted same-host HTTPS proxy, never the local operator API. It requires a

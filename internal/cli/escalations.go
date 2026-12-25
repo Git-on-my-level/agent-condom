@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -52,26 +53,43 @@ func isWaitValue(value string) bool {
 	return err == nil
 }
 
-func (c command) escalation(ctx context.Context, name string, args []string) (int, error) {
+func (c *command) escalation(ctx context.Context, name string, args []string) (int, error) {
 	args = normalizeWait(args)
-	flags := c.flags(name)
+	flags := c.nodeFlags(name)
 	wait := waitFlag{Duration: api.MaxWait}
 	maxArgs := 1
 	minArgs := 0
 	var file *string
-	syntax := name + " [--file FILE | FILE] [--wait[=DURATION]]"
+	var template, noWait bool
 	if name == "await" {
 		minArgs = 1
-		syntax = "await ID [--wait[=DURATION]]"
 	} else {
 		file = flags.String("file", "", "envelope JSON file, or - for stdin")
 	}
-	if name == "submit" {
+	switch name {
+	case "ask":
+		flags.BoolVar(&template, "template", false, "print an envelope to fill in")
+		flags.BoolVar(&noWait, "no-wait", false, "return once the ask is admitted")
+	case "submit":
 		wait.Duration = 0
 	}
 	flags.Var(&wait, "wait", "wait for a result, optionally with a duration")
-	if err := parse(flags, args, minArgs, maxArgs, syntax); err != nil {
+	if err := c.parse(flags, args, minArgs, maxArgs); err != nil {
 		return 2, err
+	}
+	if template {
+		_, err := fmt.Fprintln(c.Out, envelopeTemplate)
+		return 0, err
+	}
+	if noWait {
+		waited := false
+		flags.Visit(func(f *flag.Flag) { waited = waited || f.Name == "wait" })
+		if waited {
+			return 2, errors.New("--no-wait cannot be combined with --wait")
+		}
+	}
+	if name == "submit" && wait.Duration == 0 {
+		noWait = true
 	}
 
 	var envelope types.Envelope
@@ -104,51 +122,95 @@ func (c command) escalation(ctx context.Context, name string, args []string) (in
 		current, _, err = client.Submit(ctx, envelope)
 	}
 	if err != nil {
-		return escalationError(name, err)
+		return escalationError(err)
 	}
-	if name == "submit" && wait.Duration == 0 {
-		return 0, c.json(current)
+	if noWait && current.State != types.StateClosed {
+		result := admission{
+			Status: "admitted_pending", ID: current.ID, Project: current.Project, Mode: current.Mode,
+			State: current.State, Next: "acdm await " + current.ID,
+		}
+		if name == "submit" {
+			result.Deprecated = "use acdm ask --no-wait"
+		}
+		return 0, c.json(result)
 	}
+	id := current.ID
 	current, err = api.Await(ctx, client, current, wait.Duration)
 	if err != nil {
-		return escalationError(name, err)
-	}
-	if err := c.json(current); err != nil {
-		return 0, err
-	}
-	if current.State != types.StateClosed {
-		fmt.Fprintf(c.Err, "Still pending. Run acdm await %q to check again.\n", current.ID)
-		return 4, nil
-	}
-	if current.Closed == nil {
-		return 1, errors.New("node returned a closed escalation without a result")
-	}
-	switch current.Closed.State {
-	case types.ClosedAutoAnswered, types.ClosedResolved, types.ClosedAnsweredElsewhere:
-		return 0, nil
-	case types.ClosedBounced:
-		return 3, nil
-	case types.ClosedShadowed:
-		outcome := "unknown"
-		if current.Judged != nil {
-			outcome = string(current.Judged.Outcome)
+		code, err := escalationError(err)
+		if name != "await" {
+			// The ask was admitted; only waiting for it failed.
+			err = failure{error: err, next: "acdm await " + id, sent: true}
 		}
-		fmt.Fprintf(c.Err, "Shadow mode: acdm recorded what it would have decided (%s) but did not decide. Proceed as you would without acdm.\n", outcome)
-		return 6, nil
-	default:
-		return 1, fmt.Errorf("escalation closed as %s", current.Closed.State)
+		return code, err
 	}
+	result := outcome{Escalation: current}
+	code := 0
+	switch {
+	case current.State != types.StateClosed:
+		code = 4
+		result.Note = "Still pending. This is not approval."
+		result.Next = "acdm await " + current.ID
+	case current.Closed == nil:
+		return 1, errors.New("node returned a closed escalation without a result")
+	default:
+		switch current.Closed.State {
+		case types.ClosedAutoAnswered, types.ClosedResolved, types.ClosedAnsweredElsewhere:
+		case types.ClosedBounced:
+			code = 3
+		case types.ClosedShadowed:
+			code = 6
+			judged := "unknown"
+			if current.Judged != nil {
+				judged = string(current.Judged.Outcome)
+			}
+			result.Note = fmt.Sprintf("Shadow mode: acdm recorded what it would have decided (%s) but did not decide. Proceed as you would without acdm.", judged)
+		default:
+			code = 1
+			result.Note = fmt.Sprintf("Closed as %s without a decision. This is not approval.", current.Closed.State)
+		}
+	}
+	return code, c.json(result)
 }
 
-func escalationError(name string, err error) (int, error) {
+// admission is the result of an ask that did not wait. Approved is always
+// false: a stored ask has no decision yet.
+type admission struct {
+	Status     string                `json:"status"`
+	Approved   bool                  `json:"approved"`
+	ID         string                `json:"id"`
+	Project    string                `json:"project"`
+	Mode       string                `json:"mode"`
+	State      types.EscalationState `json:"state"`
+	Next       string                `json:"next"`
+	Deprecated string                `json:"deprecated,omitempty"`
+}
+
+// outcome is an escalation with guidance for results that carry no decision.
+type outcome struct {
+	types.Escalation
+	Note string `json:"note,omitempty"`
+	Next string `json:"next,omitempty"`
+}
+
+func escalationError(err error) (int, error) {
 	if errors.Is(err, api.ErrUnreachable) {
-		return 5, errors.New(unreachableGuidance)
+		return 5, unreachableAsk{err}
 	}
 	return 1, err
 }
 
-func (c command) resolve(ctx context.Context, args []string) (int, error) {
-	flags := c.flags("resolve")
+// unreachableAsk replaces the dial error with what the asker should do.
+type unreachableAsk struct{ error }
+
+func (unreachableAsk) Error() string   { return unreachableGuidance }
+func (e unreachableAsk) Unwrap() error { return e.error }
+
+func (c *command) resolve(ctx context.Context, args []string) (int, error) {
+	if len(args) == 0 {
+		return 0, flag.ErrHelp
+	}
+	flags := c.nodeFlags("resolve")
 	var req api.DecideRequest
 	flags.StringVar(&req.Token, "token", "", "answer token (defaults to ACDM_ANSWER_TOKEN)")
 	flags.StringVar(&req.Choice, "choice", "", "selected choice")
@@ -158,7 +220,7 @@ func (c command) resolve(ctx context.Context, args []string) (int, error) {
 	flags.StringVar(&req.Remember, "remember", "", "standing precedent text (default: record this decision as a precedent)")
 	flags.IntVar(&req.RememberDays, "remember-days", 0, "precedent lifetime in days")
 	noRemember := flags.Bool("no-remember", false, "do not record this decision as a precedent")
-	if err := parse(flags, args, 1, 1, "resolve ID [--token TOKEN] (--choice CHOICE | --text TEXT)"); err != nil {
+	if err := c.parse(flags, args, 1, 1); err != nil {
 		return 2, err
 	}
 	req.ID = flags.Arg(0)
@@ -191,46 +253,59 @@ func (c command) resolve(ctx context.Context, args []string) (int, error) {
 	return 0, c.json(result)
 }
 
-func (c command) action(ctx context.Context, name string, args []string) (int, error) {
-	flags := c.flags(name)
-	count, syntax := 1, "withdraw ID [--reason TEXT]"
-	var reason string
-	switch name {
-	case "withdraw":
-		flags.StringVar(&reason, "reason", "", "why the ask is being withdrawn")
-	case "mode":
-		count, syntax = 2, "mode PROJECT off|shadow|live"
-	case "callback":
-		count, syntax = 2, "callback retry|drop ID"
+func (c *command) action(ctx context.Context, name string, args []string) (int, error) {
+	flags := c.nodeFlags(name)
+	if len(args) == 0 {
+		return 0, flag.ErrHelp
 	}
-	if err := parse(flags, args, count, count, syntax); err != nil {
+	count := 2
+	var reason string
+	if name == "withdraw" {
+		count = 1
+		flags.StringVar(&reason, "reason", "", "why the ask is being withdrawn")
+	}
+	if err := c.parse(flags, args, count, count); err != nil {
 		return 2, err
 	}
+	target, value := flags.Arg(0), flags.Arg(1)
 	if name == "mode" {
-		switch flags.Arg(1) {
+		switch value {
 		case config.ModeOff, config.ModeShadow, config.ModeLive:
 		default:
-			return 2, fmt.Errorf("usage: acdm %s", syntax)
+			return 2, fmt.Errorf("unknown mode %q: use off, shadow or live", value)
 		}
 	}
-	if name == "callback" && flags.Arg(0) != "retry" && flags.Arg(0) != "drop" {
-		return 2, fmt.Errorf("usage: acdm %s", syntax)
+	if name == "callback" && target != "retry" && target != "drop" {
+		return 2, fmt.Errorf("unknown callback action %q: use retry or drop", target)
 	}
 	client, err := c.client()
 	if err != nil {
 		return 0, err
 	}
+	var result map[string]string
+	var text string
 	switch name {
 	case "mode":
-		err = client.SetMode(ctx, flags.Arg(0), flags.Arg(1))
+		err = client.SetMode(ctx, target, value)
+		result = map[string]string{"status": "mode_set", "project": target, "mode": value}
+		text = target + " is now " + value
 	case "callback":
-		if flags.Arg(0) == "retry" {
-			err = client.RetryCallback(ctx, flags.Arg(1))
+		status := "retry_scheduled"
+		if target == "retry" {
+			err = client.RetryCallback(ctx, value)
 		} else {
-			err = client.DropCallback(ctx, flags.Arg(1))
+			status = "dropped"
+			err = client.DropCallback(ctx, value)
 		}
+		result = map[string]string{"status": status, "callback_id": value}
+		text = value + " " + strings.ReplaceAll(status, "_", " ")
 	default:
-		err = client.WithdrawWithReason(ctx, flags.Arg(0), reason)
+		err = client.WithdrawWithReason(ctx, target, reason)
+		result = map[string]string{"status": "withdrawn", "id": target}
+		text = target + " withdrawn"
 	}
-	return 0, err
+	if err != nil {
+		return 0, err
+	}
+	return 0, c.confirm(result, text)
 }

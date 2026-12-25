@@ -192,12 +192,6 @@ func (matrix *Matrix) compare(delta Delta, routeKnown bool) {
 	}
 }
 
-func (matrix Matrix) RenderJSON(w io.Writer) error {
-	encoder := json.NewEncoder(w)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(matrix)
-}
-
 func (matrix Matrix) RenderTable(w io.Writer) error {
 	if _, err := fmt.Fprintf(w, "Evaluated %d entries (%d with recorded routes)\n", matrix.Evaluated, matrix.RoutesCompared); err != nil {
 		return err

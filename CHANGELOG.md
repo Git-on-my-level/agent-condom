@@ -9,6 +9,18 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Changed
 
+- Commands print one line of JSON by default, including `inbox`, `status`, `report`, `replay`,
+  `doctor` and `version`. Pass `--text` for the previous readable output. `mode`, `withdraw`,
+  `callback` and `rule expire` now confirm success. Pending and shadow guidance moved from
+  stderr to `note` in the result.
+- Errors are one JSON line on stderr (`code`, `message`, `retryable`, `write_sent`, `next`).
+- `acdm report` lists the newest 20 auto-answers by ID and text; `--all` prints full records.
+  `acdm doctor` lists only warnings and failures; `--all` adds passing checks.
+- `acdm submit` is a deprecated alias for `acdm ask --no-wait`. It returns
+  `"status":"admitted_pending","approved":false` instead of the escalation record. If the ask
+  has already closed, it reports that result with the `acdm ask` exit codes.
+- `acdm help <command>` and `<command> --help` print syntax and an example on stdout and exit 0.
+
 - ANX write conflicts settle once. Breaker alerts identify the capacity check and waiting asks.
 - `acdm withdraw ID --reason TEXT` records the reason in the receipt and daily JSON report.
 - Guard overrides explain bounces and escalations and appear in replay.
@@ -35,6 +47,9 @@ and this project uses semantic versioning once it reaches v1.
 - The third-person `human_action` draft guard and its `acdm report` counts.
 
 ### Added
+
+- `acdm ask --template` prints a valid envelope; `acdm ask --no-wait` returns on admission.
+- `--url` and `ACDM_URL` select the node for commands that call its API.
 
 - `[judge.verify_auto_answer]`: optional second-opinion command that can
   upgrade an auto-answer to `escalate` (fail-open by default, `fail_closed`).

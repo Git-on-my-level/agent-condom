@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -29,17 +30,19 @@ type inboxEntry struct {
 
 // inbox lists open items in local inbox channels. Escalation files whose
 // escalation the node reports closed are deleted.
-func (c command) inbox(ctx context.Context, args []string) (int, error) {
-	flags := c.flags("inbox")
-	var asJSON, asHook, all bool
-	flags.BoolVar(&asJSON, "json", false, "print a JSON array of items")
+func (c *command) inbox(ctx context.Context, args []string) (int, error) {
+	flags := c.nodeFlags("inbox")
+	var asHook, all bool
 	flags.BoolVar(&asHook, "hook", false, "print nothing when empty; otherwise a compact block for hooks")
 	flags.BoolVar(&all, "all", false, "include notices")
-	if err := parse(flags, args, 0, 0, "inbox [--json] [--hook] [--all]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	node, cfg, err := c.configs()
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = failure{error: fmt.Errorf("inbox items are files on the node's host, and this host has no node config: %w", err)}
+		}
 		return 1, err
 	}
 	entries, err := c.loadInbox(node, cfg)
@@ -50,20 +53,20 @@ func (c command) inbox(ctx context.Context, args []string) (int, error) {
 	switch {
 	case asHook:
 		writeInboxHook(c.Out, kept)
-	case asJSON:
+	case c.format == "text":
+		writeInboxHuman(c.Out, kept, time.Now())
+	default:
 		items := make([]driver.InboxItem, 0, len(kept))
 		for _, entry := range kept {
 			items = append(items, entry.item)
 		}
 		return 0, c.json(items)
-	default:
-		writeInboxHuman(c.Out, kept, time.Now())
 	}
 	return 0, nil
 }
 
 // loadInbox reads every local inbox channel directory once, oldest item first.
-func (c command) loadInbox(node *config.NodeConfig, cfg *config.Config) ([]inboxEntry, error) {
+func (c *command) loadInbox(node *config.NodeConfig, cfg *config.Config) ([]inboxEntry, error) {
 	var entries []inboxEntry
 	seen := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Channels)) {
@@ -93,13 +96,13 @@ func (c command) loadInbox(node *config.NodeConfig, cfg *config.Config) ([]inbox
 // pruneInbox deletes escalation items the node reports closed and notices
 // older than the retention window, and returns the items to show. Without a
 // reachable node every escalation is kept.
-func (c command) pruneInbox(ctx context.Context, entries []inboxEntry, all bool) []inboxEntry {
+func (c *command) pruneInbox(ctx context.Context, entries []inboxEntry, all bool) []inboxEntry {
 	client, err := c.client()
 	reachable := err == nil
 	warned := false
 	warn := func() {
 		if !warned {
-			fmt.Fprintln(c.Err, inboxUnreachable)
+			c.warn(inboxUnreachable)
 			warned = true
 		}
 	}
@@ -135,9 +138,9 @@ func (c command) pruneInbox(ctx context.Context, entries []inboxEntry, all bool)
 	return kept
 }
 
-func (c command) removeInbox(entry inboxEntry) {
+func (c *command) removeInbox(entry inboxEntry) {
 	if err := driver.RemoveInboxItem(entry.dir, entry.item.Handle); err != nil {
-		fmt.Fprintf(c.Err, "acdm inbox: could not remove %s: %v\n", entry.item.Handle, err)
+		c.warn(fmt.Sprintf("could not remove %s: %v", entry.item.Handle, err))
 	}
 }
 

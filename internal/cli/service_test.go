@@ -244,7 +244,7 @@ func TestServiceUninstallDarwinRemovesPlist(t *testing.T) {
 func TestServiceStatusDarwinSummarizesLaunchctl(t *testing.T) {
 	runner, _ := useFakeService(t, "darwin")
 	runner.out = []byte("gui/501/dev.acdm.serve = {\n\tstate = running\n\tpid = 4242\n}\n")
-	code, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status")
+	code, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status", "--text")
 	if err != nil || code != 0 {
 		t.Fatalf("code %d, err %v", code, err)
 	}
@@ -259,7 +259,7 @@ func TestServiceStatusDarwinSummarizesLaunchctl(t *testing.T) {
 func TestServiceStatusDarwinNotLoaded(t *testing.T) {
 	runner, _ := useFakeService(t, "darwin")
 	runner.err = errLaunchctl
-	_, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status")
+	_, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status", "--text")
 	if err != nil || !strings.Contains(out, "dev.acdm.serve: not loaded") {
 		t.Fatalf("status = %q, %v", out, err)
 	}
@@ -268,7 +268,7 @@ func TestServiceStatusDarwinNotLoaded(t *testing.T) {
 func TestServiceStatusLinuxRunsSystemctl(t *testing.T) {
 	runner, _ := useFakeService(t, "linux")
 	runner.out = []byte("acdm.service - agent-condom node\n")
-	_, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status")
+	_, out, err := runService(t, filepath.Join(t.TempDir(), "node.toml"), "status", "--text")
 	if err != nil || !strings.Contains(out, "agent-condom node") {
 		t.Fatalf("status = %q, %v", out, err)
 	}

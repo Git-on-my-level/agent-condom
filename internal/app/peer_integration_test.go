@@ -237,7 +237,7 @@ chain = ["remote", "local"]
 		!fleetStatus()[1].ConfigSkew {
 		t.Fatalf("config skew alert = %+v", skewAlert)
 	}
-	if out := owner.command(fleetPath, 1, "doctor"); !strings.Contains(out, "failed  peer.node-b.config_hash") {
+	if out := owner.command(fleetPath, 1, "doctor"); !strings.Contains(out, `"status":"failed","name":"peer.node-b.config_hash"`) {
 		t.Fatalf("doctor did not detect skew: %s", out)
 	}
 
@@ -262,7 +262,7 @@ chain = ["remote", "local"]
 		status[1].Status.Node != "node-b" || !strings.Contains(status[1].Error, "unreachable") {
 		t.Fatalf("fleet with stopped home = %+v", status)
 	}
-	if out := owner.command(fleetPath, 1, "doctor"); !strings.Contains(out, "failed  peer.node-b.health") {
+	if out := owner.command(fleetPath, 1, "doctor"); !strings.Contains(out, `"status":"failed","name":"peer.node-b.health"`) {
 		t.Fatalf("doctor did not detect outage: %s", out)
 	}
 	owner.clock.Advance(3 * time.Second)

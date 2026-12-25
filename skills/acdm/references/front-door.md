@@ -7,7 +7,7 @@ Escalations reach the front door through local inbox channels. The built-in `inb
 ## Procedure
 
 1. **Check the inbox.** Run `acdm inbox`. Do this at session start, on each turn where the human writes, and on any heartbeat you run. In a hook, use `acdm inbox --hook`: it prints nothing when empty, and otherwise a token-free summary; then run `acdm inbox` for the packets and resolve commands.
-2. **Read each item.** Use `acdm inbox --json` when you need fields for each item, and the human-readable output for display. Items are listed oldest first.
+2. **Read each item.** `acdm inbox` prints a JSON array; use `acdm inbox --text` for display. Items are listed oldest first.
 3. **Present it.** Tell the human, in plain words:
    - what is being asked (`topic`, and `question` if the topic is not enough),
    - why it reached them (`classes`, `urgency`),
@@ -33,7 +33,7 @@ Escalations reach the front door through local inbox channels. The built-in `inb
 
 ## Inbox item fields
 
-`acdm inbox --json` prints an array. Each item is the file contents:
+`acdm inbox` prints a JSON array. Each item is the file contents:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ A notice is information with no decision attached. It has `kind: "notice"` and a
 
 ## Pruning
 
-`acdm inbox` asks the node about each escalation. It deletes the item file when the escalation is closed (answered elsewhere, withdrawn, expired, and so on). If the node is unreachable, it shows every item and prints `acdm node unreachable; showing items without pruning` on stderr. In that case, treat the list as possibly stale.
+`acdm inbox` asks the node about each escalation. It deletes the item file when the escalation is closed (answered elsewhere, withdrawn, expired, and so on). If the node is unreachable, it shows every item and prints a warning (`acdm node unreachable; showing items without pruning`) on stderr. In that case, treat the list as possibly stale.
 
 ## Optional notify
 
@@ -83,7 +83,7 @@ The agent does not repeat the token or the command in the reply.
 
 ## Resolve failures
 
-`acdm resolve` exits 1 and prints the error on stderr when it fails. Handle each case:
+`acdm resolve` exits non-zero and prints one JSON error line on stderr when it fails. Match its `message`:
 
 | Error | Cause | Action |
 | --- | --- | --- |

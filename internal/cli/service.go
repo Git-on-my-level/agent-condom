@@ -180,19 +180,18 @@ func systemdWord(value string) string {
 }
 
 // service implements `acdm service install|uninstall|status [--print]`.
-func (c command) service(ctx context.Context, args []string) (int, error) {
-	if len(args) == 0 {
-		return 2, errors.New("usage: acdm service install|uninstall|status [--print]")
+func (c *command) service(ctx context.Context, args []string) (int, error) {
+	c.topic = "service"
+	action, args, err := c.subcommand(args)
+	if err != nil {
+		return 2, err
 	}
-	action := args[0]
-	switch action {
-	case "install", "uninstall", "status":
-	default:
-		return 2, fmt.Errorf("unknown service action %q\nusage: acdm service install|uninstall|status [--print]", action)
+	if _, ok := topicHelp("service " + action); !ok {
+		return 2, fmt.Errorf("unknown service action %q: use install, uninstall or status", action)
 	}
 	flags := c.flags("service " + action)
 	printOnly := flags.Bool("print", false, "print the unit and commands without writing or running anything")
-	if err := parse(flags, args[1:], 0, 0, "service "+action+" [--print]"); err != nil {
+	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
 	}
 	env, err := newServiceEnv()
@@ -240,7 +239,7 @@ func (c command) service(ctx context.Context, args []string) (int, error) {
 	}
 }
 
-func (c command) serviceInstall(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
+func (c *command) serviceInstall(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
 	if printOnly {
 		fmt.Fprintf(c.Out, "# write %s (0644)\n%s\n# then run:\n", plan.unitPath, plan.content)
 		for _, cmd := range plan.install {
@@ -258,14 +257,13 @@ func (c command) serviceInstall(ctx context.Context, env serviceEnv, plan servic
 	}
 	for _, cmd := range plan.install {
 		if out, err := env.Run(ctx, cmd.argv[0], cmd.argv[1:]...); err != nil && !cmd.optional {
-			return 1, commandError(cmd.argv, out, err)
+			return 1, failure{error: commandError(cmd.argv, out, err), next: "acdm service status", sent: true}
 		}
 	}
-	_, err := fmt.Fprintf(c.Out, "installed %s\n", plan.unitPath)
-	return 0, err
+	return 0, c.confirm(map[string]string{"status": "installed", "unit": plan.unitPath}, "installed "+plan.unitPath)
 }
 
-func (c command) serviceUninstall(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
+func (c *command) serviceUninstall(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
 	if printOnly {
 		for _, cmd := range plan.uninstall {
 			fmt.Fprintf(c.Out, "%s\n", shellJoin(cmd.argv))
@@ -280,7 +278,7 @@ func (c command) serviceUninstall(ctx context.Context, env serviceEnv, plan serv
 	// have its file removed.
 	for _, cmd := range plan.uninstall {
 		if out, err := env.Run(ctx, cmd.argv[0], cmd.argv[1:]...); err != nil {
-			fmt.Fprintf(c.Err, "warning: %v (continuing)\n", commandError(cmd.argv, out, err))
+			c.warn(fmt.Sprintf("%v (continuing)", commandError(cmd.argv, out, err)))
 		}
 	}
 	if err := os.Remove(plan.unitPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -288,14 +286,13 @@ func (c command) serviceUninstall(ctx context.Context, env serviceEnv, plan serv
 	}
 	for _, cmd := range plan.afterRemove {
 		if out, err := env.Run(ctx, cmd.argv[0], cmd.argv[1:]...); err != nil {
-			fmt.Fprintf(c.Err, "warning: %v (continuing)\n", commandError(cmd.argv, out, err))
+			c.warn(fmt.Sprintf("%v (continuing)", commandError(cmd.argv, out, err)))
 		}
 	}
-	_, err := fmt.Fprintf(c.Out, "removed %s\n", plan.unitPath)
-	return 0, err
+	return 0, c.confirm(map[string]string{"status": "removed", "unit": plan.unitPath}, "removed "+plan.unitPath)
 }
 
-func (c command) serviceStatus(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
+func (c *command) serviceStatus(ctx context.Context, env serviceEnv, plan servicePlan, printOnly bool) (int, error) {
 	if printOnly {
 		_, err := fmt.Fprintf(c.Out, "%s\n", shellJoin(plan.status))
 		return 0, err
@@ -305,15 +302,16 @@ func (c command) serviceStatus(ctx context.Context, env serviceEnv, plan service
 		installed = "installed"
 	}
 	out, err := env.Run(ctx, plan.status[0], plan.status[1:]...)
-	if env.GOOS == "darwin" {
-		_, werr := fmt.Fprintf(c.Out, "%s (%s): %s\n", plan.unitPath, installed, summarizeLaunchd(out, err))
-		return 0, werr
-	}
-	if len(out) == 0 && err != nil {
+	if env.GOOS != "darwin" && len(out) == 0 && err != nil {
 		return 1, commandError(plan.status, out, err)
 	}
-	_, werr := fmt.Fprintf(c.Out, "%s (%s)\n%s", plan.unitPath, installed, out)
-	return 0, werr
+	detail := strings.TrimSpace(string(out))
+	text := fmt.Sprintf("%s (%s)\n%s", plan.unitPath, installed, detail)
+	if env.GOOS == "darwin" {
+		detail = summarizeLaunchd(out, err)
+		text = fmt.Sprintf("%s (%s): %s", plan.unitPath, installed, detail)
+	}
+	return 0, c.confirm(map[string]any{"installed": installed == "installed", "unit": plan.unitPath, "detail": detail}, text)
 }
 
 // summarizeLaunchd reduces `launchctl print` output to one line.

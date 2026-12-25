@@ -22,17 +22,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-const usage = `Usage: acdm <command> [options]
-Commands: init, serve, doctor, ask, submit, await, inbox, resolve, withdraw,
-          rule, eval, replay, report, status, mode, callback, mcp, service,
-          version
-
-Config lives in $ACDM_HOME, else ./node.toml if present, else
-$XDG_CONFIG_HOME/acdm (default ~/.config/acdm). Setup guide:
-https://github.com/Git-on-my-level/agent-condom/blob/main/docs/onboarding.md
-`
-
-const unreachableGuidance = "Local acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns."
+const unreachableGuidance = "acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns."
 
 type Client interface {
 	mcp.Client
@@ -115,35 +105,47 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 			c.ConfigPath = filepath.Join(home, "config.toml")
 		}
 	}
-	if len(args) == 0 {
-		fmt.Fprint(c.Out, usage)
-		return 0
-	}
-	code, err := c.run(ctx, args[0], args[1:])
+	code, err := c.run(ctx, args)
 	if errors.Is(err, flag.ErrHelp) {
+		text, _ := topicHelp(c.topic)
+		fmt.Fprint(c.Out, text)
 		return 0
 	}
 	if err != nil {
 		if code == 0 {
 			code = 1
 		}
-		fmt.Fprintln(c.Err, err)
+		c.fail(code, err)
 	}
 	return code
 }
 
-type command struct{ Deps }
+type command struct {
+	Deps
+	topic  string // Command path, for help and error reports.
+	format string // "json", "text", or empty for the command's default.
+	url    string // --url value.
+}
 
-func (c command) run(ctx context.Context, name string, args []string) (int, error) {
+func (c *command) run(ctx context.Context, args []string) (int, error) {
+	args, err := c.leading(args)
+	if err != nil {
+		return 2, err
+	}
+	name, args := args[0], args[1:]
+	if name == "help" {
+		return c.help(args)
+	}
+	if _, ok := leafHelp[name]; !ok {
+		return 2, fmt.Errorf("unknown command %q", name)
+	}
+	c.topic = name
 	switch name {
-	case "help", "-h", "--help":
-		fmt.Fprint(c.Out, usage)
-	case "version", "-version", "--version":
-		if len(args) != 0 {
-			return 2, errors.New("usage: acdm version")
+	case "version":
+		if err := c.parse(c.flags(name), args, 0, 0); err != nil {
+			return 2, err
 		}
-		_, err := fmt.Fprintf(c.Out, "acdm %s\n", c.Version)
-		return 0, err
+		return 0, c.confirm(map[string]string{"version": c.Version}, "acdm "+c.Version)
 	case "ask", "submit", "await":
 		return c.escalation(ctx, name, args)
 	case "resolve":
@@ -168,30 +170,79 @@ func (c command) run(ctx context.Context, name string, args []string) (int, erro
 		return c.inbox(ctx, args)
 	case "service":
 		return c.service(ctx, args)
-	case "mcp":
-		if len(args) > 0 && args[0] == "config" {
-			return c.mcpConfig(args[1:])
-		}
-		if len(args) > 0 && args[0] == "serve" {
-			return c.mcpServe(ctx, args[1:])
-		}
-		if len(args) != 0 {
-			return 2, errors.New("usage: acdm mcp | acdm mcp config [--client NAME] | acdm mcp serve --origin HTTPS_ORIGIN --token-file FILE")
-		}
-		client, err := c.client()
-		if err != nil {
-			return 0, err
-		}
-		return 0, mcp.Serve(ctx, c.In, c.Out, client, c.Version)
 	default:
-		return 2, fmt.Errorf("unknown command %q\n%s", name, usage)
+		return c.mcp(ctx, args)
 	}
-	return 0, nil
 }
 
-func (c command) client() (Client, error) {
+// leading consumes output flags before the command name. No command, -h and
+// --help ask for the root help; --version is an alias for version.
+func (c *command) leading(args []string) ([]string, error) {
+	flags := c.flags("")
+	version := flags.Bool("version", false, "")
+	if err := flags.Parse(args); err != nil {
+		return nil, usageError(err)
+	}
+	if *version {
+		return append([]string{"version"}, flags.Args()...), nil
+	}
+	if flags.NArg() == 0 {
+		return nil, flag.ErrHelp
+	}
+	return flags.Args(), nil
+}
+
+// subcommand splits off the action of a command group, after any output flags.
+func (c *command) subcommand(args []string) (string, []string, error) {
+	flags := c.flags(c.topic)
+	if err := flags.Parse(args); err != nil {
+		return "", nil, usageError(err)
+	}
+	if flags.NArg() == 0 || flags.Arg(0) == "help" {
+		return "", nil, flag.ErrHelp
+	}
+	return flags.Arg(0), flags.Args()[1:], nil
+}
+
+func (c *command) mcp(ctx context.Context, args []string) (int, error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "config":
+			return c.mcpConfig(args[1:])
+		case "serve":
+			return c.mcpServe(ctx, args[1:])
+		case "help":
+			return 0, flag.ErrHelp
+		}
+	}
+	if err := c.parse(c.nodeFlags("mcp"), args, 0, 0); err != nil {
+		return 2, err
+	}
+	client, err := c.client()
+	if err != nil {
+		return 0, err
+	}
+	return 0, mcp.Serve(ctx, c.In, c.Out, client, c.Version)
+}
+
+// nodeURL is the node address given by --url or ACDM_URL, if any.
+func (c *command) nodeURL() string {
+	if c.url != "" {
+		return c.url
+	}
+	return os.Getenv("ACDM_URL")
+}
+
+func (c *command) client() (Client, error) {
 	if c.Client != nil {
 		return c.Client, nil
+	}
+	if address := c.nodeURL(); address != "" {
+		client, err := api.NewURLClient(address)
+		if err != nil {
+			return nil, failure{error: err, code: "config", next: "acdm help " + c.topic}
+		}
+		return client, nil
 	}
 	node, err := config.LoadNode(c.NodePath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -224,7 +275,7 @@ func Home() string {
 	return "."
 }
 
-func (c command) configs() (*config.NodeConfig, *config.Config, error) {
+func (c *command) configs() (*config.NodeConfig, *config.Config, error) {
 	node, err := config.LoadNode(c.NodePath)
 	if err != nil {
 		return nil, nil, err
@@ -239,14 +290,31 @@ func (c command) configs() (*config.NodeConfig, *config.Config, error) {
 	return node, cfg, nil
 }
 
-func (c command) flags(name string) *flag.FlagSet {
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.SetOutput(c.Err)
+// flags starts a command's flag set and makes it the topic of help and errors.
+func (c *command) flags(topic string) *flag.FlagSet {
+	c.topic = topic
+	flags := flag.NewFlagSet(topic, flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // Run reports help and errors.
+	c.outputFlags(flags)
 	return flags
 }
 
+// nodeFlags is flags for a command that calls a node.
+func (c *command) nodeFlags(topic string) *flag.FlagSet {
+	flags := c.flags(topic)
+	flags.StringVar(&c.url, "url", "", "node URL")
+	return flags
+}
+
+func usageError(err error) error {
+	if name, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -"); ok {
+		return fmt.Errorf("unknown flag --%s", name)
+	}
+	return err
+}
+
 // parse keeps positional IDs in order while allowing flags after them.
-func parse(flags *flag.FlagSet, args []string, minArgs, maxArgs int, syntax string) error {
+func (c *command) parse(flags *flag.FlagSet, args []string, minArgs, maxArgs int) error {
 	var options, positional []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -268,22 +336,35 @@ func parse(flags *flag.FlagSet, args []string, minArgs, maxArgs int, syntax stri
 		if ok && boolean.IsBoolFlag() {
 			continue
 		}
-		if i+1 < len(args) {
-			i++
-			options = append(options, args[i])
+		// The "--" added below must not become the value.
+		if i+1 == len(args) || args[i+1] == "--" {
+			return fmt.Errorf("flag --%s needs a value", name)
 		}
+		i++
+		options = append(options, args[i])
 	}
 	if err := flags.Parse(append(append(options, "--"), positional...)); err != nil {
-		return err
+		return usageError(err)
+	}
+	// Checked here because flag errors repeat the value, which may hold a secret.
+	if c.url != "" {
+		if _, err := api.NewURLClient(c.url); err != nil {
+			return err
+		}
 	}
 	if flags.NArg() < minArgs || flags.NArg() > maxArgs {
-		return fmt.Errorf("usage: acdm %s", syntax)
+		return errors.New("usage: " + usageLine(c.topic))
 	}
 	return nil
 }
 
-func (c command) input(path string, read func(io.Reader) error) error {
+func (c *command) input(path string, read func(io.Reader) error) error {
 	if path == "" || path == "-" {
+		if file, ok := c.In.(*os.File); ok && path == "" {
+			if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				return errors.New("no envelope: give --file FILE, or --file - for stdin")
+			}
+		}
 		return read(c.In)
 	}
 	file, err := os.Open(path)
@@ -292,12 +373,6 @@ func (c command) input(path string, read func(io.Reader) error) error {
 	}
 	defer file.Close()
 	return read(file)
-}
-
-func (c command) json(value any) error {
-	encoder := json.NewEncoder(c.Out)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(value)
 }
 
 type waitFlag struct{ time.Duration }

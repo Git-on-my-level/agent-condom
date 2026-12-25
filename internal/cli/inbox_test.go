@@ -87,7 +87,7 @@ func TestInboxPrunesClosedAndPrintsJSON(t *testing.T) {
 
 func TestInboxHumanOutputWithNotices(t *testing.T) {
 	deps, _ := inboxFixture(t)
-	code, out, _ := run(t, []string{"inbox", "--all"}, "", deps)
+	code, out, _ := run(t, []string{"inbox", "--all", "--text"}, "", deps)
 	if code != 0 {
 		t.Fatalf("inbox --all = %d", code)
 	}
@@ -132,7 +132,7 @@ func TestInboxHookEmptyPrintsNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "open-1.json")); !os.IsNotExist(err) {
 		t.Fatalf("closed open-1 not pruned: %v", err)
 	}
-	code, out, _ = run(t, []string{"inbox"}, "", deps)
+	code, out, _ = run(t, []string{"inbox", "--text"}, "", deps)
 	if code != 0 || out != "No open escalations.\n" {
 		t.Fatalf("empty human output = %d, %q", code, out)
 	}
