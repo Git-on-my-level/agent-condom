@@ -113,7 +113,8 @@ func (c *command) pruneInbox(ctx context.Context, entries []inboxEntry, all bool
 	var kept []inboxEntry
 	for _, entry := range entries {
 		if entry.item.Kind == driver.InboxKindNotice {
-			if reachable && now.Sub(entry.item.DeliveredTime()) > inboxNoticeRetention {
+			delivered := entry.item.DeliveredTime()
+			if reachable && !delivered.IsZero() && now.Sub(delivered) > inboxNoticeRetention {
 				c.removeInbox(entry)
 				continue
 			}

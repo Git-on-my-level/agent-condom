@@ -348,3 +348,25 @@ func TestNodeURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorFlagsEmptyArgvExecutable(t *testing.T) {
+	root := t.TempDir()
+	node := writeFile(t, root, "node.toml", "name = \"node\"\n")
+	cfg := writeFile(t, root, "config.toml", `
+[alerts]
+chain = ["inbox"]
+
+[channel.inbox]
+driver = "inbox"
+home = "*"
+
+[channel.broken]
+driver = "exec"
+home = "*"
+argv = [""]
+`)
+	code, out, _ := run(t, []string{"doctor"}, "", cli.Deps{NodePath: node, ConfigPath: cfg})
+	if code != 1 || !strings.Contains(out, `"name":"channel.broken","detail":"executable is required"`) {
+		t.Fatalf("doctor empty argv = %d, %s", code, out)
+	}
+}

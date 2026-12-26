@@ -1017,3 +1017,100 @@ func TestAnswerRelayForwardCanceledContextDoesNotPenalizeBackoff(t *testing.T) {
 		t.Fatalf("canceled context populated retry backoff: %+v", relay.retries[ans.DeliveryID])
 	}
 }
+
+type pollTimeoutDriver struct {
+	*testDriver
+	deliverCalls int
+	pollCalls    int
+	pollBlock    bool
+}
+
+func (d *pollTimeoutDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
+	d.deliverCalls++
+	return d.testDriver.Deliver(ctx, req)
+}
+
+func (d *pollTimeoutDriver) Poll(ctx context.Context, req types.PollRequest) (types.PollResponse, error) {
+	d.pollCalls++
+	if d.pollBlock {
+		<-ctx.Done()
+		return types.PollResponse{}, ctx.Err()
+	}
+	return d.testDriver.Poll(ctx, req)
+}
+
+func TestHomeDriverANXDoesNotReuseHandleOrBypassMaxOpen(t *testing.T) {
+	ctx := t.Context()
+	clock := fakeClock()
+	db := openStore(t, "home", clock)
+	drv := &pollTimeoutDriver{testDriver: newTestDriver()}
+	cfg := config.ChannelConfig{Home: "home", Driver: "anx", MaxOpen: 1}
+	home := NewHomeDispatch("home", map[string]config.ChannelConfig{"anx": cfg}, localDrivers{"anx": drv}, db, clock)
+
+	peerCtx := context.WithValue(ctx, peerNameKey{}, "owner")
+	env := types.Envelope{Project: "default", Question: "First?", Subject: &types.Subject{Key: "pr:1"}}
+	first, err := home.LocalDriver("anx").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "anx-1", EscalationID: "owner-1", Envelope: env,
+	})
+	if err != nil || first.Status != types.DeliveryDelivered {
+		t.Fatalf("first ANX deliver = %+v, %v", first, err)
+	}
+
+	// A second same-subject ask on ANX must enforce MaxOpen and never reuse the first ask handle.
+	env.Question = "Second?"
+	second, err := home.LocalDriver("anx").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "anx-2", EscalationID: "owner-2", Envelope: env,
+	})
+	if err != nil || second.Status != types.DeliveryDeferred || second.DeferredBy != "max_open" {
+		t.Fatalf("second same-subject ANX deliver = %+v, %v; want deferred by max_open", second, err)
+	}
+	if drv.pollCalls != 0 {
+		t.Fatalf("ANX deliver called Poll %d times, want 0", drv.pollCalls)
+	}
+}
+
+func TestHomeDriverActiveHandlePollDeadlineAndRawOpenCountDeadlineAreTransient(t *testing.T) {
+	ctx := t.Context()
+	clock := fakeClock()
+	db := openStore(t, "home", clock)
+	drv := &pollTimeoutDriver{testDriver: newTestDriver()}
+	rawDeadlineDrv := &errOpenCountDriver{err: context.DeadlineExceeded}
+	home := NewHomeDispatch("home", map[string]config.ChannelConfig{
+		"chat":   {Home: "home", Driver: "exec"},
+		"capped": {Home: "home", Driver: "exec", MaxOpen: 1},
+	}, localDrivers{"chat": drv, "capped": rawDeadlineDrv}, db, clock)
+
+	peerCtx := context.WithValue(ctx, peerNameKey{}, "owner")
+	env := types.Envelope{Project: "default", Question: "First?", Subject: &types.Subject{Key: "sub-1"}}
+	if _, err := home.LocalDriver("chat").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "chat-1", EscalationID: "owner-1", Envelope: env,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deliveriesBefore := drv.deliverCalls
+	drv.pollBlock = true
+	callCtx, cancel := context.WithTimeout(peerCtx, 15*time.Millisecond)
+	defer cancel()
+	if _, err := home.LocalDriver("chat").Deliver(callCtx, types.DeliverRequest{
+		DeliveryID: "chat-2", EscalationID: "owner-2", Envelope: env,
+	}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("Poll deadline deliver = %v, want ErrTransient (not ErrUncertain)", err)
+	}
+	if drv.deliverCalls != deliveriesBefore {
+		t.Fatalf("Deliver called after Poll deadline: got %d, want %d", drv.deliverCalls, deliveriesBefore)
+	}
+	receipts, err := home.load(ctx, "chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := receipts["chat-2"]; exists {
+		t.Fatalf("Poll deadline saved an uncertain receipt: %+v", receipts["chat-2"])
+	}
+
+	if _, err := home.LocalDriver("capped").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "cap-raw", EscalationID: "owner-3",
+		Envelope: types.Envelope{Project: "default", Question: "Ship?"},
+	}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("raw OpenCount DeadlineExceeded = %v, want ErrTransient (not ErrUncertain)", err)
+	}
+}

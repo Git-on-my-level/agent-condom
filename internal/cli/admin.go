@@ -329,7 +329,7 @@ func (c *command) doctor(checks []Check, all bool) (int, error) {
 func executableChecks(cfg *config.Config, localNode string) []Check {
 	checks := []Check{{Name: "config", Detail: "validated local route fallback", OK: true}}
 	check := func(name string, argv []string) {
-		if len(argv) == 0 {
+		if len(argv) == 0 || argv[0] == "" {
 			checks = append(checks, Check{Name: name, Detail: "executable is required"})
 			return
 		}

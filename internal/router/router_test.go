@@ -380,3 +380,60 @@ func TestEscalationChainClonesBypassSlice(t *testing.T) {
 		t.Fatalf("EscalationChain aliased config route slice: %v", rules[0].Chain)
 	}
 }
+
+type pollErrDriver struct {
+	fakeDriver
+	pollFn func(context.Context, types.PollRequest) (types.PollResponse, error)
+}
+
+func (d *pollErrDriver) Poll(ctx context.Context, req types.PollRequest) (types.PollResponse, error) {
+	return d.pollFn(ctx, req)
+}
+
+func TestLocalAdmissionRawOpenCountDeadlineAndActiveHandlePollDeadline(t *testing.T) {
+	// Raw context.DeadlineExceeded from OpenCount remaps to ErrTransient.
+	d := &openCountErrDriver{
+		fakeDriver: fakeDriver{open: make(map[string]bool)},
+		openErr:    context.DeadlineExceeded,
+	}
+	r, _, _ := makeLocalRouter(
+		map[string]config.ChannelConfig{"capped": {Home: "*", MaxOpen: 1}},
+		map[string]types.Driver{"capped": d},
+	)
+	env := types.Envelope{Project: "sample", Question: "Proceed?"}
+	if _, err := r.Deliver(context.Background(), "capped", types.DeliverRequest{DeliveryID: "d1", EscalationID: "e1", Envelope: env}, ""); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("raw DeadlineExceeded OpenCount = %v, want ErrTransient (not ErrUncertain)", err)
+	}
+
+	// A Poll timeout while verifying an active handle aborts before Deliver with ErrTransient.
+	pd := &pollErrDriver{
+		fakeDriver: fakeDriver{open: map[string]bool{"h-1": true}},
+		pollFn: func(ctx context.Context, _ types.PollRequest) (types.PollResponse, error) {
+			<-ctx.Done()
+			return types.PollResponse{}, ctx.Err()
+		},
+	}
+	r2, st2, _ := makeLocalRouter(
+		map[string]config.ChannelConfig{"chat": {Home: "*"}},
+		map[string]types.Driver{"chat": pd},
+	)
+	st2.handles["chat\x00sub-1"] = "h-1"
+	callCtx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	envSub := types.Envelope{Project: "sample", Question: "Follow-up?", Subject: &types.Subject{Key: "sub-1"}}
+	if _, err := r2.Deliver(callCtx, "chat", types.DeliverRequest{DeliveryID: "d2", EscalationID: "e2", Envelope: envSub}, ""); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("Poll deadline during activeHandle = %v, want ErrTransient", err)
+	}
+	if len(pd.requests) != 0 {
+		t.Fatalf("Deliver called %d times after Poll deadline, want 0", len(pd.requests))
+	}
+
+	// A non-context Poll error still reuses the stored handle.
+	pd.pollFn = func(context.Context, types.PollRequest) (types.PollResponse, error) {
+		return types.PollResponse{}, types.ErrPermanent
+	}
+	out, err := r2.Deliver(context.Background(), "chat", types.DeliverRequest{DeliveryID: "d3", EscalationID: "e3", Envelope: envSub}, "")
+	if err != nil || out.Handle != "h-1" || len(pd.requests) != 1 || pd.requests[0].ExistingHandle != "h-1" {
+		t.Fatalf("non-context Poll error deliver = %+v, err=%v, reqs=%+v", out, err, pd.requests)
+	}
+}
