@@ -1,8 +1,10 @@
 package engine_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/router"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -152,5 +156,80 @@ func TestHandoffStaleSkipsWithdrawnStaleChannelAndRouteSkipsWithdrawnPrimary(t *
 	tick(t, f)
 	if len(f.router.delivered) != deliveredBefore {
 		t.Fatalf("route resent after primary delivery was withdrawn: %+v", f.router.delivered[deliveredBefore:])
+	}
+}
+
+type timeoutOpenCountDriver struct {
+	deliverCalls int
+	findCalls    int
+}
+
+func (d *timeoutOpenCountDriver) Deliver(context.Context, types.DeliverRequest) (types.DeliverResponse, error) {
+	d.deliverCalls++
+	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: "unexpected"}, nil
+}
+
+func (d *timeoutOpenCountDriver) Find(context.Context, types.FindRequest) (types.FindResponse, error) {
+	d.findCalls++
+	return types.FindResponse{}, nil
+}
+
+func (d *timeoutOpenCountDriver) Withdraw(context.Context, types.WithdrawRequest) error { return nil }
+
+func (d *timeoutOpenCountDriver) OpenCount(ctx context.Context, _ types.OpenCountRequest) (types.OpenCountResponse, error) {
+	<-ctx.Done()
+	return types.OpenCountResponse{}, fmt.Errorf("%w: open_count: %w", types.ErrTransient, ctx.Err())
+}
+
+func (d *timeoutOpenCountDriver) Poll(context.Context, types.PollRequest) (types.PollResponse, error) {
+	return types.PollResponse{}, nil
+}
+
+func TestOpenCountDeadlineIsTransientNotUncertain(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{
+		"operator": {Home: "*", MaxOpen: 1, AckTimeout: "20ms"},
+		"alert":    {Home: "*"},
+	}
+	clock := types.NewFakeClock(testTime)
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), store.Options{
+		DataDir: dir, CorpusDir: filepath.Join(dir, "corpus"), Node: "node", Clock: clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	drv := &timeoutOpenCountDriver{}
+	local := router.NewLocal("node", options, map[string]types.Driver{"operator": drv}, db, clock)
+	eng, err := engine.New(db, judgment(types.OutcomeEscalate), localRouter{local}, engine.Options{
+		Config: options, Clock: clock, StateDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := eng.Intake(t.Context(), packet("open-count-timeout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Tick(t.Context()); err != nil {
+		t.Fatalf("Tick = %v", err)
+	}
+	if drv.deliverCalls != 0 {
+		t.Fatalf("Deliver calls = %d, want 0", drv.deliverCalls)
+	}
+	if drv.findCalls != 0 {
+		t.Fatalf("Find calls = %d, want 0 (transient OpenCount timeout must not reconcile)", drv.findCalls)
+	}
+	d, err := db.GetDelivery(t.Context(), res.Escalation.ID+":delivery:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Status != types.DeliveryPending {
+		t.Fatalf("delivery status = %s, want pending (not uncertain)", d.Status)
+	}
+	wantRetry := testTime.Add(30 * time.Second)
+	if d.NextRetryAt == nil || !d.NextRetryAt.Equal(wantRetry) {
+		t.Fatalf("NextRetryAt = %v, want %v (30s transient backoff, not 10m uncertain hold)", d.NextRetryAt, wantRetry)
 	}
 }

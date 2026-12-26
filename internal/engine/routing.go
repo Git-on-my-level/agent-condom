@@ -250,8 +250,10 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 	switch {
 	case err == nil && result.Status == types.DeliverySettled:
 		d.Status = types.DeliverySettled
-	case errors.Is(err, types.ErrUncertain) || errors.Is(ctxErr, context.DeadlineExceeded):
+	case errors.Is(err, types.ErrUncertain) || (!errors.Is(err, types.ErrTransient) && errors.Is(ctxErr, context.DeadlineExceeded)):
 		// Keep pending until Find succeeds so the same token remains valid.
+		// Explicit ErrTransient (such as a read-only OpenCount timeout) cannot
+		// have sent a packet and must not trigger the uncertain hold or Find scan.
 		d.Status = types.DeliveryPending
 		return e.reconcileDelivery(ctx, d, condition)
 	case errors.Is(err, types.ErrRejected):

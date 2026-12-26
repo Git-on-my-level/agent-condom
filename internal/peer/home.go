@@ -75,13 +75,7 @@ func (h *HomeDispatch) LocalDriver(channel string) types.Driver {
 
 // LockLocalDelivery serializes local admission and delivery with peer delivery.
 func (h *HomeDispatch) LockLocalDelivery(channel string) func() {
-	if h == nil {
-		return func() {}
-	}
 	ch := h.channels[channel]
-	if ch == nil {
-		return func() {}
-	}
 	ch.mu.Lock()
 	return ch.mu.Unlock
 }

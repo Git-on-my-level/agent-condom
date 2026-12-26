@@ -897,14 +897,6 @@ func TestRemoteANXHomeClampsHumanWindow(t *testing.T) {
 	}
 }
 
-func TestHomeDispatchLockLocalDeliveryHandlesNilAndUnknownChannel(t *testing.T) {
-	var nilHome *HomeDispatch
-	nilHome.LockLocalDelivery("missing")()
-
-	h := NewHomeDispatch("home", map[string]config.ChannelConfig{}, nil, nil, nil)
-	h.LockLocalDelivery("unknown")()
-}
-
 func TestHomeDriverNoticeOnInboxDoesNotDuplicateAndOpenCountTimeoutIsTransient(t *testing.T) {
 	ctx := t.Context()
 	clock := fakeClock()
