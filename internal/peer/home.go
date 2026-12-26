@@ -75,7 +75,13 @@ func (h *HomeDispatch) LocalDriver(channel string) types.Driver {
 
 // LockLocalDelivery serializes local admission and delivery with peer delivery.
 func (h *HomeDispatch) LockLocalDelivery(channel string) func() {
+	if h == nil {
+		return func() {}
+	}
 	ch := h.channels[channel]
+	if ch == nil {
+		return func() {}
+	}
 	ch.mu.Lock()
 	return ch.mu.Unlock
 }
@@ -224,6 +230,10 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	if !req.Notification && cfg.MaxOpen > 0 && !req.Envelope.P0 && req.ExistingHandle == "" {
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: req.Options})
 		if err != nil {
+			// A failed admission read cannot have sent a packet.
+			if errors.Is(err, types.ErrUncertain) {
+				return empty, fmt.Errorf("%w: open_count: %v", types.ErrTransient, err)
+			}
 			return empty, err
 		}
 		if count.Open >= cfg.MaxOpen {
@@ -239,7 +249,9 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		req.AnswerToken, hash = token, tokenHash
 	}
 	req.Envelope.PreferredHandle = ""
-	if cfg.Driver == "exec" || cfg.Driver == "t3" || req.Notice != "" {
+	// Inbox and ANX render req.Notice directly; pre-appending here would
+	// duplicate notices in inbox and skip project packet templates.
+	if cfg.Driver == "exec" || cfg.Driver == "t3" || (req.Notice != "" && cfg.Driver != "inbox" && cfg.Driver != "anx") {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return empty, err
@@ -247,6 +259,10 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		req.RenderedPacket = packet
 		if req.Notice != "" {
 			req.RenderedPacket += "\n\n" + req.Notice
+			options := make(map[string]any, len(req.Options)+1)
+			maps.Copy(options, req.Options)
+			options["packet_template"] = ""
+			req.Options = options
 		}
 	}
 	if cfg.Driver == "t3" {

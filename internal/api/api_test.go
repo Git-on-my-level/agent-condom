@@ -317,3 +317,36 @@ func TestLoopbackAndUnreachable(t *testing.T) {
 		t.Fatalf("Health with canceled context = %v", err)
 	}
 }
+
+func TestWithdrawAcceptsChunkedEmptyBodyAndNewURLClientRejectsForceQuery(t *testing.T) {
+	svc := &service{actions: make(map[string]string)}
+	handler := api.NewHandler(svc)
+
+	// Simulate chunked empty body (ContentLength == -1, immediate EOF).
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/escalations/node-chunked/withdraw", io.NopCloser(strings.NewReader("")))
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("chunked empty withdraw = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if svc.actions["withdraw"] != "node-chunked" {
+		t.Fatalf("withdraw action = %q, want node-chunked", svc.actions["withdraw"])
+	}
+
+	// Malformed JSON body must still fail with 400.
+	bad := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/escalations/node-bad/withdraw", io.NopCloser(strings.NewReader("{")))
+	bad.ContentLength = -1
+	recBad := httptest.NewRecorder()
+	handler.ServeHTTP(recBad, bad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("malformed withdraw = %d, want 400", recBad.Code)
+	}
+
+	// NewURLClient must reject bare trailing '?' (ForceQuery) on both http and https.
+	for _, raw := range []string{"https://acdm.example.com?", "http://127.0.0.1:7465?"} {
+		if _, err := api.NewURLClient(raw); err == nil {
+			t.Errorf("NewURLClient(%q) unexpectedly succeeded", raw)
+		}
+	}
+}

@@ -64,6 +64,9 @@ func execute(ctx context.Context, argv []string, env map[string]string, input st
 }
 
 func killGroup(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
 	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil

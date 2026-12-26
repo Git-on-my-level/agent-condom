@@ -136,7 +136,7 @@ func (c *Client) request(ctx context.Context, node, method, path string, input, 
 		}
 		return &responseError{status: resp.StatusCode}
 	}
-	return decodeJSON(resp.Body, output)
+	return decodeJSON(io.LimitReader(resp.Body, 16<<20), output)
 }
 
 // HTTPPeerDriver proxies a single channel to its home. Its optional monitor
@@ -230,12 +230,16 @@ func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) er
 	if err == nil || errors.Is(err, types.ErrPermanent) {
 		return err
 	}
+	readOnly := verb == "open_count" || verb == "find" || verb == "poll"
 	var status *responseError
 	if errors.As(err, &status) {
 		switch status.status {
-		case http.StatusNotFound, http.StatusUnprocessableEntity:
+		case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 			return fmt.Errorf("%w: %w", types.ErrPermanent, err)
 		case http.StatusGatewayTimeout:
+			if readOnly {
+				return fmt.Errorf("%w: %w", types.ErrTransient, err)
+			}
 			return fmt.Errorf("%w: %w", types.ErrUncertain, err)
 		}
 	}
@@ -243,7 +247,7 @@ func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) er
 	var invalid *invalidResponseError
 	// A lost connection after TLS setup can hide an accepted delivery.
 	lostResponse := connected.Load() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET))
-	if lostResponse || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() || errors.As(err, &invalid) {
+	if !readOnly && (lostResponse || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() || errors.As(err, &invalid)) {
 		return fmt.Errorf("%w: %w", types.ErrUncertain, err)
 	}
 	return fmt.Errorf("%w: %w", types.ErrTransient, err)

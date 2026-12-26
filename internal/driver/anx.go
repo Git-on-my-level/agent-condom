@@ -38,6 +38,10 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 	}
 	body, err := d.cmd.run(ctx, nil, append(scoped, args...)...)
 	if errors.Is(err, types.ErrUncertain) {
+		isWrite := anxVerb(args) == "deliver" || args[0] == "reply" || (len(args) >= 2 && args[0] == "ask" && args[1] == "withdraw")
+		if !isWrite {
+			return fmt.Errorf("%w: anx %s timed out", types.ErrTransient, args[0])
+		}
 		return err
 	}
 	var response struct {

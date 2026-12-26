@@ -156,3 +156,24 @@ func TestInboxUnreachableListsWithoutPruning(t *testing.T) {
 		t.Fatalf("item pruned while node unreachable: %v", err)
 	}
 }
+
+func TestInboxHumanOutputHandlesMalformedDeliveredAt(t *testing.T) {
+	deps, dir := inboxFixture(t)
+	bad := driver.InboxItem{
+		Handle: "bad-time", Channel: "inbox", DeliveryID: "bad-time", EscalationID: "node-open",
+		DeliveredAt: "not-a-timestamp", Kind: driver.InboxKindEscalation, Topic: "Check timestamp",
+		Urgency: "async", Packet: "Check timestamp?",
+	}
+	body, err := json.Marshal(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "bad-time.json", string(body))
+	code, out, _ := run(t, []string{"inbox", "--text"}, "", deps)
+	if code != 0 {
+		t.Fatalf("inbox --text = %d", code)
+	}
+	if !strings.Contains(out, "(unknown ago, async)") {
+		t.Fatalf("expected unknown age for malformed delivered_at:\n%s", out)
+	}
+}

@@ -28,6 +28,14 @@ func (c *command) mcpServe(ctx context.Context, args []string) (int, error) {
 	if host, _, err := net.SplitHostPort(*listen); err != nil || host != "127.0.0.1" {
 		return 2, errors.New("--listen must be 127.0.0.1:PORT; publish the gateway through a same-host HTTPS proxy")
 	}
+	// Check before opening so a FIFO or device path cannot block indefinitely.
+	preInfo, err := os.Stat(*tokenFile)
+	if err != nil {
+		return 1, err
+	}
+	if !preInfo.Mode().IsRegular() || preInfo.Mode().Perm()&0077 != 0 || preInfo.Size() > 4096 {
+		return 1, errors.New("worker token must be a private regular file (mode 0600 or stricter, at most 4096 bytes)")
+	}
 	file, err := os.Open(*tokenFile)
 	if err != nil {
 		return 1, err

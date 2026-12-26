@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -77,6 +80,7 @@ func (e *Engine) shadowAudit(item types.Escalation, judged types.Judged) {
 	}
 	envelope := item.Envelope
 	envelope.Callback = nil
+	envelope.PreferredHandle = ""
 	record := ShadowAuditRecord{
 		Type: "shadow_audit", EscalationID: item.ID, Project: item.Project,
 		Envelope: envelope, Judged: judged, At: e.opts.Clock.Now().UTC(),
@@ -84,8 +88,8 @@ func (e *Engine) shadowAudit(item types.Escalation, judged types.Judged) {
 	if err := appendJSONL(filepath.Join(e.opts.StateDir, ShadowAuditFile), record); err != nil {
 		log.Printf("acdm: shadow audit %s: %v", item.ID, err)
 	}
-	argv := e.opts.Config.Judge.ShadowAuditCmd
-	if len(argv) == 0 {
+	argv := slices.Clone(e.opts.Config.Judge.ShadowAuditCmd)
+	if len(argv) == 0 || argv[0] == "" {
 		return
 	}
 	body, err := json.Marshal(record)
@@ -96,9 +100,50 @@ func (e *Engine) shadowAudit(item types.Escalation, judged types.Judged) {
 		ctx, cancel := context.WithTimeout(context.Background(), shadowAuditTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Stdin = strings.NewReader(string(body))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			log.Printf("acdm: shadow_audit_cmd for %s: %v: %s", item.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out)))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
+		cmd.WaitDelay = time.Second
+		cmd.Stdin = bytes.NewReader(body)
+		var out limitedBuffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Start()
+		if err == nil {
+			err = cmd.Wait()
+			_ = killProcessGroup(cmd.Process)
+		}
+		if err != nil {
+			log.Printf("acdm: shadow_audit_cmd for %s: %v: %s", item.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out.buf.Bytes())))
 		}
 	}()
+}
+
+const maxShadowAuditOutput = 4 << 10
+
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if remain := maxShadowAuditOutput - b.buf.Len(); remain > 0 {
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func killProcessGroup(proc *os.Process) error {
+	if proc == nil || proc.Pid <= 0 {
+		return nil
+	}
+	err := syscall.Kill(-proc.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
 }

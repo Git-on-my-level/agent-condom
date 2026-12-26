@@ -39,12 +39,16 @@ func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delive
 	if err != nil {
 		return "", "", admissionStoreError{fmt.Errorf("lookup active handle: %w", err)}
 	}
-	if ch.MaxOpen > 0 && !env.P0 {
+	if ch.MaxOpen > 0 && !env.P0 && existing == "" {
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: ch.Options})
 		if err != nil {
+			// A failed admission read cannot have sent a packet.
+			if errors.Is(err, types.ErrUncertain) {
+				return "", "", fmt.Errorf("%w: open_count: %v", types.ErrTransient, err)
+			}
 			return "", "", err
 		}
-		if count.Open >= ch.MaxOpen && existing == "" {
+		if count.Open >= ch.MaxOpen {
 			return "", "max_open", nil
 		}
 	}
@@ -118,7 +122,9 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 	}
 	req.Notice = notice
 	req.Notification = notification
-	if ch.Driver == "exec" || notice != "" {
+	// Inbox and ANX render req.Notice directly; pre-appending here would
+	// duplicate notices in inbox and skip project packet templates.
+	if ch.Driver == "exec" || (notice != "" && ch.Driver != "inbox" && ch.Driver != "anx") {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return types.DeliverResponse{}, err

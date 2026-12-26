@@ -31,7 +31,7 @@ func NewHTTPHandler(client Client, version, token, origin string) (http.Handler,
 		return nil, errors.New("MCP bearer token must contain at least 32 non-whitespace bytes")
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("MCP origin must be an HTTPS origin without a path, query or credentials")
 	}
 	client = remoteWorker{client}

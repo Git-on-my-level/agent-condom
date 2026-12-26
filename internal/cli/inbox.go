@@ -196,7 +196,11 @@ func writeInboxHook(w io.Writer, entries []inboxEntry) {
 }
 
 func inboxAge(now time.Time, item driver.InboxItem) string {
-	d := now.Sub(item.DeliveredTime())
+	delivered := item.DeliveredTime()
+	if delivered.IsZero() {
+		return "unknown"
+	}
+	d := now.Sub(delivered)
 	switch {
 	case d < 0:
 		return "0s"

@@ -3,6 +3,7 @@ package judge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 const defaultVerifyTimeout = time.Minute
 
 type verdict struct {
-	Escalate bool   `json:"escalate"`
+	Escalate *bool  `json:"escalate"`
 	Reason   string `json:"reason"`
 }
 
@@ -38,9 +39,12 @@ func verifyAutoAnswer(ctx context.Context, v *config.VerifyConfig, e types.Envel
 	if err == nil {
 		out, err = execute(ctx, v.Argv, v.Env, string(input), timeout)
 	}
-	var result verdict
+	var result *verdict
 	if err == nil {
 		err = json.Unmarshal([]byte(strings.TrimSpace(out)), &result)
+		if err == nil && (result == nil || result.Escalate == nil) {
+			err = errors.New("verifier output missing boolean escalate field")
+		}
 	}
 	if err != nil {
 		j.JudgeError = strings.TrimPrefix(j.JudgeError+"; verify_auto_answer: "+err.Error(), "; ")
@@ -51,7 +55,7 @@ func verifyAutoAnswer(ctx context.Context, v *config.VerifyConfig, e types.Envel
 		j.Guard = "verify_auto_answer failed closed"
 	case err != nil:
 		log.Printf("acdm: verify_auto_answer failed open: %v", err)
-	case result.Escalate:
+	case *result.Escalate:
 		j.Outcome = types.OutcomeEscalate
 		reason := strings.TrimSpace(result.Reason)
 		if reason == "" {

@@ -64,7 +64,7 @@ func scan(text string, depth int, visit func(json.RawMessage) bool) {
 // Walk in source order so competing decisions in a wrapper have a stable
 // winner regardless of map iteration order.
 func walk(value json.RawMessage, depth int, visit func(json.RawMessage) bool) {
-	if depth >= maxWrapperDepth {
+	if depth >= maxWrapperDepth || len(value) == 0 {
 		return
 	}
 	switch value[0] {

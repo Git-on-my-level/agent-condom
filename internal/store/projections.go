@@ -53,6 +53,9 @@ func (s *Store) Report(ctx context.Context, date time.Time) (DailyReport, error)
 			return err
 		}
 		for _, e := range closed {
+			if e.Closed == nil {
+				continue
+			}
 			r.Outcomes[e.Closed.State]++
 			if e.Closed.State == types.ClosedWithdrawn {
 				if r.Withdrawals == nil {

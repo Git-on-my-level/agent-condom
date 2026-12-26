@@ -103,6 +103,9 @@ func (a *AnswerRelay) forward(ctx context.Context, deliveryID string) (string, e
 			}
 			return "recorded", nil
 		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		delay := min(5*time.Minute, max(answerTick, retry.delay*2))
 		retry = retryState{
 			next:    a.clock.Now().Add(delay),

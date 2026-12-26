@@ -135,11 +135,10 @@ func (l *fileSendLedger) RecordSend(_ context.Context, handle string, at time.Ti
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	if _, err := f.Write(append(body, '\n')); err != nil {
-		return err
+		return errors.Join(err, f.Close())
 	}
-	return f.Sync()
+	return errors.Join(f.Sync(), f.Close())
 }
 
 // T3Driver delivers packets via the local T3 CLI. Its rolling send limit is
@@ -170,6 +169,9 @@ func (d *T3Driver) call(ctx context.Context, options map[string]any, stdin io.Re
 	}
 	body, err := d.cmd.run(ctx, stdin, args...)
 	if err != nil {
+		if errors.Is(err, types.ErrUncertain) && (verb == "list" || verb == "show") {
+			return fmt.Errorf("%w: t3 thread %s timed out", types.ErrTransient, verb)
+		}
 		if errors.Is(err, types.ErrPermanent) || errors.Is(err, types.ErrUncertain) || errors.Is(err, types.ErrTransient) {
 			return err
 		}
@@ -253,10 +255,6 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 	}
 	threads, err := d.list(ctx, req.Options)
 	if err != nil {
-		// A failed discovery read cannot have sent the packet.
-		if errors.Is(err, types.ErrUncertain) {
-			err = fmt.Errorf("%w: t3 discovery timed out", types.ErrTransient)
-		}
 		return types.DeliverResponse{}, err
 	}
 	thread := selectThread(threads, packetFields(req))

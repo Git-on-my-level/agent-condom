@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -124,5 +125,20 @@ func TestNotifyMulticaRejectsMissingIssueOrClosedState(t *testing.T) {
 	}
 	if err := NotifyMultica(ctx, payload); err == nil {
 		t.Fatal("expected error for nil Closed info")
+	}
+}
+
+func TestNotifyMulticaReturnsPermanentOnInvalidInput(t *testing.T) {
+	ctx := t.Context()
+	if err := NotifyMultica(ctx, types.CallbackPayload{}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("missing issue err = %v, want ErrPermanent", err)
+	}
+	payload := types.CallbackPayload{
+		Escalation: types.Escalation{
+			Envelope: types.Envelope{ExternalRef: "multica:SCA-123"},
+		},
+	}
+	if err := NotifyMultica(ctx, payload); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("nil Closed err = %v, want ErrPermanent", err)
 	}
 }

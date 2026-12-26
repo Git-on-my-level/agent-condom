@@ -1,0 +1,155 @@
+package engine_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/engine"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+func TestPermanentFindFailureDuringWithdrawalClearsPendingWithdrawal(t *testing.T) {
+	options := cfg()
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("perm-find-withdraw"))
+	// Register an uncertain delivery with no handle, then close the escalation.
+	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{
+		DeliveryID: item.ID + ":delivery:0", EscalationID: item.ID, Channel: "operator",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.router.findErr = map[string]error{"operator": types.ErrPermanent}
+	if err := f.engine.Tick(t.Context()); err != nil {
+		t.Fatalf("Tick with permanent Find error = %v", err)
+	}
+	pending, err := f.db.PendingWithdrawals(t.Context())
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("PendingWithdrawals after permanent Find = %+v, %v", pending, err)
+	}
+	del, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || del.Status != types.DeliveryWithdrawn {
+		t.Fatalf("delivery after permanent Find = %+v, %v", del, err)
+	}
+}
+
+func TestCallbackTimeoutKillsProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "cb-child-survived")
+	script := filepath.Join(dir, "slow-cb.sh")
+	body := "#!/bin/sh\n(sleep 0.6 && touch \"$1\") &\nwait\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	options := cfg()
+	f := setup(t, dir, options, judgment(types.OutcomeAutoAnswer))
+	var err error
+	f.engine, err = engine.New(f.db, judgment(types.OutcomeAutoAnswer), f.router, engine.Options{
+		Config:          options,
+		Clock:           f.clock,
+		CallbackTimeout: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := packet("cb-timeout")
+	env.Callback = &types.CallbackSpec{Type: "exec", Argv: []string{script, marker}}
+	item := intake(t, f, env)
+	tick(t, f)
+
+	cb, err := f.db.GetCallback(t.Context(), item.ID+":closed")
+	if err != nil || cb.Status != types.CallbackPending || cb.Attempts != 1 {
+		t.Fatalf("callback after timeout = %+v, %v", cb, err)
+	}
+	time.Sleep(650 * time.Millisecond)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("callback background child survived timeout: %v", err)
+	}
+}
+
+func TestShadowAuditStripsPreferredHandleAndSkipsEmptyArgv(t *testing.T) {
+	dir := t.TempDir()
+	options := cfg()
+	options.Judge.ShadowAuditRate = 1
+	options.Judge.ShadowAuditCmd = []string{""}
+	f := setup(t, dir, options, judgment(types.OutcomeAutoAnswer))
+	var err error
+	f.engine, err = engine.New(f.db, judgment(types.OutcomeAutoAnswer), f.router, engine.Options{
+		Config:   options,
+		Clock:    f.clock,
+		StateDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := packet("shadow-strip")
+	env.PreferredHandle = "private-thread-handle"
+	env.Callback = &types.CallbackSpec{Type: "exec", Argv: []string{"/bin/true"}}
+	intake(t, f, env)
+	tick(t, f)
+
+	raw, err := os.ReadFile(filepath.Join(dir, engine.ShadowAuditFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec engine.ShadowAuditRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Envelope.PreferredHandle != "" || rec.Envelope.Callback != nil {
+		t.Fatalf("shadow audit leaked private routing details: %+v", rec.Envelope)
+	}
+}
+
+func TestHandoffStaleSkipsWithdrawnStaleChannelAndRouteSkipsWithdrawnPrimary(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{
+		"operator": {Home: "*", StaleAfter: "1h", StaleChain: []string{"stale1", "stale2"}},
+		"stale1":   {Home: "*"},
+		"stale2":   {Home: "*"},
+	}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("stale-withdrawn-hop"))
+	tick(t, f)
+
+	// Mark stale1 already withdrawn; handoffStale must skip it and deliver on stale2.
+	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{
+		DeliveryID: item.ID + ":stale:operator:0", EscalationID: item.ID, Channel: "stale1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.MarkDeliveryWithdrawn(t.Context(), item.ID+":stale:operator:0"); err != nil {
+		t.Fatal(err)
+	}
+
+	f.clock.Advance(2 * time.Hour)
+	tick(t, f)
+	d2, err := f.db.GetDelivery(t.Context(), item.ID+":stale:operator:1")
+	if err != nil || d2.Status != types.DeliveryDelivered {
+		t.Fatalf("stale2 delivery = %+v, %v", d2, err)
+	}
+	d0, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d0.Status != types.DeliveryWithdrawn {
+		t.Fatalf("primary delivery should be withdrawn = %+v, %v", d0, err)
+	}
+
+	// If a later handoff leaves the escalation deferred, route() must not try
+	// to re-send the already-withdrawn primary delivery.
+	deliveredBefore := len(f.router.delivered)
+	if err := f.db.RecordDelivery(t.Context(), types.Delivery{
+		DeliveryID: item.ID + ":stale:operator:1", EscalationID: item.ID, Channel: "stale2",
+		Status: types.DeliveryDeferred,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, f)
+	if len(f.router.delivered) != deliveredBefore {
+		t.Fatalf("route resent after primary delivery was withdrawn: %+v", f.router.delivered[deliveredBefore:])
+	}
+}

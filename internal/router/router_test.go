@@ -3,7 +3,11 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,5 +295,88 @@ func TestHumanByClampsAgentDeadlineToChannelTTL(t *testing.T) {
 	late := clock.Now().Add(72 * time.Hour)
 	if by := (config.ChannelConfig{Driver: "anx"}).HumanBy(&late, clock.Now()); by == nil || !by.Equal(late) {
 		t.Fatalf("a later agent deadline must win: %v", by)
+	}
+}
+
+func TestLocalNotifyDoesNotDuplicateInboxNoticeAndPreservesTemplate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "inbox")
+	ch := config.ChannelConfig{
+		Driver:  "inbox",
+		Home:    "*",
+		Options: map[string]any{"dir": dir, "_channel": "inbox", "packet_template": "Custom: {{.Envelope.Question}}"},
+	}
+	inbox, err := driver.NewDriver(ch, driver.Dependencies{Clock: types.NewFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := makeLocalRouter(map[string]config.ChannelConfig{"inbox": ch}, map[string]types.Driver{"inbox": inbox})
+	const notice = "Alert: breaker\nchannel anx at capacity"
+	if _, err := r.Notify(context.Background(), "inbox", types.DeliverRequest{
+		DeliveryID: "alert-inbox-1", EscalationID: "esc-1",
+		Envelope: types.Envelope{Project: "sample", Question: "Ship?"},
+	}, notice); err != nil {
+		t.Fatal(err)
+	}
+	items, err := driver.ReadInboxItems(dir)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ReadInboxItems = %+v, %v", items, err)
+	}
+	if n := strings.Count(items[0].Packet, notice); n != 1 {
+		t.Fatalf("notice appeared %d times in inbox packet:\n%s", n, items[0].Packet)
+	}
+	if !strings.Contains(items[0].Packet, "Custom: Ship?") {
+		t.Fatalf("inbox packet lost packet_template:\n%s", items[0].Packet)
+	}
+}
+
+type openCountErrDriver struct {
+	fakeDriver
+	openCalls int
+	openErr   error
+}
+
+func (d *openCountErrDriver) OpenCount(context.Context, types.OpenCountRequest) (types.OpenCountResponse, error) {
+	d.openCalls++
+	if d.openErr != nil {
+		return types.OpenCountResponse{}, d.openErr
+	}
+	return types.OpenCountResponse{Open: len(d.open)}, nil
+}
+
+func TestLocalAdmissionOpenCountTimeoutIsTransientAndSkippedForReusedHandle(t *testing.T) {
+	d := &openCountErrDriver{
+		fakeDriver: fakeDriver{open: make(map[string]bool)},
+		openErr:    fmt.Errorf("%w: timeout", types.ErrUncertain),
+	}
+	r, store, _ := makeLocalRouter(
+		map[string]config.ChannelConfig{"capped": {Home: "*", MaxOpen: 1}},
+		map[string]types.Driver{"capped": d},
+	)
+	env := types.Envelope{Project: "sample", Question: "Proceed?", Subject: &types.Subject{Key: "sub-1"}}
+	_, err := r.Deliver(context.Background(), "capped", types.DeliverRequest{DeliveryID: "d1", EscalationID: "e1", Envelope: env}, "")
+	if !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("OpenCount timeout error = %v, want ErrTransient (and not ErrUncertain)", err)
+	}
+
+	// Reusing an active handle skips the redundant OpenCount call completely.
+	d.open["existing-h"] = true
+	store.handles["capped\x00sub-1"] = "existing-h"
+	d.openCalls = 0
+	out, err := r.Deliver(context.Background(), "capped", types.DeliverRequest{DeliveryID: "d2", EscalationID: "e2", Envelope: env}, "")
+	if err != nil || out.Status != types.DeliveryDelivered || d.openCalls != 0 {
+		t.Fatalf("reused handle deliver = %+v, err=%v, openCalls=%d", out, err, d.openCalls)
+	}
+}
+
+func TestEscalationChainClonesBypassSlice(t *testing.T) {
+	noJudge := false
+	rules := []config.Route{{Judge: &noJudge, Chain: []string{"primary", "fallback"}}}
+	chain := EscalationChain(rules, types.Envelope{Project: "default", Question: "Q"}, types.Judged{Outcome: types.OutcomeEscalate})
+	if len(chain) != 2 || chain[0] != "primary" {
+		t.Fatalf("chain = %v", chain)
+	}
+	chain[0] = "mutated"
+	if rules[0].Chain[0] != "primary" {
+		t.Fatalf("EscalationChain aliased config route slice: %v", rules[0].Chain)
 	}
 }

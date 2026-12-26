@@ -30,9 +30,10 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			d = types.Delivery{DeliveryID: id, EscalationID: item.ID, Channel: channel, ChainIndex: i}
 		case err != nil:
 			return err
-		case d.Status == types.DeliveryDelivered && condition == "":
-			// Already live on this channel. An aging handoff that is still
-			// pending can leave the parent routing or deferred; do not resend.
+		case (d.Status == types.DeliveryDelivered || d.Status == types.DeliveryWithdrawn) && condition == "":
+			// Already live on this channel, or already aged off onto a stale
+			// channel. An aging handoff that is still pending can leave the
+			// parent routing or deferred; do not resend.
 			return nil
 		case d.Status == types.DeliveryRejected:
 			rejected = true
@@ -387,7 +388,11 @@ func (e *Engine) recoverWithdrawals(ctx context.Context) error {
 	for _, d := range list {
 		item, err := e.db.GetEscalation(ctx, d.EscalationID)
 		if err == nil {
-			err = e.withdrawDelivery(ctx, d, cmp.Or(item.Closed.Reason, string(item.Closed.State)), true)
+			var reason string
+			if item.Closed != nil {
+				reason = cmp.Or(item.Closed.Reason, string(item.Closed.State))
+			}
+			err = e.withdrawDelivery(ctx, d, reason, true)
 		}
 		all = errors.Join(all, err)
 	}
@@ -410,6 +415,10 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		result, err := e.router.Find(callCtx, current.Channel, types.FindRequest{DeliveryID: current.DeliveryID, Options: channel.Options})
 		cancel()
 		if err != nil {
+			if errors.Is(err, types.ErrPermanent) {
+				// Channel/driver permanently cannot reconcile handles; stop retrying.
+				return e.db.MarkDeliveryWithdrawn(ctx, current.DeliveryID)
+			}
 			return err
 		}
 		if result.Handle != nil {
