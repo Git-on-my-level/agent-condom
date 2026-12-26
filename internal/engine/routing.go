@@ -415,10 +415,6 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		result, err := e.router.Find(callCtx, current.Channel, types.FindRequest{DeliveryID: current.DeliveryID, Options: channel.Options})
 		cancel()
 		if err != nil {
-			if errors.Is(err, types.ErrPermanent) {
-				// Channel/driver permanently cannot reconcile handles; stop retrying.
-				return e.db.MarkDeliveryWithdrawn(ctx, current.DeliveryID)
-			}
 			return err
 		}
 		if result.Handle != nil {

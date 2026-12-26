@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-func TestPermanentFindFailureDuringWithdrawalClearsPendingWithdrawal(t *testing.T) {
+func TestPermanentFindFailureDuringWithdrawalPreservesPendingWithdrawal(t *testing.T) {
 	options := cfg()
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
 	item := intake(t, f, packet("perm-find-withdraw"))
@@ -26,16 +27,16 @@ func TestPermanentFindFailureDuringWithdrawalClearsPendingWithdrawal(t *testing.
 		t.Fatal(err)
 	}
 	f.router.findErr = map[string]error{"operator": types.ErrPermanent}
-	if err := f.engine.Tick(t.Context()); err != nil {
-		t.Fatalf("Tick with permanent Find error = %v", err)
+	if err := f.engine.Tick(t.Context()); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("Tick with permanent Find error = %v, want ErrPermanent", err)
 	}
 	pending, err := f.db.PendingWithdrawals(t.Context())
-	if err != nil || len(pending) != 0 {
+	if err != nil || len(pending) != 1 {
 		t.Fatalf("PendingWithdrawals after permanent Find = %+v, %v", pending, err)
 	}
 	del, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
-	if err != nil || del.Status != types.DeliveryWithdrawn {
-		t.Fatalf("delivery after permanent Find = %+v, %v", del, err)
+	if err != nil || del.Status == types.DeliveryWithdrawn {
+		t.Fatalf("delivery after permanent Find must not be marked withdrawn: %+v, %v", del, err)
 	}
 }
 
