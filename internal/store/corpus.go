@@ -73,7 +73,12 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
 	stat, err := f.Stat()
 	if err != nil {
@@ -102,7 +107,8 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 			return err
 		}
 	}
-	if err := f.Sync(); err != nil {
+	closed = true
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	// Persist the directory entry before acknowledging the append in SQLite.

@@ -113,21 +113,6 @@ func TestANXWriteConflictOnly(t *testing.T) {
 	}
 }
 
-func TestNotifyMulticaRejectsMissingIssueOrClosedState(t *testing.T) {
-	ctx := t.Context()
-	if err := NotifyMultica(ctx, types.CallbackPayload{}); err == nil {
-		t.Fatal("expected error for missing Multica issue")
-	}
-	payload := types.CallbackPayload{
-		Escalation: types.Escalation{
-			Envelope: types.Envelope{ExternalRef: "multica:SCA-123"},
-		},
-	}
-	if err := NotifyMultica(ctx, payload); err == nil {
-		t.Fatal("expected error for nil Closed info")
-	}
-}
-
 func TestNotifyMulticaReturnsPermanentOnInvalidInput(t *testing.T) {
 	ctx := t.Context()
 	if err := NotifyMultica(ctx, types.CallbackPayload{}); !errors.Is(err, types.ErrPermanent) {

@@ -91,10 +91,24 @@ func TestReadOnlyDriverTimeoutsAreTransientNotUncertain(t *testing.T) {
 		if _, err := d.Poll(context.Background(), types.PollRequest{Handles: []string{"h1"}}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
 			t.Fatalf("t3 Poll timeout = %v, want ErrTransient", err)
 		}
+		if _, err := d.Deliver(context.Background(), types.DeliverRequest{DeliveryID: "d1", Envelope: types.Envelope{Question: "Q?"}}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+			t.Fatalf("t3 Deliver pre-write list timeout = %v, want ErrTransient", err)
+		}
 		if err := d.Withdraw(context.Background(), types.WithdrawRequest{Handle: "h1", Reason: "done"}); !errors.Is(err, types.ErrUncertain) {
 			t.Fatalf("t3 Withdraw timeout = %v, want ErrUncertain", err)
 		}
 	})
+}
+
+func TestExecFindRejectsMissingAndEmptyHandle(t *testing.T) {
+	for _, payload := range []string{`{}`, `null`, `{"handle":""}`} {
+		d := &ExecDriver{cmd: newCommand([]string{"fake"}, func(context.Context, []string, io.Reader) ([]byte, error) {
+			return []byte(payload), nil
+		}, time.Second)}
+		if _, err := d.Find(context.Background(), types.FindRequest{DeliveryID: "d1"}); !errors.Is(err, types.ErrTransient) {
+			t.Fatalf("Find(%s) = %v, want ErrTransient", payload, err)
+		}
+	}
 }
 
 func TestT3WithdrawSendsWithdrawalMessage(t *testing.T) {

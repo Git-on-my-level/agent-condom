@@ -177,3 +177,38 @@ func TestInboxHumanOutputHandlesMalformedDeliveredAt(t *testing.T) {
 		t.Fatalf("expected unknown age for malformed delivered_at:\n%s", out)
 	}
 }
+
+func TestInboxPrunesExpiredNoticesAndPreservesMalformedNoticeTimestamp(t *testing.T) {
+	deps, dir := inboxFixture(t)
+	old := driver.InboxItem{
+		Handle: "notice-old", Channel: "inbox", DeliveryID: "notice-old", EscalationID: "node-old-notice",
+		DeliveredAt: time.Now().UTC().Add(-8 * 24 * time.Hour).Format(time.RFC3339),
+		Kind:        driver.InboxKindNotice, Topic: "Old alert", Urgency: "async", Packet: "Alert: expired",
+	}
+	malformed := driver.InboxItem{
+		Handle: "notice-bad-time", Channel: "inbox", DeliveryID: "notice-bad-time", EscalationID: "node-bad-notice",
+		DeliveredAt: "not-a-timestamp",
+		Kind:        driver.InboxKindNotice, Topic: "Bad time alert", Urgency: "async", Packet: "Alert: malformed",
+	}
+	for _, item := range []driver.InboxItem{old, malformed} {
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, item.Handle+".json", string(body))
+	}
+
+	code, out, stderr := run(t, []string{"inbox", "--all", "--text"}, "", deps)
+	if code != 0 || stderr != "" {
+		t.Fatalf("inbox --all --text = %d, stderr %q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notice-old.json")); !os.IsNotExist(err) {
+		t.Fatalf("expired notice was not pruned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notice-bad-time.json")); err != nil {
+		t.Fatalf("notice with malformed delivered_at was wrongly pruned: %v", err)
+	}
+	if !strings.Contains(out, "## node-bad-notice  (unknown ago, async)") {
+		t.Fatalf("malformed notice missing from output:\n%s", out)
+	}
+}

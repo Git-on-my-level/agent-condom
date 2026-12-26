@@ -4,6 +4,7 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -53,6 +54,9 @@ func (r *Router) activeHandle(ctx context.Context, envelope types.Envelope, chan
 	}
 	out, err := d.Poll(ctx, types.PollRequest{Handles: []string{handle}, Options: ch.Options})
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("poll active handle: %w", ctx.Err())
+		}
 		// The store still has an active handle. A failed optional poll does
 		// not justify creating a duplicate.
 		return handle, nil

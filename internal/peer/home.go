@@ -75,13 +75,7 @@ func (h *HomeDispatch) LocalDriver(channel string) types.Driver {
 
 // LockLocalDelivery serializes local admission and delivery with peer delivery.
 func (h *HomeDispatch) LockLocalDelivery(channel string) func() {
-	if h == nil {
-		return func() {}
-	}
 	ch := h.channels[channel]
-	if ch == nil {
-		return func() {}
-	}
 	ch.mu.Lock()
 	return ch.mu.Unlock
 }
@@ -194,29 +188,36 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		}
 	}
 	now := d.home.clock.Now()
+	cfg := d.channel.config
 	var subject string
 	if req.Envelope.Subject != nil {
 		subject = req.Envelope.Subject.Key
 	}
 	req.ExistingHandle = ""
-	var newest time.Time
-	for _, receipt := range receipts {
-		if !req.Notification && !receipt.Notification && subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
-			receipt.Result.Status == types.DeliveryDelivered && receipt.Attempted.After(newest) {
-			req.ExistingHandle = receipt.Result.Handle
-			newest = receipt.Attempted
+	// An ANX ask cannot accept a second question; never reuse a handle or bypass MaxOpen.
+	if cfg.Driver != "anx" {
+		var newest time.Time
+		for _, receipt := range receipts {
+			if !req.Notification && !receipt.Notification && subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
+				receipt.Result.Status == types.DeliveryDelivered && receipt.Attempted.After(newest) {
+				req.ExistingHandle = receipt.Result.Handle
+				newest = receipt.Attempted
+			}
 		}
 	}
 	if req.ExistingHandle != "" {
 		poll, err := d.channel.driver.Poll(ctx, types.PollRequest{Handles: []string{req.ExistingHandle}, Options: req.Options})
-		if err == nil {
+		if err != nil {
+			if ctx.Err() != nil {
+				return empty, fmt.Errorf("%w: poll active handle: %v", types.ErrTransient, ctx.Err())
+			}
+		} else {
 			state := poll.Results[req.ExistingHandle].State
 			if state == types.PollAnswered || state == types.PollDismissed {
 				req.ExistingHandle = ""
 			}
 		}
 	}
-	cfg := d.channel.config
 	if !req.Notification && cfg.MaxPer24H > 0 {
 		since := now.Add(-24 * time.Hour)
 		sent, err := d.home.state.SentSince(ctx, d.name, since, req.DeliveryID)
@@ -231,7 +232,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: req.Options})
 		if err != nil {
 			// A failed admission read cannot have sent a packet.
-			if errors.Is(err, types.ErrUncertain) {
+			if errors.Is(err, types.ErrUncertain) || errors.Is(err, context.DeadlineExceeded) {
 				return empty, fmt.Errorf("%w: open_count: %v", types.ErrTransient, err)
 			}
 			return empty, err

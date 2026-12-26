@@ -43,7 +43,7 @@ func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delive
 		count, err := d.OpenCount(ctx, types.OpenCountRequest{Options: ch.Options})
 		if err != nil {
 			// A failed admission read cannot have sent a packet.
-			if errors.Is(err, types.ErrUncertain) {
+			if errors.Is(err, types.ErrUncertain) || errors.Is(err, context.DeadlineExceeded) {
 				return "", "", fmt.Errorf("%w: open_count: %v", types.ErrTransient, err)
 			}
 			return "", "", err
