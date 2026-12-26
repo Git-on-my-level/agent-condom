@@ -28,6 +28,9 @@ func (e *Engine) ageStale(ctx context.Context) error {
 	now := e.opts.Clock.Now()
 	var all error
 	for _, d := range active {
+		if ctx.Err() != nil {
+			return errors.Join(all, ctx.Err())
+		}
 		ch := e.opts.Config.Channels[d.Channel]
 		if ch.StaleAfter == "" || len(ch.StaleChain) == 0 {
 			continue
@@ -46,8 +49,8 @@ func (e *Engine) ageStale(ctx context.Context) error {
 		if item.Closed != nil || item.Judged == nil || item.Envelope.P0 {
 			continue
 		}
-		if err := e.handoffStale(ctx, item, d, ch.StaleChain); err != nil {
-			all = errors.Join(all, fmt.Errorf("age %s: %w", item.ID, ignoreClosed(err)))
+		if err := ignoreClosed(e.handoffStale(ctx, item, d, ch.StaleChain)); err != nil {
+			all = errors.Join(all, fmt.Errorf("age %s: %w", item.ID, err))
 		}
 	}
 	return all

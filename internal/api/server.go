@@ -189,14 +189,20 @@ func (h handler) get(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ticker.C:
 			next, err := h.service.Get(waitCtx, id)
-			if waitCtx.Err() != nil {
-				continue
-			}
-			if err != nil || next.State == types.StateClosed {
+			if err != nil {
+				if waitCtx.Err() != nil {
+					continue
+				}
 				respond(w, http.StatusOK, next, err)
 				return
 			}
 			current = next
+			if next.State == types.StateClosed {
+				if ctx.Err() == nil {
+					respond(w, http.StatusOK, next, nil)
+				}
+				return
+			}
 		}
 	}
 }

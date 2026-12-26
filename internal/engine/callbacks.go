@@ -149,6 +149,9 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 	}
 	var all error
 	for _, a := range due {
+		if ctx.Err() != nil {
+			return errors.Join(all, ctx.Err())
+		}
 		if a.Condition == store.AlertBreaker {
 			if len(a.ObjectIDs) == 0 {
 				continue

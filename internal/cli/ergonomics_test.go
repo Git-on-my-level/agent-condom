@@ -370,3 +370,22 @@ argv = [""]
 		t.Fatalf("doctor empty argv = %d, %s", code, out)
 	}
 }
+
+func TestMCPSubcommandLeadingOutputFlagsAndHelp(t *testing.T) {
+	code, out, stderr := run(t, []string{"mcp", "--json", "config", "--client", "codex"}, "", cli.Deps{})
+	var snippets map[string]string
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &snippets) != nil || !strings.Contains(snippets["codex"], "codex mcp add acdm") {
+		t.Fatalf("mcp --json config = %d, %q, %q", code, out, stderr)
+	}
+	for _, topic := range []string{"config", "serve"} {
+		code, out, stderr := run(t, []string{"mcp", "help", topic}, "", cli.Deps{})
+		if code != 0 || stderr != "" || !strings.HasPrefix(out, "Usage: acdm mcp "+topic) {
+			t.Fatalf("mcp help %s = %d, %q, %q", topic, code, out, stderr)
+		}
+	}
+	code, out, stderr = run(t, []string{"mcp", "help", "bogus"}, "", cli.Deps{})
+	line := parseError(t, []string{"mcp", "help", "bogus"}, out, stderr)
+	if code != 2 || line.Code != "usage" {
+		t.Fatalf("mcp help bogus = %d, %+v", code, line)
+	}
+}

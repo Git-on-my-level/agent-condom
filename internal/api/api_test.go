@@ -350,3 +350,54 @@ func TestWithdrawAcceptsChunkedEmptyBodyAndNewURLClientRejectsForceQuery(t *test
 		}
 	}
 }
+
+type closeAtDeadlineService struct {
+	service
+	calls int
+}
+
+func (s *closeAtDeadlineService) Get(ctx context.Context, id string) (types.Escalation, error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	s.mu.Unlock()
+	if call == 1 {
+		return types.Escalation{ID: id, State: types.StateDelivered}, nil
+	}
+	<-ctx.Done()
+	return types.Escalation{
+		ID:     id,
+		State:  types.StateClosed,
+		Closed: &types.ClosedInfo{State: types.ClosedResolved, Choice: "approve"},
+	}, nil
+}
+
+func TestLongPollReturnsClosedSnapshotAtDeadline(t *testing.T) {
+	_, client := start(t, &closeAtDeadlineService{})
+	got, err := client.Get(t.Context(), "node-1", 300*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Get = %v", err)
+	}
+	if got.State != types.StateClosed || got.Closed == nil || got.Closed.Choice != "approve" {
+		t.Fatalf("long poll discarded closed snapshot at deadline: %+v", got)
+	}
+}
+
+func TestClientEscapesDotPathSegments(t *testing.T) {
+	svc := &service{actions: make(map[string]string)}
+	_, client := start(t, svc)
+	for _, id := range []string{".", ".."} {
+		if _, err := client.Get(t.Context(), id, 0); !errors.Is(err, api.ErrNotFound) {
+			t.Errorf("Get(%q) = %v, want ErrNotFound (not redirect)", id, err)
+		}
+		if err := client.Withdraw(t.Context(), id); err != nil {
+			t.Errorf("Withdraw(%q) = %v, want nil", id, err)
+		}
+		svc.mu.Lock()
+		got := svc.actions["withdraw"]
+		svc.mu.Unlock()
+		if got != id {
+			t.Errorf("Withdraw(%q) reached handler as %q", id, got)
+		}
+	}
+}

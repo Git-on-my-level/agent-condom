@@ -54,3 +54,15 @@ func TestMCPServeRejectsFIFOTokenWithoutBlocking(t *testing.T) {
 		t.Fatalf("mcp serve on FIFO = %d, %q", code, stderr)
 	}
 }
+
+func TestMCPServeRejectsInvalidListenPortWithUsageExitCode(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	for _, listen := range []string{"127.0.0.1:notaport", "127.0.0.1:99999"} {
+		code, _, stderr := run(t, []string{
+			"mcp", "serve", "--origin", "https://acdm.example.com", "--token-file", missing, "--listen", listen,
+		}, "", cli.Deps{Client: &fakeClient{}})
+		if code != 2 || !strings.Contains(stderr, "--listen must be 127.0.0.1:PORT") {
+			t.Fatalf("mcp serve --listen %s = %d, %q; want exit 2", listen, code, stderr)
+		}
+	}
+}

@@ -102,8 +102,16 @@ func (c *Client) Submit(ctx context.Context, envelope types.Envelope) (types.Esc
 	return result, status == http.StatusCreated, err
 }
 
+func escapePathSegment(segment string) string {
+	escaped := url.PathEscape(segment)
+	if escaped == "." || escaped == ".." {
+		escaped = strings.ReplaceAll(escaped, ".", "%2e")
+	}
+	return escaped
+}
+
 func (c *Client) Get(ctx context.Context, id string, wait time.Duration) (types.Escalation, error) {
-	path := "/v1/escalations/" + url.PathEscape(id)
+	path := "/v1/escalations/" + escapePathSegment(id)
 	if wait > 0 {
 		path += "?wait=" + strconv.FormatFloat(min(wait, MaxWait).Seconds(), 'f', -1, 64)
 	}
@@ -115,7 +123,7 @@ func (c *Client) Withdraw(ctx context.Context, id string) error {
 }
 
 func (c *Client) WithdrawWithReason(ctx context.Context, id, reason string) error {
-	return c.action(ctx, "/v1/escalations/"+url.PathEscape(id)+"/withdraw", WithdrawRequest{Reason: reason})
+	return c.action(ctx, "/v1/escalations/"+escapePathSegment(id)+"/withdraw", WithdrawRequest{Reason: reason})
 }
 
 func (c *Client) Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
@@ -131,7 +139,7 @@ func (c *Client) AddRule(ctx context.Context, req AddRuleRequest) (types.Precede
 }
 
 func (c *Client) ExpireRule(ctx context.Context, id string) error {
-	return c.action(ctx, "/v1/rules/"+url.PathEscape(id)+"/expire", nil)
+	return c.action(ctx, "/v1/rules/"+escapePathSegment(id)+"/expire", nil)
 }
 
 func (c *Client) Report(ctx context.Context, date string) (Report, error) {
@@ -147,15 +155,15 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 }
 
 func (c *Client) SetMode(ctx context.Context, project, mode string) error {
-	return c.action(ctx, "/v1/mode/"+url.PathEscape(project), ModeRequest{Mode: mode})
+	return c.action(ctx, "/v1/mode/"+escapePathSegment(project), ModeRequest{Mode: mode})
 }
 
 func (c *Client) RetryCallback(ctx context.Context, id string) error {
-	return c.action(ctx, "/v1/callbacks/"+url.PathEscape(id)+"/retry", nil)
+	return c.action(ctx, "/v1/callbacks/"+escapePathSegment(id)+"/retry", nil)
 }
 
 func (c *Client) DropCallback(ctx context.Context, id string) error {
-	return c.action(ctx, "/v1/callbacks/"+url.PathEscape(id)+"/drop", nil)
+	return c.action(ctx, "/v1/callbacks/"+escapePathSegment(id)+"/drop", nil)
 }
 
 func (c *Client) action(ctx context.Context, path string, body any) error {

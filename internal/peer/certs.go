@@ -87,8 +87,11 @@ func NewPins(nodes []config.Node) (*Pins, error) {
 		pins.keys[node.Name] = key
 	}
 	for _, node := range nodes {
-		if node.Retired {
-			key, _ := ParsePublicKey(node.PublicKey)
+		if node.Retired && node.PublicKey != "" {
+			key, err := ParsePublicKey(node.PublicKey)
+			if err != nil {
+				return nil, fmt.Errorf("retired node %q: %w", node.Name, err)
+			}
 			if active := pins.names[string(key)]; active != "" {
 				return nil, fmt.Errorf("active node %q shares a retired key", active)
 			}

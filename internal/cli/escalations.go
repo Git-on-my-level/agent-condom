@@ -37,7 +37,8 @@ func normalizeWait(args []string) []string {
 			i++
 			continue
 		}
-		if arg == "--file" || arg == "-file" {
+		switch arg {
+		case "--file", "-file", "--url", "-url", "--output", "-output":
 			valueNext = true
 		}
 		out = append(out, arg)

@@ -356,6 +356,10 @@ func (e *Engine) notify(ctx context.Context, alert AlertNotification) error {
 func (e *Engine) notifyChain(ctx context.Context, chain []string, alert AlertNotification) error {
 	var all error
 	for _, channel := range chain {
+		if ctx.Err() != nil {
+			all = errors.Join(all, ctx.Err())
+			break
+		}
 		callCtx, cancel := e.channelContext(ctx, channel)
 		err := e.router.Alert(callCtx, channel, alert)
 		cancel()
@@ -388,6 +392,9 @@ func (e *Engine) recoverWithdrawals(ctx context.Context) error {
 	}
 	var all error
 	for _, d := range list {
+		if ctx.Err() != nil {
+			return errors.Join(all, ctx.Err())
+		}
 		item, err := e.db.GetEscalation(ctx, d.EscalationID)
 		if err == nil {
 			var reason string

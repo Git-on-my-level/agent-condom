@@ -437,3 +437,41 @@ func TestLocalAdmissionRawOpenCountDeadlineAndActiveHandlePollDeadline(t *testin
 		t.Fatalf("non-context Poll error deliver = %+v, err=%v, reqs=%+v", out, err, pd.requests)
 	}
 }
+
+func TestPollAllStopsOnCanceledContextInDeterministicOrder(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var polled []string
+	alpha := &pollErrDriver{
+		fakeDriver: fakeDriver{open: map[string]bool{"h-a": true}},
+		pollFn: func(context.Context, types.PollRequest) (types.PollResponse, error) {
+			polled = append(polled, "alpha")
+			cancel()
+			return types.PollResponse{Results: map[string]types.PollResult{"h-a": {State: types.PollOpen}}}, nil
+		},
+	}
+	beta := &pollErrDriver{
+		fakeDriver: fakeDriver{open: map[string]bool{"h-b": true}},
+		pollFn: func(context.Context, types.PollRequest) (types.PollResponse, error) {
+			polled = append(polled, "beta")
+			return types.PollResponse{Results: map[string]types.PollResult{"h-b": {State: types.PollOpen}}}, nil
+		},
+	}
+	r, _, _ := makeLocalRouter(
+		map[string]config.ChannelConfig{"alpha": {Home: "*"}, "beta": {Home: "*"}},
+		map[string]types.Driver{"alpha": alpha, "beta": beta},
+	)
+	got, err := r.PollAll(ctx, []types.Delivery{
+		{DeliveryID: "d-b", Channel: "beta", Handle: "h-b", Status: types.DeliveryDelivered},
+		{DeliveryID: "d-a", Channel: "alpha", Handle: "h-a", Status: types.DeliveryDelivered},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("PollAll(canceled) err = %v, want context.Canceled", err)
+	}
+	if !reflect.DeepEqual(polled, []string{"alpha"}) {
+		t.Fatalf("polled channels = %v, want [alpha] only", polled)
+	}
+	if got["d-a"].State != types.PollOpen {
+		t.Fatalf("PollAll partial results = %+v, want d-a open", got)
+	}
+}

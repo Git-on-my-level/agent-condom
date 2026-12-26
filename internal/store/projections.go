@@ -24,7 +24,12 @@ func (s *Store) Report(ctx context.Context, date time.Time) (DailyReport, error)
 	if err != nil {
 		return DailyReport{}, err
 	}
-	r := DailyReport{Date: day, IntakeByMode: make(map[string]int), Outcomes: make(map[types.ClosedState]int)}
+	r := DailyReport{
+		Date:         day,
+		IntakeByMode: make(map[string]int),
+		Outcomes:     make(map[types.ClosedState]int),
+		AutoAnswers:  []types.Escalation{},
+	}
 	from, to := stamp(start), stamp(start.AddDate(0, 0, 1))
 	err = transact(ctx, s.db, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT mode,count(*) FROM escalations

@@ -15,7 +15,7 @@ import (
 
 type detector struct {
 	kind, field, requestedKind string
-	any, exempt, except, added []*regexp.Regexp
+	any, exempt, added         []*regexp.Regexp
 	text                       *regexp.Regexp
 	recurring, once            *float64
 }
@@ -55,9 +55,6 @@ func compileDetector(rule detectorDefinition) (detector, error) {
 	if d.exempt, err = compileRegexes(rule.Exempt); err != nil {
 		return detector{}, err
 	}
-	if d.except, err = compileRegexes(rule.ExemptUnless); err != nil {
-		return detector{}, err
-	}
 	if d.added, err = compileRegexes(rule.addedExempt); err != nil {
 		return detector{}, err
 	}
@@ -91,7 +88,7 @@ func (d detector) matches(e types.Envelope, text string) bool {
 		return matches(d.text, text) || matchesAny(d.any, text)
 	case "regex":
 		return (len(d.any) == 0 || matchesAny(d.any, text)) &&
-			(!matchesAny(d.exempt, text) || matchesAny(d.except, text)) &&
+			!matchesAny(d.exempt, text) &&
 			!matchesAny(d.added, text)
 	}
 	return false

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,5 +70,26 @@ func TestAppendCorpusDetectsTruncationAndContentDrift(t *testing.T) {
 	data, err := os.ReadFile(corpusFile)
 	if err != nil || !strings.Contains(string(data), "corpus-1") {
 		t.Fatalf("corpus file = %q, %v", data, err)
+	}
+}
+
+func TestReportEmptyAutoAnswersSerializesAsEmptyArray(t *testing.T) {
+	clock := types.NewFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	db, err := store.Open(t.Context(), store.Options{Node: "node", DataDir: t.TempDir(), Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	report, err := db.Report(t.Context(), clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"auto_answers":[]`) {
+		t.Fatalf("empty Report JSON = %s, want empty array for auto_answers", raw)
 	}
 }

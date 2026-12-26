@@ -205,13 +205,22 @@ func (c *command) subcommand(args []string) (string, []string, error) {
 }
 
 func (c *command) mcp(ctx context.Context, args []string) (int, error) {
-	if len(args) > 0 {
-		switch args[0] {
+	// Accept output flags before "config" or "serve" (like rule and service)
+	// while keeping bare `acdm mcp [--url ...]` on the nodeFlags path.
+	probe := command{Deps: c.Deps, topic: c.topic, format: c.format}
+	if flags := probe.flags("mcp"); flags.Parse(args) == nil && flags.NArg() > 0 {
+		switch flags.Arg(0) {
 		case "config":
-			return c.mcpConfig(args[1:])
+			c.format = probe.format
+			return c.mcpConfig(flags.Args()[1:])
 		case "serve":
-			return c.mcpServe(ctx, args[1:])
+			c.format = probe.format
+			return c.mcpServe(ctx, flags.Args()[1:])
 		case "help":
+			c.format = probe.format
+			if flags.NArg() > 1 {
+				return c.help(append([]string{"mcp"}, flags.Args()[1:]...))
+			}
 			return 0, flag.ErrHelp
 		}
 	}

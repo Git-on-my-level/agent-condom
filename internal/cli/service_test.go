@@ -145,8 +145,16 @@ func TestServiceInstallDarwinWritesPlistAndBootstraps(t *testing.T) {
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("plist mode = %v", info.Mode().Perm())
 	}
-	if _, err := os.Stat(dataDir); err != nil {
+	dataInfo, err := os.Stat(dataDir)
+	if err != nil {
 		t.Fatalf("data dir not created: %v", err)
+	}
+	if dataInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("data dir mode = %o, want 0700", dataInfo.Mode().Perm())
+	}
+	entries, err := os.ReadDir(filepath.Dir(plist))
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(plist) {
+		t.Fatalf("unexpected files in LaunchAgents after atomic install: %v, %v", entries, err)
 	}
 	want := [][]string{
 		{"launchctl", "bootout", "gui/501/dev.acdm.serve"},

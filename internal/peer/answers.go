@@ -88,6 +88,7 @@ func (a *AnswerRelay) forward(ctx context.Context, deliveryID string) (string, e
 		return "", err
 	}
 	if answer.ForwardedAt != nil {
+		delete(a.retries, deliveryID)
 		return "recorded", nil
 	}
 	now := a.clock.Now()
