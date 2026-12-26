@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -133,5 +134,34 @@ func TestT3WithdrawSendsWithdrawalMessage(t *testing.T) {
 	}
 	if gotStdin != "This decision request was withdrawn. superseded" {
 		t.Fatalf("stdin = %q", gotStdin)
+	}
+}
+
+func TestANXRejectsWhitespacePaddedNullResult(t *testing.T) {
+	d := NewANXDriver(func(context.Context, []string, io.Reader) ([]byte, error) {
+		return []byte(`{"ok":true,"result": null }`), nil
+	}, time.Second)
+	if _, err := d.OpenCount(t.Context(), types.OpenCountRequest{}); !errors.Is(err, types.ErrTransient) {
+		t.Fatalf("OpenCount(null result) = %v, want ErrTransient", err)
+	}
+}
+
+func TestT3PollEmptyHandlesSkipsCommandAndMissingBinaryIsPermanent(t *testing.T) {
+	calls := 0
+	d := NewT3Driver(func(context.Context, []string, io.Reader) ([]byte, error) {
+		calls++
+		return nil, &exec.Error{Name: "t3", Err: exec.ErrNotFound}
+	}, nil, time.Second)
+
+	poll, err := d.Poll(t.Context(), types.PollRequest{})
+	if err != nil || len(poll.Results) != 0 || calls != 0 {
+		t.Fatalf("Poll(empty) = %+v, err=%v, calls=%d; want empty with 0 calls", poll, err, calls)
+	}
+
+	if _, err := d.Deliver(t.Context(), types.DeliverRequest{
+		DeliveryID: "d-missing-t3",
+		Envelope:   types.Envelope{Question: "Ship?"},
+	}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("Deliver with missing t3 binary = %v, want ErrPermanent", err)
 	}
 }

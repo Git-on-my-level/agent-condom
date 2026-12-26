@@ -104,6 +104,10 @@ func TestAskWaitAcceptsSeparateDuration(t *testing.T) {
 	if code, _, stderr := run(t, []string{"ask", "--file", "-", "--wait", "5s", "extra.json"}, envelope, cli.Deps{Client: closed}); code != 2 || !strings.Contains(stderr, "give one envelope file") {
 		t.Errorf("duration plus a file argument = %d, %s", code, stderr)
 	}
+	// Value flags (--url, --output) must not swallow a following --wait flag or get merged into it.
+	if code, _, stderr := run(t, []string{"ask", "--output", "json", "--wait", "2ms", "--file", "-"}, envelope, cli.Deps{Client: closed}); code != 0 {
+		t.Errorf("ask --output json --wait 2ms = %d, %s", code, stderr)
+	}
 }
 
 func TestAskShadowedExitCode(t *testing.T) {

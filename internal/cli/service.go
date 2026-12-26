@@ -59,10 +59,15 @@ type serviceCmd struct {
 	optional bool
 }
 
+type serviceDir struct {
+	path string
+	mode fs.FileMode
+}
+
 // servicePlan describes what install, uninstall and status do on this OS.
 type servicePlan struct {
 	unitPath  string
-	dirs      []string
+	dirs      []serviceDir
 	content   []byte
 	install   []serviceCmd
 	uninstall []serviceCmd
@@ -79,8 +84,11 @@ func buildServicePlan(env serviceEnv, nodeDir, dataDir, bin string) (servicePlan
 		plist := filepath.Join(env.Home, "Library", "LaunchAgents", launchdLabel+".plist")
 		return servicePlan{
 			unitPath: plist,
-			dirs:     []string{filepath.Dir(plist), dataDir},
-			content:  launchdPlist(bin, nodeDir, env.PATH, filepath.Join(dataDir, "acdm.log")),
+			dirs: []serviceDir{
+				{path: filepath.Dir(plist), mode: 0o755},
+				{path: dataDir, mode: 0o700},
+			},
+			content: launchdPlist(bin, nodeDir, env.PATH, filepath.Join(dataDir, "acdm.log")),
 			install: []serviceCmd{
 				{argv: []string{"launchctl", "bootout", target}, optional: true},
 				{argv: []string{"launchctl", "bootstrap", domain, plist}},
@@ -92,7 +100,7 @@ func buildServicePlan(env serviceEnv, nodeDir, dataDir, bin string) (servicePlan
 		unit := filepath.Join(env.Home, ".config", "systemd", "user", systemdUnit)
 		return servicePlan{
 			unitPath: unit,
-			dirs:     []string{filepath.Dir(unit)},
+			dirs:     []serviceDir{{path: filepath.Dir(unit), mode: 0o755}},
 			content:  systemdUnitText(bin, nodeDir, env.PATH),
 			install: []serviceCmd{
 				{argv: []string{"systemctl", "--user", "daemon-reload"}},
@@ -248,11 +256,11 @@ func (c *command) serviceInstall(ctx context.Context, env serviceEnv, plan servi
 		return 0, nil
 	}
 	for _, dir := range plan.dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir.path, dir.mode); err != nil {
 			return 1, err
 		}
 	}
-	if err := os.WriteFile(plan.unitPath, plan.content, 0o644); err != nil {
+	if err := writeAtomicFile(plan.unitPath, plan.content, 0o644); err != nil {
 		return 1, err
 	}
 	for _, cmd := range plan.install {
@@ -336,6 +344,41 @@ func summarizeLaunchd(out []byte, err error) string {
 		return fmt.Sprintf("%s: loaded, state %s", launchdLabel, state)
 	}
 	return launchdLabel + ": loaded"
+}
+
+func writeAtomicFile(path string, content []byte, mode fs.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func commandError(argv []string, out []byte, err error) error {

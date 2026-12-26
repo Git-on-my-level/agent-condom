@@ -141,3 +141,44 @@ func TestSpendAmountsPeriodsAndMultipliers(t *testing.T) {
 		t.Fatalf("daily2=%v once2=%v", daily2, once2)
 	}
 }
+
+func TestRegexExemptAndPrereqTextRegexValidation(t *testing.T) {
+	cfg := config.Config{
+		Classes: map[string]config.ClassConfig{
+			"deploy": {
+				Detect: []config.Detector{{Type: "regex", Any: []string{`(?i)\bdeploy\b`}, Exempt: []string{`(?i)\bpreview\b`}}},
+			},
+		},
+		Projects: map[string]config.ProjectConfig{
+			"app": {
+				Classes: map[string]config.ClassConfig{
+					"deploy": {
+						Detect: []config.Detector{{Type: "regex", Exempt: []string{`(?i)\bstaging\b`}}},
+					},
+				},
+			},
+		},
+	}
+	p, err := LoadProject(cfg, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	if got := Analyze(types.Envelope{Project: "app", Question: "Deploy to prod"}, p, now).Classes; len(got) != 1 || got[0] != "deploy" {
+		t.Fatalf("prod deploy classes = %v", got)
+	}
+	for _, q := range []string{"Deploy preview environment", "Deploy to staging"} {
+		if got := Analyze(types.Envelope{Project: "app", Question: q}, p, now).Classes; len(got) != 0 {
+			t.Fatalf("exempt %q matched classes = %v", q, got)
+		}
+	}
+
+	bad := config.Config{
+		Projects: map[string]config.ProjectConfig{
+			"app": {Prereqs: map[string]config.PrereqConfig{"bad": {TextRegex: "["}}},
+		},
+	}
+	if _, err := LoadProject(bad, "app"); err == nil {
+		t.Fatal("expected invalid prereq text_regex to fail LoadProject")
+	}
+}

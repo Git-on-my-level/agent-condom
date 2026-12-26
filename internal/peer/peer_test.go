@@ -1114,3 +1114,128 @@ func TestHomeDriverActiveHandlePollDeadlineAndRawOpenCountDeadlineAreTransient(t
 		t.Fatalf("raw OpenCount DeadlineExceeded = %v, want ErrTransient (not ErrUncertain)", err)
 	}
 }
+
+type emptyFindDriver struct {
+	*testDriver
+	failDeliver bool
+}
+
+func (d *emptyFindDriver) Deliver(ctx context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
+	if d.failDeliver {
+		return types.DeliverResponse{}, types.ErrUncertain
+	}
+	return d.testDriver.Deliver(ctx, req)
+}
+
+func (d *emptyFindDriver) Find(context.Context, types.FindRequest) (types.FindResponse, error) {
+	empty := ""
+	return types.FindResponse{Handle: &empty}, nil
+}
+
+func TestHomeDriverEmptyFindHandleDoesNotReturnEmptyDelivery(t *testing.T) {
+	ctx := t.Context()
+	clock := fakeClock()
+	db := openStore(t, "home", clock)
+	drv := &emptyFindDriver{testDriver: newTestDriver(), failDeliver: true}
+	home := NewHomeDispatch("home", map[string]config.ChannelConfig{
+		"chat": {Home: "home", Driver: "exec"},
+	}, localDrivers{"chat": drv}, db, clock)
+	peerCtx := context.WithValue(ctx, peerNameKey{}, "owner")
+	req := types.DeliverRequest{
+		DeliveryID: "d-empty-find", EscalationID: "owner-1",
+		Envelope: types.Envelope{Project: "default", Question: "Ship?"},
+	}
+	if _, err := home.LocalDriver("chat").Deliver(peerCtx, req); !errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("initial uncertain deliver = %v, want ErrUncertain", err)
+	}
+	found, err := home.LocalDriver("chat").Find(peerCtx, types.FindRequest{DeliveryID: req.DeliveryID})
+	if err != nil || found.Handle != nil {
+		t.Fatalf("Find with empty underlying handle = %+v, %v; want nil Handle", found, err)
+	}
+	// Retrying within the 10-minute window must still return ErrUncertain, never an empty DeliverResponse with nil error.
+	if out, err := home.LocalDriver("chat").Deliver(peerCtx, req); !errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("retry Deliver with empty Find handle = %+v, %v; want ErrUncertain", out, err)
+	}
+}
+
+func TestHomeDispatchResolveConcurrentWithWithdraw(t *testing.T) {
+	ctx := t.Context()
+	owner, homeNode := makeNode(t, "owner"), makeNode(t, "home")
+	owner.Address = closedAddress(t)
+	pins := makePins(t, owner.Node, homeNode.Node)
+	clock := fakeClock()
+	db := openStore(t, homeNode.Name, clock)
+	client := makeClient(t, homeNode, pins, owner.Node)
+	relay := NewAnswerRelay(client, db, nil, clock)
+	surface := newTestDriver()
+	home := NewHomeDispatch(homeNode.Name, map[string]config.ChannelConfig{
+		"remote": {Home: homeNode.Name, Driver: "exec"},
+	}, localDrivers{"remote": surface}, db, clock)
+	peerCtx := context.WithValue(ctx, peerNameKey{}, owner.Name)
+	out, err := home.LocalDriver("remote").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "d-race", EscalationID: "owner-race",
+		Envelope: types.Envelope{Project: "default", Question: "Ship?"},
+	})
+	if err != nil || out.Handle == "" {
+		t.Fatalf("deliver = %+v, %v", out, err)
+	}
+	surface.mu.Lock()
+	tok := surface.token
+	surface.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = home.LocalDriver("remote").Withdraw(peerCtx, types.WithdrawRequest{Handle: out.Handle, Reason: "done"})
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = home.Resolve(ctx, relay, "owner-race", tok, types.PendingAnswer{Choice: "approve"})
+	}()
+	wg.Wait()
+
+	// After withdrawal completes, Resolve must reject the cleared token.
+	if _, err := home.Resolve(ctx, relay, "owner-race", tok, types.PendingAnswer{Choice: "approve"}); !errors.Is(err, store.ErrInvalidToken) {
+		t.Fatalf("Resolve after Withdraw = %v, want ErrInvalidToken", err)
+	}
+}
+
+func TestAnswerRelayForwardClearsRetryWhenAlreadyForwarded(t *testing.T) {
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	owner.Address = closedAddress(t)
+	pins := makePins(t, owner.Node, home.Node)
+	client := makeClient(t, home, pins, owner.Node)
+	clock := fakeClock()
+	db := openStore(t, home.Name, clock)
+	relay := NewAnswerRelay(client, db, nil, clock)
+
+	ans := types.PendingAnswer{
+		DeliveryID: "d-fwd", OwnerNode: owner.Name, EscalationID: "e-fwd",
+		Choice: "approve", RecordedAt: clock.Now(),
+	}
+	if err := db.AddPendingAnswer(t.Context(), ans); err != nil {
+		t.Fatal(err)
+	}
+	relay.retries[ans.DeliveryID] = retryState{next: clock.Now().Add(time.Minute), delay: time.Minute, message: "queued"}
+	if err := db.MarkAnswerForwarded(t.Context(), ans.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := relay.forward(t.Context(), ans.DeliveryID)
+	if err != nil || msg != "recorded" {
+		t.Fatalf("forward(already forwarded) = %q, %v", msg, err)
+	}
+	if _, exists := relay.retries[ans.DeliveryID]; exists {
+		t.Fatalf("stale retry entry was not removed: %+v", relay.retries[ans.DeliveryID])
+	}
+}
+
+func TestNewPinsRejectsMalformedRetiredPublicKey(t *testing.T) {
+	active := makeNode(t, "active")
+	if _, err := NewPins([]config.Node{active.Node, {Name: "old", Retired: true}}); err != nil {
+		t.Fatalf("retired node without key failed: %v", err)
+	}
+	if _, err := NewPins([]config.Node{active.Node, {Name: "old", Retired: true, PublicKey: "not-a-key"}}); err == nil {
+		t.Fatal("retired node with malformed key was silently accepted")
+	}
+}

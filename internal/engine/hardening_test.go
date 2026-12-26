@@ -233,3 +233,99 @@ func TestOpenCountDeadlineIsTransientNotUncertain(t *testing.T) {
 		t.Fatalf("NextRetryAt = %v, want %v (30s transient backoff, not 10m uncertain hold)", d.NextRetryAt, wantRetry)
 	}
 }
+
+type closeOnDeliverRouter struct {
+	*fakeRouter
+	onDeliver func(channel string, req engine.RouteRequest)
+}
+
+func (r *closeOnDeliverRouter) Deliver(ctx context.Context, channel string, req engine.RouteRequest) (types.DeliverResponse, error) {
+	if r.onDeliver != nil {
+		r.onDeliver(channel, req)
+	}
+	return r.fakeRouter.Deliver(ctx, channel, req)
+}
+
+func TestAgeStaleIgnoresConcurrentCloseWithoutNilWrapError(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{
+		"operator": {Home: "*", StaleAfter: "1h", StaleChain: []string{"stale1", "stale2"}},
+		"stale1":   {Home: "*"},
+		"stale2":   {Home: "*"},
+	}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("stale-concurrent-close"))
+	tick(t, f)
+
+	// Simulate an escalation closing concurrently between stale1 failing and
+	// stale2 calling BeginDelivery (which returns store.ErrNotFound for a closed escalation).
+	f.router.deliverErr["stale1"] = types.ErrPermanent
+	hooked := &closeOnDeliverRouter{
+		fakeRouter: f.router,
+		onDeliver: func(channel string, _ engine.RouteRequest) {
+			if channel == "stale1" {
+				_, _ = f.db.CloseEscalation(t.Context(), item.ID, types.ClosedInfo{State: types.ClosedWithdrawn, Reason: "concurrent"})
+			}
+		},
+	}
+	var err error
+	f.engine, err = engine.New(f.db, judgment(types.OutcomeEscalate), hooked, engine.Options{Config: options, Clock: f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(2 * time.Hour)
+	if err := f.engine.Tick(t.Context()); err != nil {
+		t.Fatalf("Tick after concurrent close during stale aging = %v, want nil", err)
+	}
+}
+
+type cancelCheckingRouter struct {
+	*fakeRouter
+	withdrawCalls int
+	alertCalls    int
+}
+
+func (r *cancelCheckingRouter) Withdraw(ctx context.Context, channel string, req types.WithdrawRequest) error {
+	r.withdrawCalls++
+	return r.fakeRouter.Withdraw(ctx, channel, req)
+}
+
+func (r *cancelCheckingRouter) Alert(ctx context.Context, channel string, alert engine.AlertNotification) error {
+	r.alertCalls++
+	return r.fakeRouter.Alert(ctx, channel, alert)
+}
+
+func TestNotifyChainAndRecoverWithdrawalsStopOnCanceledContext(t *testing.T) {
+	options := cfg()
+	options.Alerts.Chain = []string{"operator", "alert"}
+	options.Channels = map[string]config.ChannelConfig{"operator": {Home: "*"}, "alert": {Home: "*"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	cr := &cancelCheckingRouter{fakeRouter: f.router}
+	var err error
+	f.engine, err = engine.New(f.db, judgment(types.OutcomeEscalate), cr, engine.Options{
+		Config: options, Clock: f.clock, AsyncWithdraw: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := intake(t, f, packet("cancel-withdraw"))
+	tick(t, f)
+	if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.engine.Notify(canceled, engine.AlertNotification{ID: "a1", Condition: "test"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Notify(canceled) = %v, want context.Canceled", err)
+	}
+	if cr.alertCalls != 0 {
+		t.Fatalf("Notify invoked Alert %d times on canceled context, want 0", cr.alertCalls)
+	}
+	if err := f.engine.Tick(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Tick(canceled) = %v, want context.Canceled", err)
+	}
+	if cr.withdrawCalls != 0 {
+		t.Fatalf("recoverWithdrawals invoked Withdraw %d times on canceled context, want 0", cr.withdrawCalls)
+	}
+}

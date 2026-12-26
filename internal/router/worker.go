@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -27,7 +28,12 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 	}
 	results := make(map[string]types.PollResult)
 	var failures []error
-	for channel, byHandle := range channels {
+	for _, channel := range slices.Sorted(maps.Keys(channels)) {
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
+		}
+		byHandle := channels[channel]
 		// Failed reads must not spend the workspace wake budget every tick.
 		// Do not hold the router lock during I/O or delay unrelated channels.
 		r.mu.Lock()

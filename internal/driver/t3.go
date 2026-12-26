@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -174,6 +175,9 @@ func (d *T3Driver) call(ctx context.Context, options map[string]any, stdin io.Re
 		}
 		if errors.Is(err, types.ErrPermanent) || errors.Is(err, types.ErrUncertain) || errors.Is(err, types.ErrTransient) {
 			return err
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return fmt.Errorf("%w: t3 thread %s could not run: %w", types.ErrPermanent, verb, err)
 		}
 		return fmt.Errorf("%w: t3 thread %s failed", types.ErrTransient, verb)
 	}
@@ -436,6 +440,10 @@ func (d *T3Driver) Withdraw(ctx context.Context, req types.WithdrawRequest) erro
 }
 
 func (d *T3Driver) Poll(ctx context.Context, req types.PollRequest) (types.PollResponse, error) {
+	out := types.PollResponse{Results: make(map[string]types.PollResult)}
+	if len(req.Handles) == 0 {
+		return out, nil
+	}
 	threads, err := d.list(ctx, mergeOptions(d.options, req.Options))
 	if err != nil {
 		return types.PollResponse{}, err
@@ -444,7 +452,6 @@ func (d *T3Driver) Poll(ctx context.Context, req types.PollRequest) (types.PollR
 	for _, thread := range threads {
 		open[thread.ID] = thread.open()
 	}
-	out := types.PollResponse{Results: make(map[string]types.PollResult)}
 	for _, handle := range req.Handles {
 		state := types.PollDismissed
 		if open[handle] {

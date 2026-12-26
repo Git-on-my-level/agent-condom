@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,8 @@ func (c *command) mcpServe(ctx context.Context, args []string) (int, error) {
 	if *tokenFile == "" || *origin == "" {
 		return 2, errors.New("--origin and --token-file are required")
 	}
-	if host, _, err := net.SplitHostPort(*listen); err != nil || host != "127.0.0.1" {
+	host, port, err := net.SplitHostPort(*listen)
+	if _, portErr := strconv.ParseUint(port, 10, 16); err != nil || host != "127.0.0.1" || portErr != nil {
 		return 2, errors.New("--listen must be 127.0.0.1:PORT; publish the gateway through a same-host HTTPS proxy")
 	}
 	// Check before opening so a FIFO or device path cannot block indefinitely.

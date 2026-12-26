@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -33,15 +34,13 @@ type prerequisite struct {
 	message string
 }
 
-func compilePrerequisite(name string, rule prereqDefinition) (prerequisite, error) {
+func compilePrerequisite(name string, rule config.PrereqConfig) (prerequisite, error) {
 	p := prerequisite{message: rule.Message}
 	if p.message == "" {
 		p.message = name
 	}
-	for _, pattern := range []string{rule.TextRegex, rule.WhenRegex, rule.RejectRegex, rule.DefaultRegex} {
-		if _, err := optionalRegex(pattern); err != nil {
-			return p, err
-		}
+	if _, err := optionalRegex(rule.TextRegex); err != nil {
+		return p, err
 	}
 	return p, nil
 }

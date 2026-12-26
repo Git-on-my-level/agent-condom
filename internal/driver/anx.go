@@ -95,7 +95,7 @@ func (d *ANXDriver) call(ctx context.Context, options map[string]any, out any, a
 			return fmt.Errorf("%w: anx %s rejected the request%s", types.ErrPermanent, args[0], detail)
 		}
 	}
-	if out != nil && (len(response.Result) == 0 || string(response.Result) == "null" || json.Unmarshal(response.Result, out) != nil) {
+	if out != nil && (len(response.Result) == 0 || strings.TrimSpace(string(response.Result)) == "null" || json.Unmarshal(response.Result, out) != nil) {
 		return invalidResponse(anxVerb(args))
 	}
 	return nil

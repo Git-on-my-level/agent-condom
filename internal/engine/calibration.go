@@ -112,7 +112,7 @@ func (e *Engine) shadowAudit(item types.Escalation, judged types.Judged) {
 			_ = killProcessGroup(cmd.Process)
 		}
 		if err != nil {
-			log.Printf("acdm: shadow_audit_cmd for %s: %v: %s", item.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out.buf.Bytes())))
+			log.Printf("acdm: shadow_audit_cmd for %s: %v: %s", item.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out.String())))
 		}
 	}()
 }
@@ -135,6 +135,12 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func killProcessGroup(proc *os.Process) error {

@@ -16,9 +16,9 @@ import (
 )
 
 type packDefinition struct {
-	Classes           map[string]classDefinition  `toml:"class"`
-	Prereqs           map[string]prereqDefinition `toml:"prereq"`
-	BlockingWindowMin int                         `toml:"blocking_window_min"`
+	Classes           map[string]classDefinition     `toml:"class"`
+	Prereqs           map[string]config.PrereqConfig `toml:"prereq"`
+	BlockingWindowMin int                            `toml:"blocking_window_min"`
 	Signals           struct {
 		P0            string   `toml:"p0"`
 		HoldDefault   string   `toml:"hold_default"`
@@ -35,15 +35,7 @@ type classDefinition struct {
 
 type detectorDefinition struct {
 	config.Detector
-	ExemptUnless []string `toml:"exempt_unless"`
-	addedExempt  []string
-}
-
-type prereqDefinition struct {
-	config.PrereqConfig
-	WhenRegex    string `toml:"when_regex"`
-	RejectRegex  string `toml:"reject_regex"`
-	DefaultRegex string `toml:"default_regex"`
+	addedExempt []string
 }
 
 // Class describes an enabled class to a judge.
@@ -124,7 +116,7 @@ func LoadProject(cfg config.Config, name string) (Policy, error) {
 func load(project config.ProjectConfig, classes map[string]config.ClassConfig, prereqs map[string]config.PrereqConfig) (Policy, error) {
 	def := packDefinition{
 		Classes: make(map[string]classDefinition),
-		Prereqs: make(map[string]prereqDefinition),
+		Prereqs: make(map[string]config.PrereqConfig),
 	}
 	var order []string
 	if project.Extends != "" {
@@ -172,9 +164,6 @@ func mergeDefinitions(def *packDefinition, classes map[string]config.ClassConfig
 
 	for name, override := range prereqs {
 		prereq := def.Prereqs[name]
-		if override.Field != "" {
-			prereq.Field = override.Field
-		}
 		if override.TextRegex != "" {
 			prereq.TextRegex = override.TextRegex
 		}

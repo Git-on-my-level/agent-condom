@@ -130,17 +130,25 @@ func (h *HomeDispatch) Resolve(ctx context.Context, relay *AnswerRelay, escalati
 	}
 	digest := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(digest[:])
-	for channel := range h.channels {
+	for channel, ch := range h.channels {
+		ch.mu.Lock()
 		receipts, err := h.load(ctx, channel)
 		if err != nil {
+			ch.mu.Unlock()
 			return "", err
 		}
+		var matchedID, matchedOwner string
 		for id, receipt := range receipts {
 			if (answer.DeliveryID == "" || answer.DeliveryID == id) && receipt.Escalation == escalationID &&
 				subtle.ConstantTimeCompare([]byte(hash), []byte(receipt.TokenHash)) == 1 {
-				answer.DeliveryID, answer.OwnerNode, answer.EscalationID, answer.Surface = id, receipt.Owner, escalationID, channel
-				return relay.RecordRemoteAnswer(ctx, answer)
+				matchedID, matchedOwner = id, receipt.Owner
+				break
 			}
+		}
+		ch.mu.Unlock()
+		if matchedID != "" {
+			answer.DeliveryID, answer.OwnerNode, answer.EscalationID, answer.Surface = matchedID, matchedOwner, escalationID, channel
+			return relay.RecordRemoteAnswer(ctx, answer)
 		}
 	}
 	return "", store.ErrInvalidToken
@@ -180,7 +188,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		if err != nil {
 			return empty, err
 		}
-		if recovered.Handle != nil {
+		if recovered.Handle != nil && *recovered.Handle != "" {
 			return receipts[req.DeliveryID].Result, nil
 		}
 		if d.home.clock.Now().Sub(prior.Attempted) < 10*time.Minute {
@@ -328,7 +336,7 @@ func (d *homeDriver) find(ctx context.Context, id string, options map[string]any
 	}
 	out, err := d.channel.driver.Find(ctx, types.FindRequest{DeliveryID: id, Options: options})
 	if err != nil || out.Handle == nil || *out.Handle == "" {
-		return out, err
+		return types.FindResponse{}, err
 	}
 	receipt.Result = types.DeliverResponse{Status: types.DeliveryDelivered, Handle: *out.Handle}
 	receipts[id] = receipt
