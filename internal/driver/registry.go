@@ -45,10 +45,8 @@ func NewDriver(cfg config.ChannelConfig, deps Dependencies) (types.Driver, error
 			d.ledger = newFileSendLedger(path)
 		}
 		return d, nil
-	case "anx":
-		d := NewANXDriver(deps.Runner, timeout)
-		d.options = maps.Clone(cfg.Options)
-		return d, nil
+	case "anx_desk", "anx":
+		return newDesk(cfg.Options, timeout)
 	case "inbox":
 		d, err := NewInboxDriver(cfg, deps)
 		if err != nil {

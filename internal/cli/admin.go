@@ -12,6 +12,7 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -350,7 +351,14 @@ func executableChecks(cfg *config.Config, localNode string) []Check {
 		switch channel.Driver {
 		case "exec":
 			check("channel."+name, channel.Argv)
-		case "t3", "anx":
+		case "anx_desk", "anx":
+			_, err := driver.NewDriver(channel, driver.Dependencies{})
+			detail := "Desk HTTP configuration"
+			if err != nil {
+				detail = err.Error()
+			}
+			checks = append(checks, Check{Name: "channel." + name, Detail: detail, OK: err == nil})
+		case "t3":
 			check("channel."+name, []string{channel.Driver})
 		}
 	}

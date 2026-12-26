@@ -106,7 +106,7 @@ a TOML multiline string. Templates can use `.Envelope`, `.Judged`, `.Topic`,
 `.Key`, `.SubjectURL`, `.Recommendation`, and `.ResolveCommand`. The driver
 includes a resolution command when an answer token is available.
 
-ANX options `workspace` and `identity` select the requester account. ANX uses
+Set [Desk options](../docs/front-door.md#anx) `base_url`, `workspace` and `token_env`. ANX uses
 structured fields and ignores `packet_template` (and never includes answer
 tokens or resolve commands). Evidence may include `situation`, `details`,
 `impact`, `recommendation_why`, `alternatives` (a list of button labels), and

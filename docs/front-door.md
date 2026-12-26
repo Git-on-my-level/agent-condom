@@ -254,110 +254,38 @@ worker in the same thread could otherwise resolve its own ask.
 
 ## ANX
 
-The built-in `anx` driver files each escalation as an ANX ask. The human answers
-in ANX. acdm polls ANX for the answer, matching strictly by ask ID, and then
-records it. The front door does not run `acdm resolve` for ANX asks.
+Use Decision Desk v2 over HTTPS. Set the bearer token in the daemon environment
+on the channel home. The default variable is `ACDM_ANX_TOKEN`.
 
 ```toml
 [channel.anx]
-driver = "anx"
+driver = "anx_desk"
 home = "*"
-max_open = 5
-ack_timeout = "60s"       # timeout for each anx CLI call
+ack_timeout = "45s"
 
 [channel.anx.options]
-workspace = "<anx-workspace>"   # placeholder: the ANX workspace to file asks in
-identity = "<anx-identity>"     # placeholder: the ANX identity to file as
-# subject_ref = "..."           # optional reference attached to each ask
+base_url = "https://desk.example.org"
+workspace = "engineering"
+token_env = "ACDM_ANX_TOKEN"
+# webhook_url = "https://hooks.example.org/desk"
+# subject_ref = "multica:SCA-123"
+# sync_external = true
 ```
 
-```toml
-[[project.default.route]]
-chain = ["anx", "inbox"]
-```
+The driver appends `/v2/{workspace}` and polls for up to 30 seconds per request.
+The name `anx` selects the same HTTP driver. Drain old CLI deliveries before
+switching because they lack the thread ID needed by Desk.
 
-Options and behavior, from the driver:
+The envelope subject reference or external key overrides the configured default.
+Use evidence fields `situation`, `impact`, `recommendation_why`, `details`,
+`alternatives` (strings) and `review_links` (label and URL objects).
+Desk receives the question and notices without the rendered packet or answer token.
 
-- `workspace` and `identity` select the ANX account the asks are filed under.
-  The driver passes them to `anx` as `--workspace` and `--as`.
-- An envelope's `subject_ref`, `evidence.subject_ref` or `subject.key` beginning
-  with `card:` takes precedence over the channel's optional `subject_ref`.
-  Omit the channel default for standalone asks. ANX selects the card when
-  no reference is supplied.
-- Supply an external identifier as `subject_key`, `external_ref` or
-  `subject.key`, for example `github:pr:owner/repo#119` or `multica:SCA-123`.
-  acdm stores it as JSON in the collapsed details until the CLI supports
-  `--subject-key`. The ask ID and delivery marker still identify the delivery.
-- The driver also reads labelled lines in the question, `evidence.body`
-  and `evidence.details`. It recognizes Context or Situation, Impact or
-  Stakes, Recommendation or I recommend, Why or Rationale, Alternatives,
-  If no answer, PR, Issue and Review links. For a gate without a recommendation
-  it offers approval of the requested action and a hold. Include
-  `ci_summary`, `review_summary` and `blast_radius` in evidence when known.
-- Evidence fields that shape the ANX ask: `situation` (the text shown as the
-  situation; default is the question), `details` (extra human context for the
-  collapsed details block), `impact`, `recommendation_why`,
-  `alternatives` (a list of button labels, up to five, excluding the
-  recommendation and the default), and `review_links` (a list of
-  `{"label": "...", "url": "..."}`). The envelope's `subject.url` is added as a
-  review link.
-- The envelope's `default` becomes the ANX "if no answer" choice. `p0` sets
-  priority p0. `deadline` sets the ANX due time.
-- `max_open` counts every open ask in that workspace and identity, not only
-  acdm's asks. Use a dedicated identity if other asks share it.
-
-**No agent packets or answer tokens.** ANX collects answers directly via
-structured fields, ignores `packet_template`, and never includes resolve
-commands or answer tokens in the ask details. Operational alert notices are
-still included when ANX is used as an alert channel.
-
-### Optional two-way sync
-
-Add one setting to the existing ANX channel options and restart acdm.
-
-```toml
-[channel.anx.options]
-sync_external = true
-```
-
-Use a local channel with a dedicated ANX identity. The daemon needs the
-authenticated `gh` and/or `multica` CLI on PATH for the linked systems.
-
-- ANX answers close the matched delivery and enqueue the existing exec
-  callback in one transaction. An explicit exec callback owns notification.
-  Without one, sync posts the answer on the originating Multica issue and
-  mentions its assigned agent. Supply a Multica key or
-  `evidence.multica_issue_id` (issue identifier or UUID). The delivery ID
-  is the comment's idempotency key, including after a restart.
-- About every two minutes acdm checks active deliveries for a merged or
-  closed PR or a terminal Multica issue. Use a GitHub PR key, `subject.url`
-  or `evidence.pr_url`. A merge request can also supply one unambiguous PR
-  review link. acdm verifies the current proposal and delivery marker before
-  calling `anx reply <thread> "<evidence>" --resolve`. The local result is
-  `answered_elsewhere`. External closure never supplies a human approval.
-- Remove `sync_external` or set it to false and restart to stop new sync
-  work. Already queued callbacks retain their retry policy. To revisit a
-  resolved conversation use ANX's reopen action.
-
-### Optional standing wake webhook
-
-Polling works without a webhook. For immediate wakes, publish only
-`POST /v1/anx/wake` on a public HTTPS endpoint on port 443. Proxy this
-single route to the loopback listener, set its upstream Host to
-`127.0.0.1:7465` (or your local port), and preserve the raw body and ANX
-headers. Keep all other acdm routes private.
-
-```sh
-anx --workspace "$workspace" --as "$identity" wake webhook set "$https_url" --label acdm
-anx --workspace "$workspace" --as "$identity" wake webhook list
-```
-
-The first command returns the signing secret once. Supply it privately as
-`ACDM_ANX_WAKE_SECRET` in the daemon environment and restart. Without it the
-route is disabled. acdm verifies the timestamp and HMAC, coalesces wakes,
-and fetches answers from ANX. The webhook payload cannot answer an ask.
-To disable, remove the standing subscription with `anx wake webhook remove
-<subscription-id>` in the same scope, unset the variable and restart.
+Answers from T3 and other channels automatically relay with the winning
+delivery link or a channel handle reference. No evidence means withdrawal.
+For Multica issues, `sync_external` enables the fallback Multica comment
+callback when no explicit callback handles the answer. It requires the
+`multica` executable. Desk never infers a decision from PR or issue status.
 
 ## Chat-bot front doors
 

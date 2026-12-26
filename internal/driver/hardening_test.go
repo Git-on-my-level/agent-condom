@@ -62,25 +62,6 @@ func TestReadOnlyDriverTimeoutsAreTransientNotUncertain(t *testing.T) {
 		}
 	})
 
-	t.Run("anx read-only vs write timeouts", func(t *testing.T) {
-		d := NewANXDriver(timeoutRunner, 15*time.Millisecond)
-		if _, err := d.OpenCount(context.Background(), types.OpenCountRequest{}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
-			t.Fatalf("anx OpenCount timeout = %v, want ErrTransient", err)
-		}
-		if _, err := d.Find(context.Background(), types.FindRequest{DeliveryID: "d1"}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
-			t.Fatalf("anx Find timeout = %v, want ErrTransient", err)
-		}
-		if _, err := d.Poll(context.Background(), types.PollRequest{Handles: []string{"h1"}}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
-			t.Fatalf("anx Poll timeout = %v, want ErrTransient", err)
-		}
-		if _, err := d.Deliver(context.Background(), types.DeliverRequest{DeliveryID: "d1", Envelope: types.Envelope{Question: "Q?"}}); !errors.Is(err, types.ErrUncertain) {
-			t.Fatalf("anx Deliver timeout = %v, want ErrUncertain", err)
-		}
-		if err := d.Withdraw(context.Background(), types.WithdrawRequest{Handle: "h1", Reason: "done"}); !errors.Is(err, types.ErrUncertain) {
-			t.Fatalf("anx Withdraw timeout = %v, want ErrUncertain", err)
-		}
-	})
-
 	t.Run("t3 read-only vs write timeouts", func(t *testing.T) {
 		d := NewT3Driver(timeoutRunner, nil, 15*time.Millisecond)
 		if _, err := d.OpenCount(context.Background(), types.OpenCountRequest{}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
@@ -134,15 +115,6 @@ func TestT3WithdrawSendsWithdrawalMessage(t *testing.T) {
 	}
 	if gotStdin != "This decision request was withdrawn. superseded" {
 		t.Fatalf("stdin = %q", gotStdin)
-	}
-}
-
-func TestANXRejectsWhitespacePaddedNullResult(t *testing.T) {
-	d := NewANXDriver(func(context.Context, []string, io.Reader) ([]byte, error) {
-		return []byte(`{"ok":true,"result": null }`), nil
-	}, time.Second)
-	if _, err := d.OpenCount(t.Context(), types.OpenCountRequest{}); !errors.Is(err, types.ErrTransient) {
-		t.Fatalf("OpenCount(null result) = %v, want ErrTransient", err)
 	}
 }
 

@@ -62,7 +62,7 @@ agent tools your human uses:
 ```sh
 command -v acdm || echo "acdm: not installed"
 command -v claude codex ollama || true
-command -v amp t3 hermes openclaw anx || true
+command -v amp t3 hermes openclaw || true
 for d in ~/.config/amp ~/.claude ~/.codex ~/.cursor ~/.config/opencode ~/.gemini; do
   [ -e "$d" ] && echo "found $d"
 done

@@ -162,10 +162,10 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 			var dailyLimit bool
 			causes := map[string]int{}
 			for _, escID := range a.ObjectIDs {
-				if e.opts.Config.Channels[ch].Driver == "anx" {
+				if e.opts.Config.Channels[ch].IsDesk() {
 					switch e.deferredBy[escID] {
 					case "max_open":
-						causes["anx inbox list --status open reached max_open"]++
+						causes["Desk open-count reached max_open"]++
 					case "max_per_24h":
 						dailyLimit = true
 						causes["24h delivery budget reached max_per_24h"]++

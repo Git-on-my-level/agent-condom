@@ -1,0 +1,325 @@
+package driver
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+type Desk struct {
+	base, token, webhook, subject string
+	client                        http.Client
+}
+
+func newDesk(options map[string]any, timeout time.Duration) (*Desk, error) {
+	base := strings.TrimRight(option(options, "base_url"), "/")
+	u, err := url.Parse(base)
+	workspace := strings.TrimSpace(option(options, "workspace"))
+	env := cmp.Or(option(options, "token_env"), "ACDM_ANX_TOKEN")
+	token := strings.TrimSpace(os.Getenv(env))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || workspace == "" || workspace == "." || workspace == ".." {
+		return nil, errors.New("anx_desk requires an HTTP base_url and workspace")
+	}
+	if token == "" {
+		return nil, fmt.Errorf("missing Desk bearer token in %s", env)
+	}
+	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"),
+		client: http.Client{Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+var errConflict = errors.New("Desk conflict")
+var errMissing = errors.New("Desk ask missing")
+
+func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
+	method, failure := http.MethodGet, types.ErrTransient
+	var body io.Reader
+	if in != nil {
+		method, failure = http.MethodPost, types.ErrUncertain
+		data, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("%w: %v", types.ErrRejected, err)
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.base+path, body)
+	if err != nil {
+		return fmt.Errorf("%w: invalid Desk request", types.ErrPermanent)
+	}
+	req.Header.Set("Authorization", "Bearer "+d.token)
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	res, err := d.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: Desk %s: %w", failure, method, err)
+	}
+	defer res.Body.Close()
+	code := res.StatusCode
+	switch {
+	case code == 404 && strings.HasPrefix(path, "/asks?key="):
+		return errMissing
+	case code == 409 && method == "POST":
+		return errConflict
+	case code == 429:
+		failure = types.ErrTransient
+	case code == 400 || code == 422:
+		failure = types.ErrRejected
+	case code >= 300 && code < 500 && code != 408:
+		failure = types.ErrPermanent
+	case code >= 200 && code < 300:
+		if out == nil {
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+		if err != nil || json.Unmarshal(data, out) != nil {
+			return fmt.Errorf("%w: invalid Desk response", failure)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: Desk %s HTTP %d", failure, method, code)
+}
+
+// Persist both opaque IDs so cleanup after a restart targets the thread.
+type receipt struct {
+	Ask    string `json:"ask_id"`
+	Thread string `json:"thread_id"`
+}
+
+func (r receipt) handle() string {
+	if strings.TrimSpace(r.Ask) == "" || strings.TrimSpace(r.Thread) == "" {
+		return ""
+	}
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+func parseHandle(h string) (receipt, error) {
+	var r receipt
+	if json.Unmarshal([]byte(h), &r) != nil || r.handle() == "" || r.Thread == "." || r.Thread == ".." {
+		return r, fmt.Errorf("%w: invalid Desk handle", types.ErrPermanent)
+	}
+	return r, nil
+}
+
+func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.DeliverResponse, error) {
+	var out types.DeliverResponse
+	if strings.TrimSpace(q.DeliveryID) == "" {
+		return out, types.ErrRejected
+	}
+	e, j := q.Envelope, q.Judged
+	ev := e.Evidence
+	rec := cmp.Or(e.Recommendation, option(ev, "recommendation"), j.Recommendation)
+	choices := []map[string]string{}
+	seen := map[string]bool{}
+	for _, v := range append(append([]string{rec}, evidenceValues[string](ev, "alternatives")...), e.Default) {
+		if strings.TrimSpace(v) != "" && !seen[v] {
+			choices = append(choices, map[string]string{"label": v, "value": v})
+			seen[v] = true
+		}
+	}
+	links := evidenceValues[reviewLink](ev, "review_links")
+	if e.Subject != nil && e.Subject.URL != "" {
+		links = append(links, reviewLink{"Subject", e.Subject.URL})
+	}
+	if links == nil {
+		links = []reviewLink{}
+	}
+	ask := map[string]any{
+		"idempotency_key": q.DeliveryID, "title": cmp.Or(j.Topic, e.Question, q.Notice),
+		"body":        strings.TrimSpace(strings.Join([]string{q.Notice, e.Question, option(ev, "body"), option(ev, "details")}, "\n")),
+		"subject_ref": cmp.Or(e.SubjectRef, option(ev, "subject_ref"), externalKey(e), d.subject),
+		"situation":   cmp.Or(option(ev, "situation"), e.Question), "impact": option(ev, "impact"),
+		"approval": e.Kind == "human_gate" || e.Kind == "ui_approval", "recommendation": rec,
+		"why":     cmp.Or(option(ev, "recommendation_why"), option(ev, "why"), j.Reasoning),
+		"options": choices, "review_links": links, "webhook_url": d.webhook,
+	}
+	var r receipt
+	err := d.call(ctx, "/asks", q.DeliveryID, ask, &r)
+	if errors.Is(err, errConflict) {
+		log.Printf("acdm: Desk ask %q: conflict, settled elsewhere", q.DeliveryID)
+		return types.DeliverResponse{Status: types.DeliverySettled}, nil
+	}
+	if err == nil && r.handle() == "" {
+		err = types.ErrUncertain
+	}
+	if errors.Is(err, types.ErrUncertain) && ctx.Err() == nil {
+		found, findErr := d.Find(ctx, types.FindRequest{DeliveryID: q.DeliveryID})
+		if findErr == nil && found.Handle != nil {
+			return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: *found.Handle}, nil
+		}
+	}
+	if err != nil {
+		return out, err
+	}
+	return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: r.handle()}, nil
+}
+
+func (d *Desk) Find(ctx context.Context, q types.FindRequest) (types.FindResponse, error) {
+	var r receipt
+	var out types.FindResponse
+	err := d.call(ctx, "/asks?key="+url.QueryEscape(q.DeliveryID), "", nil, &r)
+	if errors.Is(err, errMissing) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	h := r.handle()
+	if h == "" {
+		return out, types.ErrTransient
+	}
+	out.Handle = &h
+	return out, nil
+}
+
+func (d *Desk) Poll(ctx context.Context, q types.PollRequest) (types.PollResponse, error) {
+	out := types.PollResponse{Results: map[string]types.PollResult{}}
+	var ids []string
+	wanted := map[receipt]string{}
+	for _, h := range q.Handles {
+		r, err := parseHandle(h)
+		if err != nil {
+			return out, err
+		}
+		ids = append(ids, r.Ask)
+		wanted[r] = h
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var data struct {
+		Asks []struct {
+			receipt
+			Closed *time.Time        `json:"closed_at"`
+			Answer *types.DeskAnswer `json:"answer"`
+		}
+	}
+	if err := d.call(ctx, "/asks?ids="+url.QueryEscape(strings.Join(ids, ","))+"&wait=30s", "", nil, &data); err != nil {
+		return out, err
+	}
+	if data.Asks == nil {
+		return out, types.ErrTransient
+	}
+	for _, ask := range data.Asks {
+		h, ok := wanted[ask.receipt]
+		if !ok {
+			continue
+		}
+		result := types.PollResult{State: types.PollOpen}
+		if a := ask.Answer; a != nil {
+			if a.Assurance < 1 || a.Assurance > 3 || strings.TrimSpace(a.Text) == "" {
+				return types.PollResponse{}, types.ErrTransient
+			}
+			result = types.PollResult{State: types.PollAnswered, Choice: a.Text, Text: a.Text, By: cmp.Or(a.Human, a.Witness, a.Relayer), Desk: a}
+		} else if ask.Closed != nil {
+			result.State = types.PollDismissed
+		}
+		out.Results[h] = result
+	}
+	return out, nil
+}
+
+func (d *Desk) OpenCount(ctx context.Context, _ types.OpenCountRequest) (types.OpenCountResponse, error) {
+	var v struct {
+		Count *int `json:"open_count"`
+	}
+	if err := d.call(ctx, "/asks/open-count", "", nil, &v); err != nil {
+		return types.OpenCountResponse{}, err
+	}
+	if v.Count == nil || *v.Count < 0 {
+		return types.OpenCountResponse{}, types.ErrTransient
+	}
+	return types.OpenCountResponse{Open: *v.Count}, nil
+}
+
+func (d *Desk) update(ctx context.Context, h, verb string, payload map[string]any) error {
+	r, err := parseHandle(h)
+	if err != nil {
+		return err
+	}
+	payload["version"] = 0
+	err = d.call(ctx, "/asks/"+url.PathEscape(r.Thread)+"/"+verb, "", payload, nil)
+	if errors.Is(err, errConflict) {
+		log.Printf("acdm: Desk %s %q: already resolved elsewhere", verb, h)
+		return nil
+	}
+	return err
+}
+
+func (d *Desk) Withdraw(ctx context.Context, q types.WithdrawRequest) error {
+	if q.Relay != nil {
+		return d.Relay(ctx, q.Handle, q.Relay.Answer, q.Relay.Evidence)
+	}
+	return d.update(ctx, q.Handle, "withdraw", map[string]any{"reason": q.Reason})
+}
+
+func (d *Desk) Relay(ctx context.Context, h, answer, evidence string) error {
+	if strings.TrimSpace(evidence) == "" || strings.TrimSpace(answer) == "" {
+		return types.ErrRejected
+	}
+	return d.update(ctx, h, "relay", map[string]any{"answer": answer, "evidence": evidence})
+}
+
+func (d *Desk) Witness(ctx context.Context, h, answer, evidence string) error {
+	return d.update(ctx, h, "witness", map[string]any{"answer": answer, "evidence": evidence})
+}
+
+func (d *Desk) Claim(ctx context.Context) (map[string]any, error) {
+	var v struct{ Delivery map[string]any }
+	err := d.call(ctx, "/deliveries/claim", "", struct{}{}, &v)
+	return v.Delivery, err
+}
+
+func (d *Desk) Ack(ctx context.Context, id string) error {
+	if id == "" || id == "." || id == ".." {
+		return types.ErrRejected
+	}
+	var v struct{ Status string }
+	if err := d.call(ctx, "/deliveries/"+url.PathEscape(id)+"/ack", "", struct{}{}, &v); err != nil {
+		return err
+	}
+	if v.Status != "acknowledged" {
+		return types.ErrUncertain
+	}
+	return nil
+}
+
+type reviewLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// Decode the structured evidence consistently for directly constructed
+// envelopes and envelopes decoded from JSON.
+func evidenceValues[T any](evidence map[string]any, key string) []T {
+	body, err := json.Marshal(evidence[key])
+	if err != nil {
+		return nil
+	}
+	var values []T
+	if json.Unmarshal(body, &values) != nil {
+		return nil
+	}
+	return values
+}
+
+func externalKey(e types.Envelope) string {
+	var key string
+	if e.Subject != nil {
+		key = e.Subject.Key
+	}
+	return cmp.Or(e.SubjectKey, e.ExternalRef, option(e.Evidence, "subject_key"), option(e.Evidence, "external_ref"), key)
+}

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,21 +63,26 @@ if [ ! -f "$ACDM_FIXTURES/retry-enabled" ]; then exit 11; fi
 cat > "$ACDM_FIXTURES/retry.tmp"
 mv "$ACDM_FIXTURES/retry.tmp" "$ACDM_FIXTURES/retry.json"
 `)
-	script(t, bin, "anx", `
-case "$2:$3" in
-  ask:--delivery)
-    while [ "$1" != "--details" ]; do shift; done
-    printf '%s' "$2" > "$ACDM_FIXTURES/anx-packet"
-    printf '%s\n' '{"ok":true,"result":{"ask_id":"sample-ask"}}' ;;
-  inbox:list)
-    if [ -f "$ACDM_FIXTURES/anx-answer" ]; then
-      printf '%s\n' '{"ok":true,"result":{"items":[{"ask_id":"sample-ask","status":"answered","answer":{"outcome":"hold","text":"wait for evidence","responder":"operator"}}]}}'
-    else
-      printf '%s\n' '{"ok":true,"result":{"items":[{"ask_id":"sample-ask","status":"open"}]}}'
-    fi ;;
-  *) exit 11 ;;
-esac
-`)
+	t.Setenv("ACDM_ANX_TOKEN", "test")
+	desk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			var ask struct {
+				Key string `json:"idempotency_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "anx-packet"), []byte(ask.Key), 0600); err != nil {
+				t.Error(err)
+			}
+			io.WriteString(w, `{"workspace_id":"test","ask_id":"a","thread_id":"t"}`)
+		} else if _, err := os.Stat(filepath.Join(dir, "anx-answer")); err == nil {
+			io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","answer":{"response_text":"wait for evidence","assurance":3,"human":"operator"}}]}`)
+		} else {
+			io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","closed_at":null}]}`)
+		}
+	}))
+	defer desk.Close()
 	script(t, bin, "t3", `
 case "$2" in
   list)
@@ -127,6 +134,9 @@ ack_timeout = "2s"
 [channel.questions]
 driver = "anx"
 home = "*"
+[channel.questions.options]
+workspace = "test"
+base_url = "`+desk.URL+`"
 [channel.threads]
 driver = "t3"
 home = "*"
@@ -298,8 +308,8 @@ chain = ["review"]
 	anx.Kind = "question"
 	question := parse[types.Escalation](t, command(0, encode(t, anx), "submit"))
 	wait(question.ID, types.StateDelivered)
-	if details := awaitFile(t, filepath.Join(dir, "anx-packet")); details != "acdm delivery_id: "+question.ID+":delivery:0" {
-		t.Fatal("expected only the delivery marker in ANX details")
+	if details := awaitFile(t, filepath.Join(dir, "anx-packet")); details != question.ID+":delivery:0" {
+		t.Fatal("expected the delivery ID as Desk key")
 	}
 	write(t, filepath.Join(dir, "anx-answer"), "")
 	if got := wait(question.ID, types.StateClosed); got.Closed.Surface != "questions" || got.Closed.Text != "wait for evidence" {
