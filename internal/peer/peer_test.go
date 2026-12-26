@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -893,5 +894,134 @@ func TestRemoteANXHomeClampsHumanWindow(t *testing.T) {
 	surface.mu.Unlock()
 	if outgoing.HumanBy == nil || outgoing.HumanBy.Before(clock.Now().Add(24*time.Hour)) {
 		t.Fatalf("HumanBy = %v, want >= now+24h", outgoing.HumanBy)
+	}
+}
+
+func TestHomeDispatchLockLocalDeliveryHandlesNilAndUnknownChannel(t *testing.T) {
+	var nilHome *HomeDispatch
+	nilHome.LockLocalDelivery("missing")()
+
+	h := NewHomeDispatch("home", map[string]config.ChannelConfig{}, nil, nil, nil)
+	h.LockLocalDelivery("unknown")()
+}
+
+func TestHomeDriverNoticeOnInboxDoesNotDuplicateAndOpenCountTimeoutIsTransient(t *testing.T) {
+	ctx := t.Context()
+	clock := fakeClock()
+	db := openStore(t, "home", clock)
+	inboxDir := filepath.Join(t.TempDir(), "inbox")
+	inboxCfg := config.ChannelConfig{
+		Home:    "home",
+		Driver:  "inbox",
+		Options: map[string]any{"dir": inboxDir, "_channel": "inbox", "packet_template": "Remote: {{.Envelope.Question}}"},
+	}
+	inboxDrv, err := driver.NewDriver(inboxCfg, driver.Dependencies{Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cappedErr := &errOpenCountDriver{err: fmt.Errorf("%w: timeout", types.ErrUncertain)}
+	cappedCfg := config.ChannelConfig{Home: "home", Driver: "exec", MaxOpen: 1}
+	home := NewHomeDispatch("home", map[string]config.ChannelConfig{
+		"inbox":  inboxCfg,
+		"capped": cappedCfg,
+	}, localDrivers{"inbox": inboxDrv, "capped": cappedErr}, db, clock)
+
+	peerCtx := context.WithValue(ctx, peerNameKey{}, "owner")
+	const notice = "Alert: undeliverable\ndetails"
+	if _, err := home.LocalDriver("inbox").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "rem-notice-1", EscalationID: "owner-1",
+		Envelope: types.Envelope{Project: "default", Question: "Ship?"},
+		Notice:   notice, Notification: true,
+		Options: inboxCfg.Options,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := driver.ReadInboxItems(inboxDir)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ReadInboxItems = %+v, %v", items, err)
+	}
+	if n := strings.Count(items[0].Packet, notice); n != 1 {
+		t.Fatalf("remote inbox notice appeared %d times:\n%s", n, items[0].Packet)
+	}
+	if !strings.Contains(items[0].Packet, "Remote: Ship?") {
+		t.Fatalf("remote inbox lost packet_template:\n%s", items[0].Packet)
+	}
+
+	_, err = home.LocalDriver("capped").Deliver(peerCtx, types.DeliverRequest{
+		DeliveryID: "rem-cap-1", EscalationID: "owner-2",
+		Envelope: types.Envelope{Project: "default", Question: "Ship?"},
+	})
+	if !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("remote OpenCount timeout = %v, want ErrTransient (not ErrUncertain)", err)
+	}
+}
+
+type errOpenCountDriver struct {
+	testDriver
+	err error
+}
+
+func (d *errOpenCountDriver) OpenCount(context.Context, types.OpenCountRequest) (types.OpenCountResponse, error) {
+	return types.OpenCountResponse{}, d.err
+}
+
+func TestHTTPPeerDriverReadOnlyTimeoutAndClientErrors(t *testing.T) {
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	pins := makePins(t, owner.Node, home.Node)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/open_count"):
+			writeError(w, http.StatusGatewayTimeout, "uncertain")
+		case strings.HasSuffix(r.URL.Path, "/find"):
+			writeError(w, http.StatusBadRequest, "invalid_json")
+		case strings.HasSuffix(r.URL.Path, "/deliver"):
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large")
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{})
+		}
+	}))
+	srv.TLS = pins.ServerTLS(home.identity)
+	srv.StartTLS()
+	defer srv.Close()
+
+	home.Address = srv.URL
+	client := makeClient(t, owner, pins, home.Node)
+	ch := config.ChannelConfig{Home: home.Name, AckTimeout: "1s"}
+	drv := NewHTTPPeerDriver(client, "remote", ch, nil)
+
+	if _, err := drv.OpenCount(t.Context(), types.OpenCountRequest{}); !errors.Is(err, types.ErrTransient) || errors.Is(err, types.ErrUncertain) {
+		t.Fatalf("OpenCount 504 = %v, want ErrTransient", err)
+	}
+	if _, err := drv.Find(t.Context(), types.FindRequest{DeliveryID: "d1"}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("Find 400 = %v, want ErrPermanent", err)
+	}
+	if _, err := drv.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d1", EscalationID: "e1"}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("Deliver 413 = %v, want ErrPermanent", err)
+	}
+}
+
+func TestAnswerRelayForwardCanceledContextDoesNotPenalizeBackoff(t *testing.T) {
+	owner, home := makeNode(t, "owner"), makeNode(t, "home")
+	owner.Address = closedAddress(t)
+	pins := makePins(t, owner.Node, home.Node)
+	client := makeClient(t, home, pins, owner.Node)
+	clock := fakeClock()
+	db := openStore(t, home.Name, clock)
+	relay := NewAnswerRelay(client, db, nil, clock)
+
+	ans := types.PendingAnswer{
+		DeliveryID: "d-cancel", OwnerNode: owner.Name, EscalationID: "e-cancel",
+		Choice: "approve", RecordedAt: clock.Now(),
+	}
+	if err := db.AddPendingAnswer(t.Context(), ans); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := relay.forward(canceled, ans.DeliveryID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("forward(canceled) = %v, want context.Canceled", err)
+	}
+	if _, penalized := relay.retries[ans.DeliveryID]; penalized {
+		t.Fatalf("canceled context populated retry backoff: %+v", relay.retries[ans.DeliveryID])
 	}
 }

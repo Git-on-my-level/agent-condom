@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Git-on-my-level/agent-condom/internal/cli"
@@ -38,5 +39,18 @@ func TestMCPServeRejectsUnsafeConfiguration(t *testing.T) {
 		if code != 2 || !strings.Contains(stderr, "required") {
 			t.Fatalf("mcp serve = %d, %q", code, stderr)
 		}
+	}
+}
+
+func TestMCPServeRejectsFIFOTokenWithoutBlocking(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "token.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	code, _, stderr := run(t, []string{
+		"mcp", "serve", "--origin", "https://acdm.example.com", "--token-file", fifo, "--listen", "127.0.0.1:0",
+	}, "", cli.Deps{Client: &fakeClient{}})
+	if code == 0 || !strings.Contains(stderr, "private regular file") {
+		t.Fatalf("mcp serve on FIFO = %d, %q", code, stderr)
 	}
 }

@@ -1,6 +1,8 @@
 package router
 
 import (
+	"slices"
+
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -42,7 +44,7 @@ func EscalationChain(rules []config.Route, envelope types.Envelope, judged types
 		return nil
 	}
 	if route := BypassRoute(rules, envelope); route != nil {
-		return route.Chain
+		return slices.Clone(route.Chain)
 	}
 	chain, _ := MatchRoute(rules, envelope, judged.Urgency)
 	return chain

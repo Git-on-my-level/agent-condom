@@ -2,6 +2,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,18 +25,58 @@ type CommandRunner func(ctx context.Context, argv []string, stdin io.Reader) ([]
 // RunCommand runs a command in a fresh process group. Canceling the context
 // kills the whole group, including subprocesses holding stdout open.
 func RunCommand(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf("%w: command argv is empty", types.ErrPermanent)
+	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin = stdin
+	var stdout bytes.Buffer
+	var stderr cappedBuffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return nil
-		}
-		return err
+		return killGroup(cmd.Process.Pid)
 	}
 	cmd.WaitDelay = time.Second
-	return cmd.Output()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	err := cmd.Wait()
+	_ = killGroup(cmd.Process.Pid)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		exitErr.Stderr = stderr.buf.Bytes()
+	}
+	return stdout.Bytes(), err
+}
+
+func killGroup(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
+
+const maxStderrBytes = 64 << 10
+
+type cappedBuffer struct {
+	buf bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if remain := maxStderrBytes - b.buf.Len(); remain > 0 {
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
 }
 
 type command struct {
@@ -86,6 +127,9 @@ func (d *ExecDriver) call(ctx context.Context, verb string, req, out any) error 
 	if err != nil {
 		switch {
 		case errors.Is(err, types.ErrUncertain):
+			if verb != "deliver" && verb != "withdraw" {
+				return fmt.Errorf("%w: exec %s timed out", types.ErrTransient, verb)
+			}
 			return err
 		case exitCode(err) == 10:
 			return fmt.Errorf("%w: exec %s exited 10", types.ErrTransient, verb)

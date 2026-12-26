@@ -98,11 +98,9 @@ func NewHandler(service Service) http.Handler {
 	mux.HandleFunc("GET /v1/escalations/{id}", h.get)
 	mux.HandleFunc("POST /v1/escalations/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
 		var req WithdrawRequest
-		if r.ContentLength != 0 {
-			if err := decode(w, r, &req); err != nil {
-				respond(w, 0, nil, err)
-				return
-			}
+		if err := decodeBody(w, r, &req, true); err != nil {
+			respond(w, 0, nil, err)
+			return
 		}
 		err := service.Withdraw(r.Context(), r.PathValue("id"), req.Reason)
 		respond(w, http.StatusOK, Health{OK: true}, err)
@@ -281,9 +279,19 @@ func action(run func(context.Context, string) error) http.HandlerFunc {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeBody(w, r, dst, false)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) error {
+	if allowEmpty && r.Body == nil {
+		return nil
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, types.MaxEnvelopeBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return nil
+		}
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {

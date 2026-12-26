@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
@@ -49,7 +50,8 @@ func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload
 		return false, errors.New("missing callback spec")
 	}
 	if spec.Type == "multica" {
-		return true, driver.NotifyMultica(ctx, payload)
+		err := driver.NotifyMultica(ctx, payload)
+		return err != nil && !errors.Is(err, types.ErrPermanent), err
 	}
 	argv, env := spec.Argv, spec.Env
 	if spec.Preset != "" {
@@ -75,6 +77,8 @@ func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload
 	callCtx, cancel := context.WithTimeout(ctx, e.opts.CallbackTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(callCtx, argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(append(body, '\n'))
 	keys := make([]string, 0, len(env))
@@ -86,7 +90,10 @@ func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload
 	for _, key := range keys {
 		cmd.Env = append(cmd.Env, key+"="+env[key])
 	}
-	err = cmd.Run()
+	if err = cmd.Start(); err == nil {
+		err = cmd.Wait()
+		_ = killProcessGroup(cmd.Process)
+	}
 	if err == nil {
 		return false, nil
 	}
@@ -151,7 +158,7 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 			var sample types.Escalation
 			var dailyLimit bool
 			causes := map[string]int{}
-			for i, escID := range a.ObjectIDs {
+			for _, escID := range a.ObjectIDs {
 				if e.opts.Config.Channels[ch].Driver == "anx" {
 					switch e.deferredBy[escID] {
 					case "max_open":
@@ -168,7 +175,7 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 					subjects = append(subjects, escID)
 					continue
 				}
-				if i == 0 {
+				if sample.ID == "" {
 					sample = item
 				}
 				if item.Envelope.Subject != nil && item.Envelope.Subject.Key != "" {

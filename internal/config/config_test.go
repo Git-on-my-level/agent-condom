@@ -236,6 +236,9 @@ func TestValidate(t *testing.T) {
 		{"shadow audit rate above one", func(c *config.Config) {
 			c.Judge.ShadowAuditRate = 1.5
 		}, "judge.shadow_audit_rate"},
+		{"shadow audit cmd with empty executable", func(c *config.Config) {
+			c.Judge.ShadowAuditCmd = []string{""}
+		}, "judge.shadow_audit_cmd"},
 		{"invalid project prerequisite regex", func(c *config.Config) {
 			p := c.Projects["project-alpha"]
 			p.Prereqs = map[string]config.PrereqConfig{"summary": {TextRegex: "("}}

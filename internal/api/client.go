@@ -37,7 +37,7 @@ func NewClient(address string) (*Client, error) {
 // anything else must be an HTTPS proxy that controls access.
 func NewURLClient(raw string) (*Client, error) {
 	target, err := url.Parse(raw)
-	if err != nil || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
+	if err != nil || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" {
 		return nil, errors.New("node URL must be http://127.0.0.1:PORT or https://HOST, without credentials or a query")
 	}
 	switch target.Scheme {

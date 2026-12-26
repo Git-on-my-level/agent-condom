@@ -125,6 +125,9 @@ func validateJudgeHooks(judge JudgeConfig) error {
 	if r := judge.ShadowAuditRate; r < 0 || r > 1 || r != r {
 		return fmt.Errorf("judge.shadow_audit_rate: %v is outside 0 to 1", r)
 	}
+	if len(judge.ShadowAuditCmd) > 0 && judge.ShadowAuditCmd[0] == "" {
+		return fmt.Errorf("judge.shadow_audit_cmd: a command is required")
+	}
 	return nil
 }
 

@@ -294,3 +294,17 @@ func TestSystemdWordEscapes(t *testing.T) {
 		t.Fatalf("spaced = %q", got)
 	}
 }
+
+func TestSystemdUnitEscapesSingleQuotesAndNewlines(t *testing.T) {
+	quotedDir := "/tmp/node's dir"
+	out := string(systemdUnitText("/opt/acdm/bin/acdm", quotedDir, "/usr/bin:/opt/it's/bin\nExecStart=/bin/evil\r"))
+	if !strings.Contains(out, `WorkingDirectory="`+quotedDir+`"`) {
+		t.Fatalf("single-quoted WorkingDirectory was not double-quoted:\n%s", out)
+	}
+	if strings.Contains(out, "\nExecStart=/bin/evil") {
+		t.Fatalf("newline in PATH injected a systemd directive:\n%s", out)
+	}
+	if !strings.Contains(out, `Environment="PATH=/usr/bin:/opt/it's/bin\nExecStart=/bin/evil\r"`) {
+		t.Fatalf("PATH was not quoted and escaped:\n%s", out)
+	}
+}

@@ -191,10 +191,10 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 	e := payload.Escalation
 	id := multicaID(e.Envelope)
 	if id == "" {
-		return errors.New("multica callback requires a Multica issue reference")
+		return fmt.Errorf("%w: multica callback requires a Multica issue reference", types.ErrPermanent)
 	}
 	if e.Closed == nil {
-		return errors.New("multica callback requires a closed escalation")
+		return fmt.Errorf("%w: multica callback requires a closed escalation", types.ErrPermanent)
 	}
 	cmd := newCommand([]string{"multica"}, nil, 10*time.Second)
 	issue, err := readIssue(ctx, cmd, id)
@@ -210,6 +210,7 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 		answer = strings.TrimSpace(e.Closed.Choice + "\n" + answer)
 	}
 	body := prefix + cmp.Or(e.Closed.By, "The reviewer") + " decided in ANX\n\n" + answer
-	_, err = cmd.run(ctx, strings.NewReader(body), "issue", "comment", "add", id, "--content-stdin", "--idempotency-key", e.Closed.DeliveryID)
+	key := cmp.Or(e.Closed.DeliveryID, payload.CallbackID)
+	_, err = cmd.run(ctx, strings.NewReader(body), "issue", "comment", "add", id, "--content-stdin", "--idempotency-key", key)
 	return err
 }

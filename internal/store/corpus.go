@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -51,6 +52,9 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 		return err
 	}
 	j := e.Judged
+	if j == nil {
+		return fmt.Errorf("escalation %s has no judgment", id)
+	}
 	entry := types.CorpusEntry{
 		Guard: j.Override(), Envelope: e.Envelope, JudgeRaw: j.JudgeRaw, Decision: j.Outcome, Classes: j.Classes,
 		ClassesRemoved: j.ClassesRemoved, Urgency: j.Urgency, Missing: j.Missing,
@@ -75,7 +79,7 @@ func (s *Store) appendJudgment(ctx context.Context, id string, at time.Time, off
 	if err != nil {
 		return err
 	}
-	if stat.Size() < offset.Int64 {
+	if offset.Valid && (offset.Int64 < 0 || stat.Size() < offset.Int64) {
 		return errors.New("corpus truncated before reserved offset")
 	}
 	if !offset.Valid {

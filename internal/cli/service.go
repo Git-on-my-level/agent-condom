@@ -172,10 +172,10 @@ func systemdUnitText(bin, nodeDir, pathEnv string) []byte {
 // values with whitespace or quotes are wrapped in double quotes.
 func systemdWord(value string) string {
 	value = strings.ReplaceAll(value, "%", "%%")
-	if !strings.ContainsAny(value, " \t\"\\") {
+	if !strings.ContainsAny(value, " \t'\"\\\n\r") {
 		return value
 	}
-	value = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)
+	value = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`).Replace(value)
 	return `"` + value + `"`
 }
 

@@ -78,6 +78,9 @@ func (r *Router) PollAll(ctx context.Context, deliveries []types.Delivery) (map[
 			continue
 		}
 		for _, del := range deliveries {
+			if ctx.Err() != nil {
+				break
+			}
 			if del.Channel != channel || del.Status != types.DeliveryDelivered || len(byHandle[del.Handle]) != 1 {
 				continue
 			}
