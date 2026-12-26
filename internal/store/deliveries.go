@@ -252,10 +252,3 @@ func (s *Store) MarkDeliveryWithdrawn(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, `UPDATE deliveries SET status='withdrawn',next_retry_at=NULL,updated_at=?
 		WHERE delivery_id=?`, stamp(s.clock.Now()), id))
 }
-
-// DeleteDelivery removes an inactive attempt. Active attempts are retained so
-// answer verification and cleanup can still use their identity.
-func (s *Store) DeleteDelivery(ctx context.Context, id string) error {
-	return requireRow(s.db.ExecContext(ctx, `DELETE FROM deliveries WHERE delivery_id=?
-		AND status IN ('failed','rejected','withdrawn')`, id))
-}

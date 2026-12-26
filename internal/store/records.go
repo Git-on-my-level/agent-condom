@@ -147,7 +147,3 @@ func (s *Store) MarkAnswerForwarded(ctx context.Context, deliveryID string) erro
 	return requireRow(s.db.ExecContext(ctx, `UPDATE pending_answers SET forwarded_at=coalesce(forwarded_at,?)
 		WHERE delivery_id=?`, stamp(s.clock.Now()), deliveryID))
 }
-
-func (s *Store) DeletePendingAnswer(ctx context.Context, deliveryID string) error {
-	return requireRow(s.db.ExecContext(ctx, "DELETE FROM pending_answers WHERE delivery_id=?", deliveryID))
-}

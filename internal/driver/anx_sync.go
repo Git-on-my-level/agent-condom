@@ -190,6 +190,12 @@ func (d *ANXDriver) Reconcile(ctx context.Context, delivery types.Delivery, e ty
 func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 	e := payload.Escalation
 	id := multicaID(e.Envelope)
+	if id == "" {
+		return errors.New("multica callback requires a Multica issue reference")
+	}
+	if e.Closed == nil {
+		return errors.New("multica callback requires a closed escalation")
+	}
 	cmd := newCommand([]string{"multica"}, nil, 10*time.Second)
 	issue, err := readIssue(ctx, cmd, id)
 	if err != nil {

@@ -42,14 +42,15 @@ func verifyAutoAnswer(ctx context.Context, v *config.VerifyConfig, e types.Envel
 	if err == nil {
 		err = json.Unmarshal([]byte(strings.TrimSpace(out)), &result)
 	}
+	if err != nil {
+		j.JudgeError = strings.TrimPrefix(j.JudgeError+"; verify_auto_answer: "+err.Error(), "; ")
+	}
 	switch {
 	case err != nil && v.FailClosed:
 		j.Outcome = types.OutcomeEscalate
 		j.Guard = "verify_auto_answer failed closed"
-		j.JudgeError = strings.TrimSpace(j.JudgeError + "; verify_auto_answer: " + err.Error())
 	case err != nil:
 		log.Printf("acdm: verify_auto_answer failed open: %v", err)
-		j.JudgeError = strings.TrimPrefix(j.JudgeError+"; verify_auto_answer: "+err.Error(), "; ")
 	case result.Escalate:
 		j.Outcome = types.OutcomeEscalate
 		reason := strings.TrimSpace(result.Reason)

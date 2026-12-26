@@ -12,7 +12,7 @@ import (
 // open escalation count, so the local path must pass it through.
 func TestLocalDeliveryPropagatesNotificationFlag(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
-	r, _, _ := makeRouter(map[string]config.ChannelConfig{"first": {Home: "*"}}, map[string]types.Driver{"first": d}, nil, nil)
+	r, _, _ := makeLocalRouter(map[string]config.ChannelConfig{"first": {Home: "*"}}, map[string]types.Driver{"first": d})
 	req := types.DeliverRequest{DeliveryID: "alert-1", EscalationID: "esc-1",
 		Envelope: types.Envelope{IdempotencyKey: "k", Project: "default", Question: "q"}}
 	if _, err := r.Notify(context.Background(), "first", req, "Alert: breaker"); err != nil {
