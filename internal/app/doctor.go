@@ -58,7 +58,7 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 	if network != nil {
 		defer network.client.CloseIdleConnections()
 		add("peer.identity", "loaded peer identity and configured pins", nil)
-		monitor := peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, r.clock(), nil)
+		monitor := peer.NewPeerMonitor(network.client, network.hash, r.clock(), nil)
 		if err := monitor.Check(ctx); err != nil {
 			return nil, err
 		}
@@ -135,7 +135,7 @@ func (r Runtime) FleetStatus(ctx context.Context, node *config.NodeConfig, cfg *
 		return results, err
 	}
 	defer network.client.CloseIdleConnections()
-	monitor := peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, r.clock(), nil)
+	monitor := peer.NewPeerMonitor(network.client, network.hash, r.clock(), nil)
 	for _, remote := range monitor.FleetStatus(ctx) {
 		if remote.Unreachable {
 			results = append(results, cli.FleetNode{

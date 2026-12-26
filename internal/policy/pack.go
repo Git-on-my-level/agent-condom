@@ -70,7 +70,6 @@ type compiledClass struct {
 type Policy struct {
 	classes       []compiledClass
 	enabled       map[string]bool
-	prereqs       map[string]prerequisite
 	thresholds    []MoneyThreshold
 	window        time.Duration
 	p0, hold      *regexp.Regexp
@@ -227,9 +226,9 @@ func applyLimits(d *config.Detector, recurring, once *float64) {
 func compile(def packDefinition, order []string, project config.ProjectConfig) (Policy, error) {
 	p := Policy{
 		enabled:       make(map[string]bool, len(order)),
-		prereqs:       make(map[string]prerequisite, len(def.Prereqs)),
 		blockingKinds: def.Signals.BlockingKinds,
 	}
+	prereqs := make(map[string]prerequisite, len(def.Prereqs))
 	minutes := project.BlockingWindowMin
 	if minutes == 0 {
 		minutes = def.BlockingWindowMin
@@ -257,7 +256,7 @@ func compile(def packDefinition, order []string, project config.ProjectConfig) (
 		if err != nil {
 			return Policy{}, fmt.Errorf("prereq.%s: %w", name, err)
 		}
-		p.prereqs[name] = prereq
+		prereqs[name] = prereq
 	}
 	for _, name := range order {
 		class := def.Classes[name]
@@ -266,7 +265,7 @@ func compile(def packDefinition, order []string, project config.ProjectConfig) (
 		}
 		compiled := compiledClass{Class: Class{Name: name, Description: class.Description}}
 		for _, required := range class.Requires {
-			prereq, exists := p.prereqs[required]
+			prereq, exists := prereqs[required]
 			if !exists {
 				// Prerequisites are advisory; one retired from a pack (such
 				// as swe-ops' recommendation or renders) is a no-op.

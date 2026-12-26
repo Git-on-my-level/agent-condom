@@ -55,7 +55,6 @@ func (t t3Thread) owns(url string) bool {
 }
 
 type t3Detail struct {
-	Thread   t3Thread
 	Messages []struct{ Role, Text string }
 }
 

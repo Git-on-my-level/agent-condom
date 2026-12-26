@@ -39,15 +39,6 @@ func ListenLocal(address string) (net.Listener, error) {
 	return net.Listen("tcp4", address)
 }
 
-// Serve binds only to IPv4 loopback and shuts down when ctx is canceled.
-func Serve(ctx context.Context, address string, service Service) error {
-	listener, err := ListenLocal(address)
-	if err != nil {
-		return err
-	}
-	return ServeListener(ctx, listener, service)
-}
-
 // ServeListener takes ownership of a listener created by ListenLocal.
 func ServeListener(ctx context.Context, listener net.Listener, service Service) error {
 	if _, err := localAddress(listener.Addr().String()); err != nil {

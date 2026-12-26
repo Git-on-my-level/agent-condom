@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -28,28 +27,23 @@ type HealthState struct {
 }
 
 type PeerMonitor struct {
-	client   *Client
-	hash     string
-	clock    types.Clock
-	started  time.Time
-	timeouts map[string]time.Duration
-	alerts   AlertStore
-	checkMu  sync.Mutex
-	mu       sync.RWMutex
-	health   map[string]HealthState
+	client  *Client
+	hash    string
+	clock   types.Clock
+	started time.Time
+	alerts  AlertStore
+	checkMu sync.Mutex
+	mu      sync.RWMutex
+	health  map[string]HealthState
 }
 
-func NewPeerMonitor(client *Client, configHash string, channels map[string]config.ChannelConfig, clock types.Clock, alerts AlertStore) *PeerMonitor {
+func NewPeerMonitor(client *Client, configHash string, clock types.Clock, alerts AlertStore) *PeerMonitor {
 	if clock == nil {
 		clock = types.RealClock{}
 	}
-	timeouts := make(map[string]time.Duration)
-	for _, ch := range channels {
-		timeouts[ch.Home] = max(timeouts[ch.Home], ackTimeout(ch))
-	}
 	return &PeerMonitor{
 		client: client, hash: configHash, clock: clock, alerts: alerts, started: clock.Now(),
-		timeouts: timeouts, health: make(map[string]HealthState),
+		health: make(map[string]HealthState),
 	}
 }
 
@@ -57,12 +51,6 @@ func (m *PeerMonitor) Health(node string) HealthState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.health[node]
-}
-
-// Deaf implements the router's home-level health check. It waits for every
-// channel on the home to time out; individual proxies use their own timeout.
-func (m *PeerMonitor) Deaf(home string) bool {
-	return m.IsDeaf(home, m.timeouts[home])
 }
 
 // IsDeaf uses the channel's own timeout. Unchecked peers get one timeout

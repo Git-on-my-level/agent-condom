@@ -1,7 +1,6 @@
 package router
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,123 +10,6 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
-
-// Tick resumes recovery and retries and drains deferred queues in priority
-// order. The owner should apply the returned results, even if another item
-// encountered an error. This method starts no background workers.
-func (r *Router) Tick(ctx context.Context) ([]Result, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := r.clock.Now()
-	work, err := r.store.Ready(ctx, now)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortStableFunc(work, compareWork)
-	var results []Result
-	var failures []error
-	for _, item := range work {
-		if err := ctx.Err(); err != nil {
-			return results, errors.Join(append(failures, err)...)
-		}
-		if item.Delivery.NextRetryAt != nil && now.Before(*item.Delivery.NextRetryAt) {
-			continue
-		}
-		result, err := r.route(ctx, item)
-		results = append(results, result)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("route %s: %w", item.Escalation.ID, err))
-		}
-	}
-	waiting, err := r.store.Ready(ctx, r.clock.Now())
-	if err == nil {
-		err = r.breakers(ctx, waiting)
-	}
-	return results, errors.Join(append(failures, err)...)
-}
-
-func compareWork(a, b Work) int {
-	priority := func(w Work) int {
-		if w.Escalation.Envelope.P0 || w.SkipJudge {
-			return 0
-		}
-		return 1
-	}
-	if order := cmp.Compare(priority(a), priority(b)); order != 0 {
-		return order
-	}
-	ad, bd := a.Escalation.Envelope.Deadline, b.Escalation.Envelope.Deadline
-	switch {
-	case ad != nil && bd == nil:
-		return -1
-	case ad == nil && bd != nil:
-		return 1
-	case ad != nil && bd != nil:
-		if order := ad.Compare(*bd); order != 0 {
-			return order
-		}
-	}
-	if order := a.Escalation.CreatedAt.Compare(b.Escalation.CreatedAt); order != 0 {
-		return order
-	}
-	return cmp.Compare(a.Escalation.ID, b.Escalation.ID)
-}
-
-func (r *Router) breakers(ctx context.Context, work []Work) error {
-	if r.alert == nil {
-		return nil
-	}
-	waiting := make(map[string][]string)
-	for _, item := range work {
-		if item.Delivery.Status != types.DeliveryDeferred {
-			continue
-		}
-		subject := subjectKey(item.Escalation.Envelope)
-		if subject == "" {
-			subject = item.Escalation.ID
-		}
-		waiting[item.Delivery.Channel] = append(waiting[item.Delivery.Channel], subject)
-	}
-	for channel := range r.alerted {
-		if len(waiting[channel]) == 0 {
-			delete(r.alerted, channel)
-		}
-	}
-	hours := r.cfg.Alerts.RepeatH
-	if hours <= 0 {
-		hours = 6
-	}
-	repeat := time.Duration(hours) * time.Hour
-	var failures []error
-	for channel, subjects := range waiting {
-		now := r.clock.Now()
-		if last, ok := r.alerted[channel]; ok && now.Sub(last) < repeat {
-			continue
-		}
-		slices.Sort(subjects)
-		if err := r.alert(ctx, Breaker{Channel: channel, Subjects: slices.Compact(subjects)}); err != nil {
-			failures = append(failures, fmt.Errorf("alert for %s: %w", channel, err))
-		} else {
-			r.alerted[channel] = now
-		}
-	}
-	return errors.Join(failures...)
-}
-
-// WithdrawDelivery withdraws one live handle. If two escalations share a
-// handle, the caller should withhold this operation while the other is live.
-func (r *Router) WithdrawDelivery(ctx context.Context, delivery types.Delivery, reason string) error {
-	if delivery.Status != types.DeliveryDelivered || delivery.Handle == "" {
-		return nil
-	}
-	d := r.drivers[delivery.Channel]
-	if d == nil {
-		return fmt.Errorf("no driver for channel %q", delivery.Channel)
-	}
-	return d.Withdraw(ctx, types.WithdrawRequest{
-		Handle: delivery.Handle, Reason: reason, Options: r.cfg.Channels[delivery.Channel].Options,
-	})
-}
 
 // PollAll groups live handles by channel and returns results keyed by
 // delivery ID. The owner validates and applies each result. Results from

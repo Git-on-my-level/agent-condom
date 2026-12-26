@@ -3,12 +3,18 @@ package peer
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,12 +38,41 @@ type testNode struct {
 	identity tls.Certificate
 }
 
-func makeNode(t *testing.T, name string) testNode {
+func generateTestIdentity(t *testing.T, name string) (certPEM, keyPEM []byte, identity tls.Certificate) {
 	t.Helper()
-	identity, err := LoadOrCreateIdentity(t.TempDir(), name)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: name},
+		NotBefore:    now.Add(-5 * time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	identity, err = tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certPEM, keyPEM, identity
+}
+
+func makeNode(t *testing.T, name string) testNode {
+	t.Helper()
+	_, _, identity := generateTestIdentity(t, name)
 	return testNode{
 		Node:     config.Node{Name: name, PublicKey: EncodePublicKey(identity.Leaf.PublicKey.(ed25519.PublicKey))},
 		identity: identity,
@@ -147,43 +182,38 @@ func openStore(t *testing.T, name string, clock types.Clock) *store.Store {
 	return db
 }
 
-func TestPersistentIdentity(t *testing.T) {
+func TestLoadIdentityAndParsePublicKey(t *testing.T) {
 	dir := t.TempDir()
-	var group sync.WaitGroup
-	keys := make([]string, 4)
-	for i := range keys {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			cert, err := LoadOrCreateIdentity(dir, "home")
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			keys[i] = EncodePublicKey(cert.Leaf.PublicKey.(ed25519.PublicKey))
-		}()
-	}
-	group.Wait()
-	for _, key := range keys {
-		if key != keys[0] || key == "" {
-			t.Fatalf("concurrent initialization produced different keys: %v", keys)
-		}
-	}
-	if info, err := os.Stat(filepath.Join(dir, "node.key")); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("node.key mode: %v, %v", info, err)
-	}
-	if err := os.Remove(filepath.Join(dir, "node.crt")); err != nil {
+	certPEM, keyPEM, want := generateTestIdentity(t, "home")
+	keyPath := filepath.Join(dir, "node.key")
+	if err := os.WriteFile(filepath.Join(dir, "node.crt"), certPEM, 0644); err != nil {
 		t.Fatal(err)
 	}
-	cert, err := LoadOrCreateIdentity(dir, "home")
+	if err := os.WriteFile(keyPath, keyPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadIdentity(dir); err == nil {
+		t.Fatal("accepted world-readable node.key")
+	}
+	if err := os.Chmod(keyPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadIdentity(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := ParsePublicKey(keys[0])
-	if err != nil || !key.Equal(cert.Leaf.PublicKey) {
-		t.Fatalf("certificate recovery changed the pin: %v", err)
+	pub := want.Leaf.PublicKey.(ed25519.PublicKey)
+	if !pub.Equal(got.Leaf.PublicKey) {
+		t.Fatal("loaded identity key mismatch")
 	}
-	for _, invalid := range []string{"", "rsa:AAAA", "ed25519:AAAA", keys[0] + "!"} {
+	pin := EncodePublicKey(pub)
+	if parsed, err := ParsePublicKey(pin); err != nil || !parsed.Equal(pub) {
+		t.Fatalf("ParsePublicKey(base64) = %v, %v", parsed, err)
+	}
+	if parsed, err := ParsePublicKey(hex.EncodeToString(pub)); err != nil || !parsed.Equal(pub) {
+		t.Fatalf("ParsePublicKey(hex) = %v, %v", parsed, err)
+	}
+	for _, invalid := range []string{"", "rsa:AAAA", "ed25519:AAAA", pin + "!"} {
 		if _, err := ParsePublicKey(invalid); err == nil {
 			t.Fatalf("accepted invalid pin %q", invalid)
 		}
@@ -437,7 +467,7 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 		publications = append(publications, alert)
 		return nil
 	})
-	monitor := NewPeerMonitor(client, "new", nil, clock, peerAlerts)
+	monitor := NewPeerMonitor(client, "new", clock, peerAlerts)
 	if err := monitor.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +481,7 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 	if monitor.IsDeaf(home.Name, 10*time.Second) {
 		t.Fatal("a successful health probe expired before the next scheduled probe")
 	}
-	aligned := NewPeerMonitor(client, "old", nil, clock, db)
+	aligned := NewPeerMonitor(client, "old", clock, db)
 	if err := aligned.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +569,7 @@ func TestDeafPeerAllowsZeroPeerRouting(t *testing.T) {
 	clock := fakeClock()
 	db := openStore(t, owner.Name, clock)
 	remote := config.ChannelConfig{Home: home.Name, AckTimeout: "10s"}
-	monitor := NewPeerMonitor(client, "hash", map[string]config.ChannelConfig{"remote": remote}, clock, db)
+	monitor := NewPeerMonitor(client, "hash", clock, db)
 	driver := NewHTTPPeerDriver(client, "remote", remote, monitor)
 	if err := monitor.Check(ctx); err != nil {
 		t.Fatal(err)
@@ -551,8 +581,8 @@ func TestDeafPeerAllowsZeroPeerRouting(t *testing.T) {
 		t.Fatalf("connection error mapping: %v", err)
 	}
 	clock.Advance(10 * time.Second)
-	if !monitor.Deaf(home.Name) {
-		t.Fatal("router health did not report a deaf peer")
+	if !driver.Deaf() {
+		t.Fatal("peer driver did not report a deaf peer")
 	}
 	if _, err := driver.Deliver(ctx, types.DeliverRequest{}); !errors.Is(err, types.ErrPermanent) {
 		t.Fatalf("deaf peer did not skip: %v", err)
@@ -808,7 +838,7 @@ func TestFleetStatusFanout(t *testing.T) {
 	}))
 	home.Address, stalled.Address = live.URL, slow.URL
 	client := makeClient(t, owner, pins, home.Node, stalled.Node)
-	monitor := NewPeerMonitor(client, "hash", nil, clock, nil)
+	monitor := NewPeerMonitor(client, "hash", clock, nil)
 	status := monitor.FleetStatus(t.Context())
 	if len(status) != 2 || status[0].Node != home.Name || status[0].Unreachable || status[0].Status == nil ||
 		!reflect.DeepEqual(status[1], FleetNodeStatus{Node: stalled.Name, Unreachable: true}) {

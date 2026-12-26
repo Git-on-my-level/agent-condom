@@ -2,8 +2,7 @@ package router
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -12,63 +11,52 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-type memoryStore struct {
-	saved map[string]Work
+type localMemoryStore struct {
+	handles map[string]string
+	sent    map[string][]time.Time
+	inUse   map[string]bool
 }
 
-func (s *memoryStore) Save(_ context.Context, work Work) error {
-	s.saved[work.Delivery.DeliveryID] = work
-	return nil
-}
-
-func (s *memoryStore) Ready(_ context.Context, now time.Time) ([]Work, error) {
-	var out []Work
-	for _, item := range s.saved {
-		d := item.Delivery
-		if d.Status == types.DeliveryDeferred || ((d.Status == types.DeliveryPending || d.Status == types.DeliveryUncertain) &&
-			(d.NextRetryAt == nil || !now.Before(*d.NextRetryAt))) {
-			out = append(out, item)
-		}
+func newLocalMemoryStore() *localMemoryStore {
+	return &localMemoryStore{
+		handles: make(map[string]string),
+		sent:    make(map[string][]time.Time),
+		inUse:   make(map[string]bool),
 	}
-	return out, nil
 }
 
-func (s *memoryStore) ActiveHandle(_ context.Context, channel, key string) (string, error) {
-	for _, item := range s.saved {
-		if item.Delivery.Status == types.DeliveryDelivered && item.Delivery.Channel == channel &&
-			subjectKey(item.Escalation.Envelope) == key {
-			return item.Delivery.Handle, nil
-		}
-	}
-	return "", nil
+func (s *localMemoryStore) GetEscalation(context.Context, string) (types.Escalation, error) {
+	return types.Escalation{}, nil
 }
 
-func (s *memoryStore) SentSince(_ context.Context, channel string, cutoff time.Time, exclude string) (int, error) {
+func (s *localMemoryStore) ActiveHandle(_ context.Context, channel, key string) (string, error) {
+	return s.handles[channel+"\x00"+key], nil
+}
+
+func (s *localMemoryStore) SentSince(_ context.Context, channel string, cutoff time.Time, _ string) (int, error) {
 	n := 0
-	for id, item := range s.saved {
-		if d := item.Delivery; id != exclude && d.Channel == channel && d.UpdatedAt.After(cutoff) &&
-			(d.Status == types.DeliveryDelivered || d.Status == types.DeliveryWithdrawn) {
+	for _, at := range s.sent[channel] {
+		if !at.Before(cutoff) {
 			n++
 		}
 	}
 	return n, nil
 }
 
+func (s *localMemoryStore) HandleInUse(_ context.Context, channel, handle, _ string) (bool, error) {
+	return s.inUse[channel+"\x00"+handle], nil
+}
+
 type fakeDriver struct {
 	open      map[string]bool
-	deliver   func(types.DeliverRequest) (types.DeliverResponse, error)
 	find      func(types.FindRequest) (types.FindResponse, error)
 	poll      func(types.PollRequest) types.PollResponse
 	withdrawn []types.WithdrawRequest
 	requests  []types.DeliverRequest
-	finds     int
 }
 
 func (d *fakeDriver) Deliver(_ context.Context, req types.DeliverRequest) (types.DeliverResponse, error) {
 	d.requests = append(d.requests, req)
-	if d.deliver != nil {
-		return d.deliver(req)
-	}
 	handle := req.ExistingHandle
 	if handle == "" {
 		handle = "handle-" + req.DeliveryID
@@ -78,7 +66,6 @@ func (d *fakeDriver) Deliver(_ context.Context, req types.DeliverRequest) (types
 }
 
 func (d *fakeDriver) Find(_ context.Context, req types.FindRequest) (types.FindResponse, error) {
-	d.finds++
 	if d.find != nil {
 		return d.find(req)
 	}
@@ -110,41 +97,13 @@ func (d *fakeDriver) Poll(_ context.Context, req types.PollRequest) (types.PollR
 	return out, nil
 }
 
-type deafHome string
-
-func (h deafHome) Deaf(home string) bool { return string(h) == home }
-
-func makeRouter(channels map[string]config.ChannelConfig, drivers map[string]types.Driver, peer PeerHealth, alert AlertFunc) (*Router, *memoryStore, *types.FakeClock) {
-	store := &memoryStore{saved: make(map[string]Work)}
+func makeLocalRouter(channels map[string]config.ChannelConfig, drivers map[string]types.Driver) (*Router, *localMemoryStore, *types.FakeClock) {
+	store := newLocalMemoryStore()
 	clock := types.NewFakeClock(time.Unix(3600, 0))
 	cfg := &config.Config{Channels: channels, Projects: map[string]config.ProjectConfig{
 		"sample": {Routes: []config.Route{{Chain: []string{"first"}}}},
 	}}
-	return New("local", cfg, drivers, store, peer, clock, alert), store, clock
-}
-
-func newWork(id string, clock types.Clock) Work {
-	return Work{Escalation: types.Escalation{ID: id, CreatedAt: clock.Now(), Envelope: types.Envelope{
-		Project: "sample", Question: "Choose an action", Subject: &types.Subject{Key: id},
-	}}}
-}
-
-func routeOK(t *testing.T, r *Router, work Work, want types.DeliveryStatus) Result {
-	t.Helper()
-	got, err := r.Route(context.Background(), work)
-	if err != nil || got.Work.Delivery.Status != want {
-		t.Fatalf("Route %s = %s, %v, want %s", work.Escalation.ID, got.Work.Delivery.Status, err, want)
-	}
-	return got
-}
-
-func tickOK(t *testing.T, r *Router) []Result {
-	t.Helper()
-	res, err := r.Tick(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
+	return NewLocal("local", cfg, drivers, store, clock), store, clock
 }
 
 func TestMatchRouteUsesDeclarationOrderAndEffectiveKind(t *testing.T) {
@@ -166,136 +125,6 @@ func TestMatchRouteUsesDeclarationOrderAndEffectiveKind(t *testing.T) {
 	}
 }
 
-func TestBreakerRepeatsAndDrainsInPriorityOrder(t *testing.T) {
-	d := &fakeDriver{open: make(map[string]bool)}
-	var alerts []Breaker
-	r, _, clock := makeRouter(
-		map[string]config.ChannelConfig{"first": {MaxOpen: 5}}, map[string]types.Driver{"first": d}, nil,
-		func(_ context.Context, alert Breaker) error {
-			alerts = append(alerts, alert)
-			return nil
-		})
-	var first []types.Delivery
-	for i := 1; i <= 5; i++ {
-		result := routeOK(t, r, newWork(fmt.Sprint(i), clock), types.DeliveryDelivered)
-		first = append(first, result.Work.Delivery)
-	}
-	routeOK(t, r, newWork("six", clock), types.DeliveryDeferred)
-	if len(alerts) != 1 || !reflect.DeepEqual(alerts[0].Subjects, []string{"six"}) || len(d.requests) != 5 {
-		t.Fatalf("initial breaker alerts = %+v, sends = %d", alerts, len(d.requests))
-	}
-	urgent := newWork("seven", clock)
-	urgent.SkipJudge = true
-	urgent.Chain = []string{"first"}
-	routeOK(t, r, urgent, types.DeliveryDeferred)
-	p0 := newWork("eight", clock)
-	p0.Escalation.Envelope.P0 = true
-	routeOK(t, r, p0, types.DeliveryDelivered)
-
-	clock.Advance(6*time.Hour - time.Minute)
-	tickOK(t, r)
-	if len(alerts) != 1 {
-		t.Fatal("breaker fired early")
-	}
-	clock.Advance(time.Minute)
-	tickOK(t, r)
-	if len(alerts) != 2 || !reflect.DeepEqual(alerts[1].Subjects, []string{"seven", "six"}) {
-		t.Fatalf("repeat alerts: %+v", alerts)
-	}
-	for i := 0; i < 2; i++ {
-		if err := r.WithdrawDelivery(context.Background(), first[i], "Closed"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tickOK(t, r)
-	if len(d.requests) != 7 || d.requests[6].EscalationID != "seven" {
-		t.Fatalf("queue did not drain in priority order: sends = %d", len(d.requests))
-	}
-	if err := r.WithdrawDelivery(context.Background(), first[2], "Closed"); err != nil {
-		t.Fatal(err)
-	}
-	tickOK(t, r)
-	if len(d.requests) != 8 || d.requests[7].EscalationID != "six" {
-		t.Fatalf("6th request did not drain: sends = %d", len(d.requests))
-	}
-	clock.Advance(6 * time.Hour)
-	tickOK(t, r)
-	if len(alerts) != 2 || len(d.withdrawn) != 3 {
-		t.Fatalf("empty queue alerted or withdraw lost: %d alerts, %d withdrawals", len(alerts), len(d.withdrawn))
-	}
-}
-
-func TestTimeoutFindHitAndMiss(t *testing.T) {
-	for _, hit := range []bool{true, false} {
-		t.Run(fmt.Sprint(hit), func(t *testing.T) {
-			d := &fakeDriver{}
-			r, store, clock := makeRouter(nil, map[string]types.Driver{"first": d}, nil, nil)
-			d.deliver = func(req types.DeliverRequest) (types.DeliverResponse, error) {
-				sum := sha256.Sum256([]byte(req.AnswerToken))
-				checkpoint := store.saved[req.DeliveryID].Delivery
-				if req.AnswerToken == "" || fmt.Sprintf("%x", sum) != checkpoint.AnswerTokenHash ||
-					checkpoint.Status != types.DeliveryPending {
-					t.Fatalf("send preceded durable token checkpoint: %+v", checkpoint)
-				}
-				if len(d.requests) == 1 {
-					return types.DeliverResponse{}, types.ErrUncertain
-				}
-				return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: "retried"}, nil
-			}
-			d.find = func(req types.FindRequest) (types.FindResponse, error) {
-				if req.DeliveryID != "example:0" {
-					t.Errorf("Find delivery ID = %q", req.DeliveryID)
-				}
-				var out types.FindResponse
-				if hit {
-					handle := "created-before-timeout"
-					out.Handle = &handle
-				}
-				return out, nil
-			}
-			work := newWork("example", clock)
-			if hit {
-				result := routeOK(t, r, work, types.DeliveryDelivered)
-				if result.Work.Delivery.Handle != "created-before-timeout" || len(d.requests) != 1 || d.finds != 1 {
-					t.Fatalf("uncertain send was not recovered: %+v", result)
-				}
-				return
-			}
-			res := routeOK(t, r, work, types.DeliveryUncertain)
-			if res.Work.Delivery.NextRetryAt == nil || res.Work.Delivery.NextRetryAt.Sub(clock.Now()) != 10*time.Minute {
-				t.Fatalf("retry not scheduled for ten minutes: %+v", res)
-			}
-			clock.Advance(10*time.Minute - time.Second)
-			tickOK(t, r)
-			if len(d.requests) != 1 {
-				t.Fatal("sent during uncertainty cooldown")
-			}
-			clock.Advance(time.Second)
-			resumed := tickOK(t, r)
-			if len(resumed) != 1 || resumed[0].Work.Delivery.Handle != "retried" || d.finds != 2 ||
-				len(d.requests) != 2 || d.requests[0].DeliveryID != d.requests[1].DeliveryID {
-				t.Fatalf("did not retry with the same delivery ID: %+v", resumed)
-			}
-		})
-	}
-}
-
-func TestSecondTimeoutAdvancesAfterFindMiss(t *testing.T) {
-	first := &fakeDriver{deliver: func(types.DeliverRequest) (types.DeliverResponse, error) {
-		return types.DeliverResponse{}, types.ErrUncertain
-	}}
-	last := &fakeDriver{open: make(map[string]bool)}
-	r, _, clock := makeRouter(nil, map[string]types.Driver{"first": first, "last": last}, nil, nil)
-	w := newWork("example", clock)
-	w.Chain = []string{"first", "last"}
-	routeOK(t, r, w, types.DeliveryUncertain)
-	clock.Advance(10 * time.Minute)
-	res := tickOK(t, r)
-	if len(res) != 1 || res[0].Work.Delivery.Channel != "last" || len(first.requests) != 2 || len(last.requests) != 1 {
-		t.Fatalf("second timeout did not advance: %+v", res)
-	}
-}
-
 type recoveringPollDriver struct {
 	fakeDriver
 	calls int
@@ -311,7 +140,7 @@ func (d *recoveringPollDriver) Poll(_ context.Context, req types.PollRequest) (t
 
 func TestPollFailureWaitsOnlyOnFailedChannel(t *testing.T) {
 	busy := &recoveringPollDriver{}
-	r, _, clock := makeRouter(nil, map[string]types.Driver{"busy": busy, "ok": &fakeDriver{open: map[string]bool{"b": true}}}, nil, nil)
+	r, _, clock := makeLocalRouter(nil, map[string]types.Driver{"busy": busy, "ok": &fakeDriver{open: map[string]bool{"b": true}}})
 	items := []types.Delivery{
 		{DeliveryID: "1", Channel: "busy", Handle: "a", Status: types.DeliveryDelivered},
 		{DeliveryID: "2", Channel: "ok", Handle: "b", Status: types.DeliveryDelivered},
@@ -333,13 +162,16 @@ func TestPollFailureWaitsOnlyOnFailedChannel(t *testing.T) {
 
 func TestSubjectDedupeAndPollAll(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
-	r, _, clock := makeRouter(nil, map[string]types.Driver{"first": d}, nil, nil)
-	first := routeOK(t, r, newWork("one", clock), types.DeliveryDelivered).Work.Delivery
-	secondWork := newWork("two", clock)
-	secondWork.Escalation.Envelope.Subject.Key = "one"
-	second := routeOK(t, r, secondWork, types.DeliveryDelivered).Work.Delivery
-	if first.Handle != second.Handle || len(d.open) != 1 || d.requests[1].ExistingHandle != first.Handle {
-		t.Fatalf("two handles created for one subject: %q, %q, %v", first.Handle, second.Handle, d.open)
+	r, store, _ := makeLocalRouter(map[string]config.ChannelConfig{"first": {Home: "*"}}, map[string]types.Driver{"first": d})
+	env := types.Envelope{Project: "sample", Question: "Choose an action", Subject: &types.Subject{Key: "one"}}
+	first, err := r.Deliver(context.Background(), "first", types.DeliverRequest{DeliveryID: "one:0", EscalationID: "one", Envelope: env}, "")
+	if err != nil || first.Status != types.DeliveryDelivered {
+		t.Fatalf("first deliver = %+v, %v", first, err)
+	}
+	store.handles["first\x00one"] = first.Handle
+	second, err := r.Deliver(context.Background(), "first", types.DeliverRequest{DeliveryID: "two:0", EscalationID: "two", Envelope: env}, "")
+	if err != nil || first.Handle != second.Handle || len(d.open) != 1 || d.requests[1].ExistingHandle != first.Handle {
+		t.Fatalf("two handles created for one subject: %+v, %+v, %v, %v", first, second, d.open, err)
 	}
 	d.poll = func(req types.PollRequest) types.PollResponse {
 		if !reflect.DeepEqual(req.Handles, []string{first.Handle}) {
@@ -347,63 +179,76 @@ func TestSubjectDedupeAndPollAll(t *testing.T) {
 		}
 		return types.PollResponse{Results: map[string]types.PollResult{first.Handle: {State: types.PollAnswered, Choice: "Proceed"}}}
 	}
-	polls, err := r.PollAll(context.Background(), []types.Delivery{first, second})
-	if err != nil || polls[first.DeliveryID].Choice != "Proceed" || polls[second.DeliveryID].Choice != "Proceed" {
+	polls, err := r.PollAll(context.Background(), []types.Delivery{
+		{DeliveryID: "one:0", Channel: "first", Handle: first.Handle, Status: types.DeliveryDelivered},
+		{DeliveryID: "two:0", Channel: "first", Handle: second.Handle, Status: types.DeliveryDelivered},
+	})
+	if err != nil || polls["one:0"].Choice != "Proceed" || polls["two:0"].Choice != "Proceed" {
 		t.Fatalf("PollAll = %+v, %v", polls, err)
 	}
 }
 
-func TestDailyCapAppliesToP0AndDrainsWhenHistoryExpires(t *testing.T) {
+func TestLocalAdmissionCapsAndUnavailableDriver(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
-	r, _, clock := makeRouter(map[string]config.ChannelConfig{"first": {MaxPer24H: 1}}, map[string]types.Driver{"first": d}, nil, nil)
-	routeOK(t, r, newWork("first", clock), types.DeliveryDelivered)
-	urgent := newWork("urgent", clock)
-	urgent.Escalation.Envelope.P0 = true
-	routeOK(t, r, urgent, types.DeliveryDeferred)
-	clock.Advance(24 * time.Hour)
-	tickOK(t, r)
-	if len(d.requests) != 2 {
-		t.Fatalf("daily cap did not drain, sends = %d", len(d.requests))
+	r, store, clock := makeLocalRouter(map[string]config.ChannelConfig{
+		"capped": {Home: "*", MaxOpen: 1, MaxPer24H: 2},
+	}, map[string]types.Driver{"capped": d})
+	ctx := context.Background()
+	req := types.DeliverRequest{
+		DeliveryID: "d1", EscalationID: "e1",
+		Envelope: types.Envelope{Project: "sample", Question: "First"},
 	}
-}
+	out, err := r.Deliver(ctx, "capped", req, "")
+	if err != nil || out.Status != types.DeliveryDelivered {
+		t.Fatalf("first deliver = %+v, %v", out, err)
+	}
+	store.sent["capped"] = append(store.sent["capped"], clock.Now())
 
-func TestDeafAndPermanentSkipTransientRetriesThenFallback(t *testing.T) {
-	failureDriver := func(err error) *fakeDriver {
-		return &fakeDriver{deliver: func(types.DeliverRequest) (types.DeliverResponse, error) {
-			return types.DeliverResponse{}, err
-		}}
+	// Second non-P0 ask defers on max_open; P0 bypasses max_open.
+	req2 := types.DeliverRequest{DeliveryID: "d2", EscalationID: "e2", Envelope: types.Envelope{Project: "sample", Question: "Second"}}
+	out, err = r.Deliver(ctx, "capped", req2, "")
+	if err != nil || out.Status != types.DeliveryDeferred || out.DeferredBy != "max_open" {
+		t.Fatalf("max_open deliver = %+v, %v", out, err)
 	}
-	deaf, permanent, transient := failureDriver(types.ErrTransient), failureDriver(types.ErrPermanent), failureDriver(types.ErrTransient)
-	last := &fakeDriver{open: make(map[string]bool)}
-	r, _, clock := makeRouter(map[string]config.ChannelConfig{"deaf": {Home: "offline"}},
-		map[string]types.Driver{"deaf": deaf, "reject": permanent, "retry": transient, "last": last},
-		deafHome("offline"), nil)
-	work := newWork("item", clock)
-	work.Chain = []string{"deaf", "reject", "retry", "last"}
-	result := routeOK(t, r, work, types.DeliveryPending)
-	if len(deaf.requests) != 0 || len(permanent.requests) != 1 || result.Work.Delivery.ChainIndex != 2 {
-		t.Fatalf("failed to skip immediately: %+v", result)
+	req2.Envelope.P0 = true
+	out, err = r.Deliver(ctx, "capped", req2, "")
+	if err != nil || out.Status != types.DeliveryDelivered {
+		t.Fatalf("p0 deliver = %+v, %v", out, err)
 	}
-	for i, delay := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute} {
-		if result.Work.Delivery.NextRetryAt.Sub(clock.Now()) != delay {
-			t.Fatalf("attempt %d retry incorrectly scheduled: %+v", i+1, result)
-		}
-		clock.Advance(delay)
-		resumed := tickOK(t, r)
-		if len(resumed) != 1 {
-			t.Fatalf("attempt %d did not run: %+v", i+2, resumed)
-		}
-		result = resumed[0]
+	store.sent["capped"] = append(store.sent["capped"], clock.Now())
+
+	// Daily cap applies even to P0, and clears once 24h pass.
+	req3 := types.DeliverRequest{DeliveryID: "d3", EscalationID: "e3", Envelope: types.Envelope{Project: "sample", Question: "Third", P0: true}}
+	out, err = r.Deliver(ctx, "capped", req3, "")
+	if err != nil || out.Status != types.DeliveryDeferred || out.DeferredBy != "max_per_24h" {
+		t.Fatalf("max_per_24h deliver = %+v, %v", out, err)
 	}
-	if len(transient.requests) != 5 || len(last.requests) != 1 || result.Work.Delivery.ChainIndex != 3 ||
-		result.Work.Delivery.Status != types.DeliveryDelivered {
-		t.Fatalf("chain did not advance after 5 attempts: %+v", result)
+	clock.Advance(24*time.Hour + time.Second)
+	out, err = r.Deliver(ctx, "capped", req3, "")
+	if err != nil || out.Status != types.DeliveryDelivered {
+		t.Fatalf("deliver after 24h = %+v, %v", out, err)
+	}
+
+	// Find and Withdraw honor missing drivers and shared-handle guards.
+	foundHandle := "found-1"
+	d.find = func(types.FindRequest) (types.FindResponse, error) {
+		return types.FindResponse{Handle: &foundHandle}, nil
+	}
+	if found, err := r.Find(ctx, "capped", types.FindRequest{DeliveryID: "d1"}); err != nil || found.Handle == nil || *found.Handle != foundHandle {
+		t.Fatalf("Find = %+v, %v", found, err)
+	}
+	store.inUse["capped\x00handle-d1"] = true
+	if err := r.Withdraw(ctx, "capped", types.WithdrawRequest{Handle: "handle-d1", DeliveryID: "d1"}); err != nil || len(d.withdrawn) != 0 {
+		t.Fatalf("shared handle should not withdraw: %v, %+v", err, d.withdrawn)
+	}
+	if _, err := r.Find(ctx, "missing", types.FindRequest{DeliveryID: "d1"}); !errors.Is(err, types.ErrPermanent) {
+		t.Fatalf("Find missing driver = %v, want ErrPermanent", err)
 	}
 }
 
 func TestLocalNotifySetsRequestNotice(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
-	r, _, _ := makeRouter(map[string]config.ChannelConfig{"anx": {Driver: "anx", Home: "*"}}, map[string]types.Driver{"anx": d}, nil, nil)
+	r, _, _ := makeLocalRouter(map[string]config.ChannelConfig{"anx": {Driver: "anx", Home: "*"}}, map[string]types.Driver{"anx": d})
 	const notice = "Alert: chain_exhausted\nError: timeout"
 	_, err := r.Notify(context.Background(), "anx", types.DeliverRequest{
 		DeliveryID: "notify-1",
@@ -419,11 +264,11 @@ func TestLocalNotifySetsRequestNotice(t *testing.T) {
 
 func TestHumanByClampsAgentDeadlineToChannelTTL(t *testing.T) {
 	d := &fakeDriver{open: make(map[string]bool)}
-	r, _, clock := makeRouter(map[string]config.ChannelConfig{
+	r, _, clock := makeLocalRouter(map[string]config.ChannelConfig{
 		"anx":   {Driver: "anx", Home: "*"},
 		"short": {Driver: "anx", Home: "*", MinHumanTTL: "0s"},
 		"exec":  {Driver: "exec", Home: "*"},
-	}, map[string]types.Driver{"anx": d, "short": d, "exec": d}, nil, nil)
+	}, map[string]types.Driver{"anx": d, "short": d, "exec": d})
 	deadline := clock.Now().Add(10 * time.Minute)
 	for _, channel := range []string{"anx", "short", "exec"} {
 		if _, err := r.Notify(context.Background(), channel, types.DeliverRequest{

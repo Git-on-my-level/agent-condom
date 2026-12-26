@@ -25,9 +25,13 @@ type admissionStoreError struct{ error }
 // NewLocal dispatches one driver operation at a time. The caller owns
 // lifecycle, answer tokens, fallback, and retries.
 func NewLocal(node string, cfg *config.Config, drivers map[string]types.Driver, store LocalStore, clock types.Clock) *Router {
-	r := New(node, cfg, drivers, nil, nil, clock, nil)
-	r.admission, r.local = store, store
-	return r
+	if clock == nil {
+		clock = types.RealClock{}
+	}
+	return &Router{
+		node: node, cfg: cfg, drivers: maps.Clone(drivers), local: store, clock: clock,
+		pollAfter: make(map[string]time.Time), syncAfter: make(map[string]time.Time),
+	}
 }
 
 func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delivery, ch config.ChannelConfig, d types.Driver) (string, string, error) {
@@ -45,7 +49,7 @@ func (r *Router) admit(ctx context.Context, env types.Envelope, del types.Delive
 		}
 	}
 	if ch.MaxPer24H > 0 {
-		sent, err := r.admission.SentSince(ctx, del.Channel, r.clock.Now().Add(-24*time.Hour), del.DeliveryID)
+		sent, err := r.local.SentSince(ctx, del.Channel, r.clock.Now().Add(-24*time.Hour), del.DeliveryID)
 		if err != nil {
 			return "", "", admissionStoreError{fmt.Errorf("count recent deliveries: %w", err)}
 		}

@@ -80,7 +80,7 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		alerts = peer.NewPeerAlerts(db, func(ctx context.Context, alert types.AlertRecord) error {
 			return worker.Notify(ctx, peerNotification(alert))
 		})
-		monitor = peer.NewPeerMonitor(network.client, network.hash, cfg.Channels, clock, alerts)
+		monitor = peer.NewPeerMonitor(network.client, network.hash, clock, alerts)
 		for name, channel := range cfg.Channels {
 			if !isLocal(channel, node.Name) {
 				drivers[name] = peer.NewHTTPPeerDriver(network.client, name, channel, monitor)
