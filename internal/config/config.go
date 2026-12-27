@@ -137,7 +137,7 @@ type ChannelConfig struct {
 	Options    map[string]any `toml:"options" json:"options,omitempty"`
 	// MinHumanTTL (Go duration) is the least time a human gets to answer on
 	// this channel, whatever the agent's deadline. It defaults to 24h for
-	// the async "anx" driver and to none elsewhere; "0s" disables it.
+	// the async Desk driver and to none elsewhere; "0s" disables it.
 	MinHumanTTL string `toml:"min_human_ttl" json:"min_human_ttl,omitempty"`
 }
 
@@ -220,7 +220,7 @@ const DefaultMinHumanTTL = 24 * time.Hour
 // HumanTTL returns the channel's minimum human answer window.
 func (c ChannelConfig) HumanTTL() time.Duration {
 	if c.MinHumanTTL == "" {
-		if c.Driver == "anx" {
+		if c.IsDesk() {
 			return DefaultMinHumanTTL
 		}
 		return 0
@@ -361,3 +361,4 @@ func ResolveMode(override *string, cfgMode string) string {
 		return ModeShadow
 	}
 }
+func (c ChannelConfig) IsDesk() bool { return c.Driver == "anx_desk" || c.Driver == "anx" }

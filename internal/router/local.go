@@ -30,7 +30,7 @@ func NewLocal(node string, cfg *config.Config, drivers map[string]types.Driver, 
 	}
 	return &Router{
 		node: node, cfg: cfg, drivers: maps.Clone(drivers), local: store, clock: clock,
-		pollAfter: make(map[string]time.Time), syncAfter: make(map[string]time.Time),
+		pollAfter: make(map[string]time.Time),
 	}
 }
 
@@ -124,7 +124,7 @@ func (r *Router) deliver(ctx context.Context, channel string, req types.DeliverR
 	req.Notification = notification
 	// Inbox and ANX render req.Notice directly; pre-appending here would
 	// duplicate notices in inbox and skip project packet templates.
-	if ch.Driver == "exec" || (notice != "" && ch.Driver != "inbox" && ch.Driver != "anx") {
+	if ch.Driver == "exec" || (notice != "" && ch.Driver != "inbox" && !ch.IsDesk()) {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return types.DeliverResponse{}, err

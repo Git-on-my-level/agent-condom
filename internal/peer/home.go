@@ -203,7 +203,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	}
 	req.ExistingHandle = ""
 	// An ANX ask cannot accept a second question; never reuse a handle or bypass MaxOpen.
-	if cfg.Driver != "anx" {
+	if !cfg.IsDesk() {
 		var newest time.Time
 		for _, receipt := range receipts {
 			if !req.Notification && !receipt.Notification && subject != "" && receipt.Owner == owner && receipt.Subject == subject &&
@@ -260,7 +260,7 @@ func (d *homeDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 	req.Envelope.PreferredHandle = ""
 	// Inbox and ANX render req.Notice directly; pre-appending here would
 	// duplicate notices in inbox and skip project packet templates.
-	if cfg.Driver == "exec" || cfg.Driver == "t3" || (req.Notice != "" && cfg.Driver != "inbox" && cfg.Driver != "anx") {
+	if cfg.Driver == "exec" || cfg.Driver == "t3" || (req.Notice != "" && cfg.Driver != "inbox" && !cfg.IsDesk()) {
 		packet, err := driver.RenderPacket(req)
 		if err != nil {
 			return empty, err

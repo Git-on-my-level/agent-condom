@@ -3,11 +3,12 @@ package engine_test
 import (
 	"bytes"
 	"context"
-	"io"
 	"log"
+	"net/http"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,18 +36,19 @@ func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 
-	const handle = "event:already-answered"
-	var withdrawals int
-	anx := driver.NewANXDriver(func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		switch {
-		case slices.Equal(argv, []string{"anx", "--json", "ask", "withdraw", handle, "--reason", "withdrawn by requester"}):
-			withdrawals++
-			return []byte(`{"ok":false,"error":{"code":"conflict","message":"human attention request is already resolved","retryable":true}}`), nil
-		default:
-			t.Fatalf("unexpected ANX command: %v", argv)
-			return nil, nil
+	const handle = `{"ask_id":"a","thread_id":"t"}`
+	var withdrawals atomic.Int32
+	ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/ws/asks/t/withdraw" {
+			t.Error(r.URL)
 		}
-	}, time.Second)
+		withdrawals.Add(1)
+		w.WriteHeader(409)
+	})
+	anx, err := driver.NewDriver(ch, driver.Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	local := router.NewLocal("node", options, map[string]types.Driver{"operator": anx}, db, clock)
 	eng, err := engine.New(db, judgment(types.OutcomeEscalate), localRouter{local}, engine.Options{
 		Config: options, Clock: clock, AsyncWithdraw: true,
@@ -76,10 +78,10 @@ func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
 		clock.Advance(time.Minute)
 	}
 	delivery, err = db.GetDelivery(ctx, delivery.DeliveryID)
-	if err != nil || delivery.Status != types.DeliveryWithdrawn || withdrawals != 1 {
-		t.Fatalf("delivery = %+v, withdrawals = %d, error = %v", delivery, withdrawals, err)
+	if err != nil || delivery.Status != types.DeliveryWithdrawn || withdrawals.Load() != 1 {
+		t.Fatalf("delivery = %+v, withdrawals = %d, error = %v", delivery, withdrawals.Load(), err)
 	}
-	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), handle+`": already resolved elsewhere`) {
+	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), strconv.Quote(handle)+`: already resolved elsewhere`) {
 		t.Fatalf("expected one settlement log, got %q", logs.String())
 	}
 }
@@ -88,16 +90,16 @@ func TestANXAskConflictSettlesOnce(t *testing.T) {
 	options := cfg()
 	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "anx", Home: "*"}}
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
-	var calls int
-	anx := driver.NewANXDriver(func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
-		if args[2] != "ask" || args[3] != "--delivery" {
-			t.Fatalf("unexpected call %q", args)
-		}
-		calls++
-		return []byte(`{"ok":false,"error":{"code":"conflict","message":"idempotency key reuse does not match the original request body","retryable":true,"write_sent":true}}`), nil
-	}, time.Second)
+	var calls atomic.Int32
+	ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(409)
+	})
+	anx, err := driver.NewDriver(ch, driver.Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	local := router.NewLocal("node", options, map[string]types.Driver{"operator": anx}, f.db, f.clock)
-	var err error
 	f.engine, err = engine.New(f.db, judgment(types.OutcomeEscalate), localRouter{local}, engine.Options{Config: options, Clock: f.clock})
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +114,8 @@ func TestANXAskConflictSettlesOnce(t *testing.T) {
 		f.clock.Advance(time.Minute)
 	}
 	closed := assertClosed(t, f, item.ID, types.ClosedAnsweredElsewhere)
-	if calls != 1 || strings.Count(logs.String(), "conflict") != 1 || closed.Reason == "" {
-		t.Fatalf("calls=%d logs=%q receipt=%+v", calls, logs.String(), closed)
+	if calls.Load() != 1 || strings.Count(logs.String(), "conflict") != 1 || closed.Reason == "" {
+		t.Fatalf("calls=%d logs=%q receipt=%+v", calls.Load(), logs.String(), closed)
 	}
 }
 

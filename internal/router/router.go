@@ -39,13 +39,12 @@ type Router struct {
 	clock     types.Clock
 	mu        sync.Mutex
 	pollAfter map[string]time.Time
-	syncAfter map[string]time.Time
 }
 
 func (r *Router) activeHandle(ctx context.Context, envelope types.Envelope, channel string, ch config.ChannelConfig, d types.Driver) (string, error) {
 	key := subjectKey(envelope)
 	// An ANX ask cannot accept a second question.
-	if key == "" || ch.Driver == "anx" {
+	if key == "" || ch.IsDesk() {
 		return "", nil
 	}
 	handle, err := r.local.ActiveHandle(ctx, channel, key)

@@ -69,6 +69,7 @@ type FindResponse struct {
 
 // WithdrawRequest identifies the handle to close and the reason given to it.
 type WithdrawRequest struct {
+	Relay   *RelayRequest  `json:"relay,omitempty"`
 	Handle  string         `json:"handle"`
 	Reason  string         `json:"reason"`
 	Options map[string]any `json:"options"`
@@ -116,6 +117,7 @@ const (
 
 // PollResult includes answer details when State is PollAnswered.
 type PollResult struct {
+	Desk *DeskAnswer `json:"desk,omitempty"`
 	// Owner-only instructions. Neither can be supplied by an exec or peer driver.
 	ExternalClosure  string        `json:"-"`
 	FallbackCallback *CallbackSpec `json:"-"`
@@ -123,4 +125,19 @@ type PollResult struct {
 	Choice           string        `json:"choice,omitempty"`
 	Text             string        `json:"text,omitempty"`
 	By               string        `json:"by,omitempty"`
+}
+
+type RelayRequest struct {
+	Answer   string `json:"answer"`
+	Evidence string `json:"evidence"`
+}
+
+type DeskAnswer struct {
+	Text      string    `json:"response_text"`
+	Assurance int       `json:"assurance"`
+	Evidence  string    `json:"evidence"`
+	Relayer   string    `json:"relayer"`
+	Witness   string    `json:"witness"`
+	Human     string    `json:"human"`
+	CreatedAt time.Time `json:"created_at"`
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/store"
@@ -431,10 +432,32 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		}
 	}
 	if current.Handle != "" {
+		req := types.WithdrawRequest{Handle: current.Handle, Reason: reason, Options: channel.Options, DeliveryID: current.DeliveryID}
+		if channel.IsDesk() {
+			item, err := e.db.GetEscalation(ctx, current.EscalationID)
+			if err != nil {
+				return err
+			}
+			if c := item.Closed; c != nil && c.State == types.ClosedResolved && c.DeliveryID != "" && !e.opts.Config.Channels[c.Surface].IsDesk() {
+				source, err := e.db.GetDelivery(ctx, c.DeliveryID)
+				if err != nil {
+					return err
+				}
+				evidence := strings.TrimSpace(source.URL)
+				if evidence == "" && strings.TrimSpace(source.Handle) != "" {
+					evidence = cmp.Or(e.opts.Config.Channels[source.Channel].Driver, source.Channel) + ":" + source.Handle
+				}
+				answer := strings.TrimSpace(c.Text)
+				if choice := strings.TrimSpace(c.Choice); choice != "" && choice != answer {
+					answer = strings.TrimSpace(choice + "\n" + answer)
+				}
+				if evidence != "" {
+					req.Relay = &types.RelayRequest{Answer: answer, Evidence: evidence}
+				}
+			}
+		}
 		callCtx, cancel := e.channelContext(ctx, current.Channel)
-		err := e.router.Withdraw(callCtx, current.Channel, types.WithdrawRequest{
-			Handle: current.Handle, Reason: reason, Options: channel.Options, DeliveryID: current.DeliveryID,
-		})
+		err = e.router.Withdraw(callCtx, current.Channel, req)
 		cancel()
 		if err != nil {
 			return err

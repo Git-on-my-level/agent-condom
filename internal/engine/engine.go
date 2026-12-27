@@ -392,14 +392,12 @@ func (e *Engine) poll(ctx context.Context) error {
 		if !exists {
 			continue
 		}
-		if poll.State == types.PollAnswered && e.opts.Config.Channels[d.Channel].Driver == "anx" {
+		if poll.State == types.PollAnswered && e.opts.Config.Channels[d.Channel].IsDesk() {
 			item, readErr := e.db.GetEscalation(ctx, d.EscalationID)
 			if readErr != nil {
 				err = errors.Join(err, readErr)
 				continue
 			}
-			poll.Choice = driver.ExpandANXChoice(item, poll.Choice)
-			poll.Text = driver.ExpandANXChoice(item, poll.Text)
 			if e.opts.Config.Channels[d.Channel].Options["sync_external"] == true && driver.HasMulticaIssue(item.Envelope) {
 				poll.FallbackCallback = &types.CallbackSpec{Type: "multica"}
 			}

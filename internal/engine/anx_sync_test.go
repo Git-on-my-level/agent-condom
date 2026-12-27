@@ -1,29 +1,31 @@
 package engine_test
 
 import (
-	"context"
-	"fmt"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-func anxFixture(t *testing.T, run driver.CommandRunner, enabled bool) fixture {
+func anxFixture(t *testing.T, handler http.HandlerFunc) fixture {
 	t.Helper()
 	options := cfg()
-	ch := config.ChannelConfig{Driver: "anx", Home: "*", Options: map[string]any{"sync_external": enabled}}
+	ch := deskConfig(t, handler)
 	options.Channels = map[string]config.ChannelConfig{"operator": ch}
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
-	d, err := driver.NewDriver(ch, driver.Dependencies{Runner: run})
+	d, err := driver.NewDriver(ch, driver.Dependencies{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,16 +53,13 @@ esac
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	f := anxFixture(t, func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
-		switch args[2] {
-		case "ask":
-			return []byte(`{"ok":true,"result":{"ask_id":"ev_119"}}`), nil
-		case "inbox":
-			return []byte(`{"ok":true,"result":{"items":[{"ask_id":"event:ev_other","status":"answered","answer":{"outcome":"answered","text":"Wrong issue"}},{"ask_id":"event:ev_119","status":"answered","answer":{"outcome":"answered","text":"Wait for QA","responder":"David"}}]}}`), nil
+	f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+			return
 		}
-		t.Fatalf("unexpected %q", args)
-		return nil, nil
-	}, true)
+		io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","answer":{"assurance":3,"response_text":"Wait for QA","human":"David"}}]}`)
+	})
 	env := packet("anx-decision")
 	env.ExternalRef = "multica:SCA-123"
 	item := intake(t, f, env)
@@ -76,79 +75,49 @@ esac
 	}
 }
 
-func TestANXExternalClosure(t *testing.T) {
-	for _, tc := range []struct {
-		name, state   string
-		enabled, want bool
-	}{
-		{"merged", "MERGED", true, true}, {"closed", "CLOSED", true, true}, {"issue", "done", true, true},
-		{"open", "OPEN", true, false}, {"disabled", "MERGED", false, false}, {"superseded", "MERGED", true, false}, {"answered", "MERGED", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const url = "https://github.com/owner/repo/pull/119"
-			var checks, replies int
-			var delivery string
-			f := anxFixture(t, func(_ context.Context, args []string, _ io.Reader) ([]byte, error) {
-				switch args[0] {
-				case "gh":
-					checks++
-					if args[3] != url {
-						t.Fatal(args)
-					}
-					return fmt.Appendf(nil, `{"state":%q,"url":%q}`, tc.state, url), nil
-				case "multica":
-					checks++
-					return []byte(`{"identifier":"SCA-123","status_category":"done"}`), nil
-				}
-				switch args[2] {
-				case "ask":
-					return []byte(`{"ok":true,"result":{"ask_id":"event:ev_119"}}`), nil
-				case "inbox":
-					return []byte(`{"ok":true,"result":{"items":[{"ask_id":"event:ev_119","status":"open"}]}}`), nil
-				case "thread":
-					id, status := "item", "open"
-					if tc.name == "superseded" {
-						id = "other"
-					}
-					if tc.name == "answered" {
-						status = "answered"
-					}
-					return fmt.Appendf(nil, `{"ok":true,"result":{"thread":{"ref":"thread:original","open_inbox_item_id":%q},"entries":[{"kind":"proposal","id":"ev_119","status":%q,"inbox_item_id":"item","details":"acdm delivery_id: %s"}]}}`, id, status, delivery), nil
-				case "reply":
-					replies++
-					want := url + " was " + strings.ToLower(tc.state) + "."
-					if tc.name == "issue" {
-						want = "Multica SCA-123 is done."
-					}
-					if !slices.Equal(args[3:], []string{"thread:original", want, "--resolve"}) {
-						t.Fatal(args)
-					}
-					return []byte(`{"ok":true}`), nil
-				}
-				t.Fatalf("unexpected %q", args)
-				return nil, nil
-			}, tc.enabled)
-			env := packet("merge")
-			env.SubjectKey = "github:pr:owner/repo#119"
-			if tc.name == "issue" {
-				env.SubjectKey = "multica:SCA-123"
+func deskConfig(t *testing.T, h http.HandlerFunc) config.ChannelConfig {
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	t.Setenv("ACDM_ANX_TOKEN", "test")
+	return config.ChannelConfig{Driver: "anx_desk", Home: "*", Options: map[string]any{"base_url": s.URL, "workspace": "ws", "sync_external": true}}
+}
+
+func TestT3Relay(t *testing.T) {
+	var calls atomic.Int32
+	f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+		case "/v2/ws/asks/t/relay":
+			var data map[string]any
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&data) != nil || data["answer"] != "Hold" || data["evidence"] != "https://t3.example/123" || data["version"] != float64(0) {
+				t.Errorf("relay %v", data)
 			}
-			item := intake(t, f, env)
-			delivery = item.ID + ":delivery:0"
-			for range 3 {
-				tick(t, f)
+			if calls.Add(1) == 1 {
+				w.WriteHeader(503)
 			}
-			if tc.want {
-				closed := assertClosed(t, f, item.ID, types.ClosedAnsweredElsewhere)
-				if replies != 1 || closed.Reason == "" || closed.Choice != "" {
-					t.Fatal(closed, replies)
-				}
-			} else if replies != 0 || escalation(t, f, item.ID).Closed != nil {
-				t.Fatal("unexpected closure")
-			}
-			if checks > 1 || (checks == 1) != tc.enabled {
-				t.Fatalf("checks %d", checks)
-			}
-		})
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	})
+	item := intake(t, f, packet("relay"))
+	tick(t, f)
+	ctx := t.Context()
+	source := types.Delivery{DeliveryID: "sibling", EscalationID: item.ID, Channel: "t3", ChainIndex: 1}
+	token, err := f.db.BeginDelivery(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Status, source.Handle, source.URL = types.DeliveryDelivered, "123", "https://t3.example/123"
+	if err := f.db.RecordDelivery(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Resolve(ctx, item.ID, store.Resolution{Token: token, Text: "Hold"}); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, f)
+	tick(t, f)
+	if calls.Load() != 2 {
+		t.Fatal(calls.Load())
 	}
 }
