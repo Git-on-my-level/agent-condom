@@ -21,7 +21,11 @@ and this project uses semantic versioning once it reaches v1.
   has already closed, it reports that result with the `acdm ask` exit codes.
 - `acdm help <command>` and `<command> --help` print syntax and an example on stdout and exit 0.
 
-- ANX write conflicts settle once. Breaker alerts identify the capacity check and waiting asks.
+- ANX Desk accepts `desk_url` and `workspace_id` with `ANX_DESK_TOKEN`. Existing
+  `base_url` and `workspace` channels keep their token source. Polls return
+  immediately in batches of 100. The recommendation appears only once.
+- A Desk idempotency conflict advances to the next channel. A withdrawal
+  conflict completes cleanup. Breaker alerts identify the capacity check and waiting asks.
 - `acdm withdraw ID --reason TEXT` records the reason in the receipt and daily JSON report.
 - Guard overrides explain bounces and escalations and appear in replay.
 

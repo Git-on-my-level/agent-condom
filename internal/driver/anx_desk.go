@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,23 +20,33 @@ import (
 )
 
 type Desk struct {
-	base, token, webhook, subject string
-	client                        http.Client
+	base, workspace, token, webhook, subject string
+	client                                   http.Client
 }
 
 func newDesk(options map[string]any, timeout time.Duration) (*Desk, error) {
-	base := strings.TrimRight(option(options, "base_url"), "/")
+	base, workspace := option(options, "desk_url"), option(options, "workspace_id")
+	defaultEnv := "ANX_DESK_TOKEN"
+	// Preserve the original channel's token source. Never try a second
+	// credential when the configured variable is absent.
+	if options["desk_url"] == nil && options["workspace_id"] == nil {
+		base, workspace = option(options, "base_url"), option(options, "workspace")
+		defaultEnv = "ACDM_ANX_TOKEN"
+	} else if options["base_url"] != nil || options["workspace"] != nil {
+		return nil, errors.New("anx_desk cannot mix desk_url/workspace_id with base_url/workspace")
+	}
+	base = strings.TrimRight(base, "/")
 	u, err := url.Parse(base)
-	workspace := strings.TrimSpace(option(options, "workspace"))
-	env := cmp.Or(option(options, "token_env"), "ACDM_ANX_TOKEN")
+	workspace = strings.TrimSpace(workspace)
+	env := cmp.Or(option(options, "token_env"), defaultEnv)
 	token := strings.TrimSpace(os.Getenv(env))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || workspace == "" || workspace == "." || workspace == ".." {
-		return nil, errors.New("anx_desk requires an HTTP base_url and workspace")
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || workspace == "" || workspace == "." || workspace == ".." {
+		return nil, errors.New("anx_desk requires an HTTP(S) desk_url and workspace_id (or base_url and workspace)")
 	}
 	if token == "" {
 		return nil, fmt.Errorf("missing Desk bearer token in %s", env)
 	}
-	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"),
+	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), workspace: workspace, token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"),
 		client: http.Client{Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
@@ -98,6 +109,12 @@ type receipt struct {
 	Thread string `json:"thread_id"`
 }
 
+// Create and Find include the workspace. Poll rows omit it.
+type deskReceipt struct {
+	receipt
+	Workspace string `json:"workspace_id"`
+}
+
 func (r receipt) handle() string {
 	if strings.TrimSpace(r.Ask) == "" || strings.TrimSpace(r.Thread) == "" {
 		return ""
@@ -121,11 +138,14 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	}
 	e, j := q.Envelope, q.Judged
 	ev := e.Evidence
-	rec := cmp.Or(e.Recommendation, option(ev, "recommendation"), j.Recommendation)
+	rec := strings.TrimSpace(cmp.Or(e.Recommendation, option(ev, "recommendation"), j.Recommendation))
+	// Desk renders the recommendation separately and returns the selected
+	// label as response_text. Keep labels lossless for Find and restart too.
 	choices := []map[string]string{}
-	seen := map[string]bool{}
-	for _, v := range append(append([]string{rec}, evidenceValues[string](ev, "alternatives")...), e.Default) {
-		if strings.TrimSpace(v) != "" && !seen[v] {
+	seen := map[string]bool{rec: true, "": true}
+	for _, v := range append(evidenceValues[string](ev, "alternatives"), e.Default) {
+		v = strings.TrimSpace(v)
+		if !seen[v] {
 			choices = append(choices, map[string]string{"label": v, "value": v})
 			seen[v] = true
 		}
@@ -146,13 +166,14 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 		"why":     cmp.Or(option(ev, "recommendation_why"), option(ev, "why"), j.Reasoning),
 		"options": choices, "review_links": links, "webhook_url": d.webhook,
 	}
-	var r receipt
+	var r deskReceipt
 	err := d.call(ctx, "/asks", q.DeliveryID, ask, &r)
 	if errors.Is(err, errConflict) {
-		log.Printf("acdm: Desk ask %q: conflict, settled elsewhere", q.DeliveryID)
-		return types.DeliverResponse{Status: types.DeliverySettled}, nil
+		// Same-key replays return 200. A conflict is a different payload,
+		// so neither the old receipt nor its answer belongs to this request.
+		return out, fmt.Errorf("%w: Desk idempotency conflict", types.ErrRejected)
 	}
-	if err == nil && r.handle() == "" {
+	if err == nil && (r.Workspace != d.workspace || r.handle() == "") {
 		err = types.ErrUncertain
 	}
 	if errors.Is(err, types.ErrUncertain) && ctx.Err() == nil {
@@ -168,7 +189,7 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 }
 
 func (d *Desk) Find(ctx context.Context, q types.FindRequest) (types.FindResponse, error) {
-	var r receipt
+	var r deskReceipt
 	var out types.FindResponse
 	err := d.call(ctx, "/asks?key="+url.QueryEscape(q.DeliveryID), "", nil, &r)
 	if errors.Is(err, errMissing) {
@@ -178,7 +199,7 @@ func (d *Desk) Find(ctx context.Context, q types.FindRequest) (types.FindRespons
 		return out, err
 	}
 	h := r.handle()
-	if h == "" {
+	if r.Workspace != d.workspace || h == "" {
 		return out, types.ErrTransient
 	}
 	out.Handle = &h
@@ -187,18 +208,26 @@ func (d *Desk) Find(ctx context.Context, q types.FindRequest) (types.FindRespons
 
 func (d *Desk) Poll(ctx context.Context, q types.PollRequest) (types.PollResponse, error) {
 	out := types.PollResponse{Results: map[string]types.PollResult{}}
-	var ids []string
+	// The router polls channels serially. Ask for a snapshot so one open
+	// question cannot stall other channels or exhaust a peer's timeout.
+	for batch := range slices.Chunk(q.Handles, 100) {
+		if err := d.pollBatch(ctx, batch, out.Results); err != nil {
+			return types.PollResponse{}, err
+		}
+	}
+	return out, nil
+}
+
+func (d *Desk) pollBatch(ctx context.Context, handles []string, results map[string]types.PollResult) error {
+	ids := make([]string, 0, len(handles))
 	wanted := map[receipt]string{}
-	for _, h := range q.Handles {
+	for _, h := range handles {
 		r, err := parseHandle(h)
 		if err != nil {
-			return out, err
+			return err
 		}
 		ids = append(ids, r.Ask)
 		wanted[r] = h
-	}
-	if len(ids) == 0 {
-		return out, nil
 	}
 	var data struct {
 		Asks []struct {
@@ -207,11 +236,11 @@ func (d *Desk) Poll(ctx context.Context, q types.PollRequest) (types.PollRespons
 			Answer *types.DeskAnswer `json:"answer"`
 		}
 	}
-	if err := d.call(ctx, "/asks?ids="+url.QueryEscape(strings.Join(ids, ","))+"&wait=30s", "", nil, &data); err != nil {
-		return out, err
+	if err := d.call(ctx, "/asks?ids="+url.QueryEscape(strings.Join(ids, ","))+"&wait=0s", "", nil, &data); err != nil {
+		return err
 	}
 	if data.Asks == nil {
-		return out, types.ErrTransient
+		return types.ErrTransient
 	}
 	for _, ask := range data.Asks {
 		h, ok := wanted[ask.receipt]
@@ -221,15 +250,15 @@ func (d *Desk) Poll(ctx context.Context, q types.PollRequest) (types.PollRespons
 		result := types.PollResult{State: types.PollOpen}
 		if a := ask.Answer; a != nil {
 			if a.Assurance < 1 || a.Assurance > 3 || strings.TrimSpace(a.Text) == "" {
-				return types.PollResponse{}, types.ErrTransient
+				return types.ErrTransient
 			}
 			result = types.PollResult{State: types.PollAnswered, Choice: a.Text, Text: a.Text, By: cmp.Or(a.Human, a.Witness, a.Relayer), Desk: a}
 		} else if ask.Closed != nil {
 			result.State = types.PollDismissed
 		}
-		out.Results[h] = result
+		results[h] = result
 	}
-	return out, nil
+	return nil
 }
 
 func (d *Desk) OpenCount(ctx context.Context, _ types.OpenCountRequest) (types.OpenCountResponse, error) {
@@ -253,6 +282,10 @@ func (d *Desk) update(ctx context.Context, h, verb string, payload map[string]an
 	payload["version"] = 0
 	err = d.call(ctx, "/asks/"+url.PathEscape(r.Thread)+"/"+verb, "", payload, nil)
 	if errors.Is(err, errConflict) {
+		if verb == "witness" {
+			// A different evidence reference also causes a conflict.
+			return fmt.Errorf("%w: Desk witness conflict", types.ErrRejected)
+		}
 		log.Printf("acdm: Desk %s %q: already resolved elsewhere", verb, h)
 		return nil
 	}
@@ -273,8 +306,9 @@ func (d *Desk) Relay(ctx context.Context, h, answer, evidence string) error {
 	return d.update(ctx, h, "relay", map[string]any{"answer": answer, "evidence": evidence})
 }
 
-func (d *Desk) Witness(ctx context.Context, h, answer, evidence string) error {
-	return d.update(ctx, h, "witness", map[string]any{"answer": answer, "evidence": evidence})
+// Witness attests to an existing relay. Desk takes the answer from that relay.
+func (d *Desk) Witness(ctx context.Context, h, _ string, evidence string) error {
+	return d.update(ctx, h, "witness", map[string]any{"evidence": evidence})
 }
 
 func (d *Desk) Claim(ctx context.Context) (map[string]any, error) {
