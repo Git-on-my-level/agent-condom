@@ -3,9 +3,12 @@ package driver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -61,7 +64,7 @@ func TestDeskDeliver(t *testing.T) {
 			}
 			if r.Method != "POST" || r.Header.Get("Idempotency-Key") != key || json.Unmarshal(b, &a) != nil || a.Key != key || a.Subject != "multica:SCA-123" || a.Webhook != "https://hook.example" ||
 				a.Title != "Merge?" || !strings.Contains(a.Body, "alert") || strings.Contains(string(b), "private") || a.Recommendation != "Hold" || a.Why != "QA" || a.Impact != "Risk" || a.Situation != "Pending" || !a.Approval ||
-				len(a.Options) != 2 || a.Options[1].Label != "Go" || a.Options[1].Value != "Go" || len(a.Links) != 1 || a.Links[0].URL != "https://review.example" {
+				len(a.Options) != 1 || a.Options[0].Label != "Go" || a.Options[0].Value != "Go" || len(a.Links) != 1 || a.Links[0].URL != "https://review.example" {
 				t.Errorf("request %s", b)
 			}
 			if posts.Add(1) == 1 {
@@ -102,7 +105,7 @@ func TestDeskUncertain(t *testing.T) {
 
 func TestDeskPoll(t *testing.T) {
 	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/v2/team/asks" || r.URL.Query().Get("ids") != "a,b,c,d,e" || r.URL.Query().Get("wait") != "30s" {
+		if r.Method != "GET" || r.URL.Path != "/v2/team/asks" || r.URL.Query().Get("ids") != "a,b,c,d,e" || r.URL.Query().Get("wait") != "0s" {
 			t.Error(r.URL)
 		}
 		io.WriteString(w, `{"asks":[
@@ -123,7 +126,7 @@ func TestDeskPoll(t *testing.T) {
 	}
 	for i, by := range []string{"H", "W", "R"} {
 		a := p.Results[h[i]]
-		if a.State != types.PollAnswered || a.By != by || a.Text != "Yes" || a.Desk == nil || a.Desk.Assurance != 3-i {
+		if a.State != types.PollAnswered || a.By != by || a.Choice != "Yes" || a.Text != "Yes" || a.Desk == nil || a.Desk.Assurance != 3-i {
 			t.Fatal(a)
 		}
 	}
@@ -148,7 +151,9 @@ func TestDeskActions(t *testing.T) {
 		switch r.URL.Path {
 		case "/v2/team/asks/thread/withdraw":
 			want = map[string]any{"reason": "cancel", "version": float64(0)}
-		case "/v2/team/asks/thread/relay", "/v2/team/asks/thread/witness":
+		case "/v2/team/asks/thread/relay":
+		case "/v2/team/asks/thread/witness":
+			delete(want, "answer")
 		case "/v2/team/deliveries/claim":
 			if calls.Load() == 5 {
 				io.WriteString(w, `{"delivery":{"delivery_id":"id"}}`)
@@ -192,5 +197,183 @@ func TestDeskActions(t *testing.T) {
 	}
 	if v, err := d.Claim(ctx); err != nil || v != nil {
 		t.Fatal(v, err)
+	}
+}
+
+func TestDeskChannelConfig(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v2/ws_test/asks/open-count" || r.Header.Get("Authorization") != "Bearer anxd_test" {
+			t.Error("incorrect channel scope or token")
+		}
+		io.WriteString(w, `{"open_count":0}`)
+	}))
+	defer s.Close()
+	t.Setenv("ANX_DESK_TOKEN", "anxd_test")
+	t.Setenv("ACDM_ANX_TOKEN", "other")
+	file := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(file, []byte(fmt.Sprintf(`
+[channel.anx]
+driver = "anx_desk"
+home = "*"
+[channel.anx.options]
+desk_url = %q
+workspace_id = "ws_test"
+`, s.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := cfg.Channels["anx"]
+	d, err := NewDriver(ch, Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OpenCount(t.Context(), types.OpenCountRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"base_url", "workspace", "token_env"} {
+		ch.Options[key] = "ACDM_TEST_MISSING"
+		t.Setenv("ACDM_TEST_MISSING", "")
+		if _, err := NewDriver(ch, Dependencies{}); err == nil {
+			t.Errorf("accepted conflicting or missing %s", key)
+		}
+		delete(ch.Options, key)
+	}
+}
+
+func TestDeskHTTPFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{400, types.ErrRejected}, {401, types.ErrPermanent}, {403, types.ErrPermanent},
+		{409, types.ErrRejected}, {422, types.ErrRejected}, {429, types.ErrTransient},
+		{503, types.ErrUncertain},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var finds atomic.Int32
+			d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					finds.Add(1)
+				}
+				http.Error(w, "secret", tc.status)
+			})
+			got, err := d.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d", Envelope: types.Envelope{Question: "Ship?"}})
+			var wantFinds int32
+			if tc.want == types.ErrUncertain {
+				wantFinds = 1
+			}
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "secret") || got.Status != "" || finds.Load() != wantFinds {
+				t.Fatalf("deliver=%+v err=%v finds=%d", got, err, finds.Load())
+			}
+			if tc.status == 409 {
+				if err := d.Witness(t.Context(), receipt{"a", "t"}.handle(), "Hold", "wrong evidence"); !errors.Is(err, types.ErrRejected) {
+					t.Fatal(err)
+				}
+				if err := d.Withdraw(t.Context(), types.WithdrawRequest{Handle: receipt{"a", "t"}.handle(), Reason: "cancel"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status == 401 || tc.status == 403 || tc.status == 503 {
+				want := types.ErrPermanent
+				if tc.status == 503 {
+					want = types.ErrTransient
+				}
+				if _, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{receipt{"a", "t"}.handle()}}); !errors.Is(err, want) {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeskPollBatches(t *testing.T) {
+	var calls atomic.Int32
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		if len(ids) > 100 || r.URL.Query().Get("wait") != "0s" {
+			http.Error(w, "invalid poll", 400)
+			return
+		}
+		var asks []receipt
+		for _, id := range ids {
+			asks = append(asks, receipt{id, "t"})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"asks": asks})
+	})
+	var handles []string
+	for i := range 101 {
+		handles = append(handles, receipt{fmt.Sprint(i), "t"}.handle())
+	}
+	p, err := d.Poll(t.Context(), types.PollRequest{Handles: handles})
+	if err != nil || calls.Load() != 2 || len(p.Results) != len(handles) {
+		t.Fatalf("calls=%d results=%d err=%v", calls.Load(), len(p.Results), err)
+	}
+}
+
+func TestDeskRejectsWrongWorkspaceReceipt(t *testing.T) {
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"workspace_id":"other","thread_id":"t","ask_id":"a"}`)
+	})
+	if got, err := d.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d"}); !errors.Is(err, types.ErrUncertain) || got.Handle != "" {
+		t.Fatal(got, err)
+	}
+	if got, err := d.Find(t.Context(), types.FindRequest{DeliveryID: "d"}); !errors.Is(err, types.ErrTransient) || got.Handle != nil {
+		t.Fatal(got, err)
+	}
+}
+
+func TestDeskChoiceRoundTrip(t *testing.T) {
+	choice := strings.Repeat("Keep the existing policy. ", 14) + "Review again Friday."
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var ask struct {
+				Recommendation string
+				Options        []struct{ Label, Value string }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&ask); err != nil || ask.Recommendation != "Ship" || len(ask.Options) != 1 || ask.Options[0].Label != choice || ask.Options[0].Value != choice {
+				t.Errorf("unexpected choices: %+v, %v", ask, err)
+			}
+			io.WriteString(w, `{"workspace_id":"team","thread_id":"t","ask_id":"a"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"asks":[{"ask_id":"a","thread_id":"t","answer":{"response_text":%q,"assurance":3,"human":"operator"}}]}`, choice)
+	})
+	result, err := d.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d", Envelope: types.Envelope{
+		Question: "Ship?", Recommendation: "Ship", Default: choice, Evidence: map[string]any{"alternatives": []string{" Ship ", choice}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{result.Handle}})
+	if got := poll.Results[result.Handle]; err != nil || got.Choice != choice || got.Text != choice {
+		t.Fatal(got, err)
+	}
+}
+
+func TestDeskIgnoresLegacyV1EventHandles(t *testing.T) {
+	var calls atomic.Int32
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if got := r.URL.Query().Get("ids"); got != "a1" {
+			t.Errorf("expected only Desk id a1, got %q", got)
+		}
+		io.WriteString(w, `{"asks":[{"ask_id":"a1","thread_id":"t1"}]}`)
+	})
+	deskHandle := receipt{Ask: "a1", Thread: "t1"}.handle()
+	legacyHandle := "event:ev_798354a908d3eb8183e7e2b31a59436b"
+	p, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{legacyHandle, deskHandle}})
+	if err != nil || calls.Load() != 1 || len(p.Results) != 1 || p.Results[deskHandle].State != types.PollOpen {
+		t.Fatalf("calls=%d results=%+v err=%v", calls.Load(), p.Results, err)
+	}
+	pOnlyLegacy, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{legacyHandle}})
+	if err != nil || calls.Load() != 1 || len(pOnlyLegacy.Results) != 0 {
+		t.Fatalf("legacy-only poll should skip HTTP call: calls=%d results=%+v err=%v", calls.Load(), pOnlyLegacy.Results, err)
+	}
+	if err := d.Withdraw(t.Context(), types.WithdrawRequest{Handle: legacyHandle, Reason: "moot"}); err != nil || calls.Load() != 1 {
+		t.Fatalf("legacy withdraw should no-op: calls=%d err=%v", calls.Load(), err)
 	}
 }

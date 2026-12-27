@@ -86,9 +86,10 @@ func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
 	}
 }
 
-func TestANXAskConflictSettlesOnce(t *testing.T) {
+func TestANXAskConflictRejectsOnceAndFallsBack(t *testing.T) {
 	options := cfg()
-	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "anx", Home: "*"}}
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "anx", Home: "*"}, "fallback": {Home: "*"}}
+	options.Projects["default"].Routes[0].Chain = []string{"operator", "fallback"}
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
 	var calls atomic.Int32
 	ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
@@ -99,23 +100,23 @@ func TestANXAskConflictSettlesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := router.NewLocal("node", options, map[string]types.Driver{"operator": anx}, f.db, f.clock)
+	local := router.NewLocal("node", options, map[string]types.Driver{"operator": anx, "fallback": &recordingDriver{}}, f.db, f.clock)
 	f.engine, err = engine.New(f.db, judgment(types.OutcomeEscalate), localRouter{local}, engine.Options{Config: options, Clock: f.clock})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&logs)
-	defer log.SetOutput(prev)
 	item := intake(t, f, packet("key-reuse"))
 	for range 3 {
 		tick(t, f)
 		f.clock.Advance(time.Minute)
 	}
-	closed := assertClosed(t, f, item.ID, types.ClosedAnsweredElsewhere)
-	if calls.Load() != 1 || strings.Count(logs.String(), "conflict") != 1 || closed.Reason == "" {
-		t.Fatalf("calls=%d logs=%q receipt=%+v", calls.Load(), logs.String(), closed)
+	first, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || calls.Load() != 1 || first.Status != types.DeliveryRejected {
+		t.Fatalf("calls=%d first=%+v err=%v", calls.Load(), first, err)
+	}
+	fallback, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:1")
+	if err != nil || fallback.Status != types.DeliveryDelivered || escalation(t, f, item.ID).Closed != nil {
+		t.Fatalf("expected an open fallback ask, got %+v, err=%v", fallback, err)
 	}
 }
 

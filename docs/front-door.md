@@ -255,7 +255,8 @@ worker in the same thread could otherwise resolve its own ask.
 ## ANX
 
 Use Decision Desk v2 over HTTPS. Set the bearer token in the daemon environment
-on the channel home. The default variable is `ACDM_ANX_TOKEN`.
+on the channel home. Use the workspace-scoped agent token (`anxd_…`) and keep
+the token itself out of TOML. Route the project to the channel named `anx`.
 
 ```toml
 [channel.anx]
@@ -264,22 +265,29 @@ home = "*"
 ack_timeout = "45s"
 
 [channel.anx.options]
-base_url = "https://desk.example.org"
-workspace = "engineering"
-token_env = "ACDM_ANX_TOKEN"
+desk_url = "https://desk.example.org"
+workspace_id = "ws_example"
+token_env = "ANX_DESK_TOKEN"
 # webhook_url = "https://hooks.example.org/desk"
 # subject_ref = "multica:SCA-123"
 # sync_external = true
 ```
 
-The driver appends `/v2/{workspace}` and polls for up to 30 seconds per request.
-The name `anx` selects the same HTTP driver. Drain old CLI deliveries before
-switching because they lack the thread ID needed by Desk.
+The driver appends `/v2/{workspace_id}` and polls up to 100 asks per request
+with `wait=0s`. The default token variable is `ANX_DESK_TOKEN`. Existing
+`base_url` and `workspace` configurations keep their `ACDM_ANX_TOKEN` default.
+Use one pair of option names per channel. An explicit `token_env` overrides
+either default. The driver name `anx` also selects Desk. Drain old CLI
+deliveries before switching because they lack the thread ID needed by Desk.
 
 The envelope subject reference or external key overrides the configured default.
 Use evidence fields `situation`, `impact`, `recommendation_why`, `details`,
 `alternatives` (strings) and `review_links` (label and URL objects).
-Desk receives the question and notices without the rendered packet or answer token.
+For `human_gate` and `ui_approval`, include `impact`. The question supplies
+the situation when omitted. Desk displays the recommendation separately.
+The other choices use their full text as both label and value because the web
+client returns the selected label. Desk receives the question and notices
+without the rendered packet or answer token.
 
 Answers from T3 and other channels automatically relay with the winning
 delivery link or a channel handle reference. No evidence means withdrawal.
