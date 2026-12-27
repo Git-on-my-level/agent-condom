@@ -222,12 +222,18 @@ func (d *Desk) pollBatch(ctx context.Context, handles []string, results map[stri
 	ids := make([]string, 0, len(handles))
 	wanted := map[receipt]string{}
 	for _, h := range handles {
+		if strings.HasPrefix(h, "event:") {
+			continue
+		}
 		r, err := parseHandle(h)
 		if err != nil {
 			return err
 		}
 		ids = append(ids, r.Ask)
 		wanted[r] = h
+	}
+	if len(ids) == 0 {
+		return nil
 	}
 	var data struct {
 		Asks []struct {
@@ -293,6 +299,10 @@ func (d *Desk) update(ctx context.Context, h, verb string, payload map[string]an
 }
 
 func (d *Desk) Withdraw(ctx context.Context, q types.WithdrawRequest) error {
+	if strings.HasPrefix(q.Handle, "event:") {
+		log.Printf("acdm: Desk withdraw %q: ignoring retired v1 handle", q.Handle)
+		return nil
+	}
 	if q.Relay != nil {
 		return d.Relay(ctx, q.Handle, q.Relay.Answer, q.Relay.Evidence)
 	}

@@ -353,3 +353,27 @@ func TestDeskChoiceRoundTrip(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestDeskIgnoresLegacyV1EventHandles(t *testing.T) {
+	var calls atomic.Int32
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if got := r.URL.Query().Get("ids"); got != "a1" {
+			t.Errorf("expected only Desk id a1, got %q", got)
+		}
+		io.WriteString(w, `{"asks":[{"ask_id":"a1","thread_id":"t1"}]}`)
+	})
+	deskHandle := receipt{Ask: "a1", Thread: "t1"}.handle()
+	legacyHandle := "event:ev_798354a908d3eb8183e7e2b31a59436b"
+	p, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{legacyHandle, deskHandle}})
+	if err != nil || calls.Load() != 1 || len(p.Results) != 1 || p.Results[deskHandle].State != types.PollOpen {
+		t.Fatalf("calls=%d results=%+v err=%v", calls.Load(), p.Results, err)
+	}
+	pOnlyLegacy, err := d.Poll(t.Context(), types.PollRequest{Handles: []string{legacyHandle}})
+	if err != nil || calls.Load() != 1 || len(pOnlyLegacy.Results) != 0 {
+		t.Fatalf("legacy-only poll should skip HTTP call: calls=%d results=%+v err=%v", calls.Load(), pOnlyLegacy.Results, err)
+	}
+	if err := d.Withdraw(t.Context(), types.WithdrawRequest{Handle: legacyHandle, Reason: "moot"}); err != nil || calls.Load() != 1 {
+		t.Fatalf("legacy withdraw should no-op: calls=%d err=%v", calls.Load(), err)
+	}
+}
