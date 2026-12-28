@@ -123,12 +123,20 @@ func Open(ctx context.Context, opts Options) (_ *Store, err error) {
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version == 0 {
-			_, err := tx.ExecContext(ctx, `
+		if version < 1 {
+			if _, err := tx.ExecContext(ctx, `
 				ALTER TABLE pending_answers ADD COLUMN remember TEXT NOT NULL DEFAULT '';
 				ALTER TABLE pending_answers ADD COLUMN remember_days INTEGER NOT NULL DEFAULT 0;
-				PRAGMA user_version=1;`)
-			return err
+				PRAGMA user_version=1;`); err != nil {
+				return err
+			}
+		}
+		if version < 2 {
+			if _, err := tx.ExecContext(ctx, `
+				ALTER TABLE precedents ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+				PRAGMA user_version=2;`); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {

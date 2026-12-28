@@ -233,16 +233,30 @@ const RememberAuto = "@auto"
 // AutoRememberDays is the lifetime of an automatically recorded precedent.
 const AutoRememberDays = 14
 
+// PrecedentOption records one option presented to the human when a ruling was made.
+type PrecedentOption struct {
+	Label       string `json:"label"`
+	Picked      bool   `json:"picked,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
 // Precedent is a standing rule associated with a project and its classes.
 type Precedent struct {
-	ID        string     `json:"id"`
-	Project   string     `json:"project"`
-	Classes   []string   `json:"classes"`
-	RuleText  string     `json:"rule_text"`
-	CreatedBy string     `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Active    bool       `json:"active"`
+	ID                 string            `json:"id"`
+	Project            string            `json:"project"`
+	Classes            []string          `json:"classes"`
+	RuleText           string            `json:"rule_text"`
+	Question           string            `json:"question,omitempty"`
+	Words              string            `json:"words,omitempty"`
+	Options            []PrecedentOption `json:"options,omitempty"`
+	Status             string            `json:"status,omitempty"`
+	Condition          string            `json:"condition,omitempty"`
+	SurvivingExcerpts  []string          `json:"surviving_excerpts,omitempty"`
+	SourceEscalationID string            `json:"source_escalation_id,omitempty"`
+	CreatedBy          string            `json:"created_by"`
+	CreatedAt          time.Time         `json:"created_at"`
+	ExpiresAt          *time.Time        `json:"expires_at,omitempty"`
+	Active             bool              `json:"active"`
 }
 
 // AlertRecord tracks an active condition and its repeat schedule.

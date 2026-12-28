@@ -143,6 +143,14 @@ Replay runs recorded judgments through the candidate policy (add `--rejudge` to 
 
 Runs on macOS and Linux.
 
+## Works well with
+
+`agent-condom` runs completely standalone (single Go binary, local SQLite, built-in `inbox` channel). When you grow into a multi-host or multi-agent fleet, it composes cleanly with:
+
+- **[Agent Nexus (`anx`)](https://github.com/Git-on-my-level/agent-nexus)** — a lightweight Decision Desk and dashboard front door (`driver = "anx_desk"` built in) for structured human review and verified answers (`Relayed < Witnessed < Direct`).
+- **[Shared Context](https://github.com/Git-on-my-level/shared-context)** — a private Postgres + HTTP MCP hub you can use as a locked, multi-host standing rulings ledger (`precedents_cmd` + `on_precedent_cmd`; see [contrib/precedents/shared-context/](contrib/precedents/shared-context/README.md)).
+- **[`gbasin/rulings`](https://github.com/gbasin/rulings)** — a local-first Git ledger of verbatim human decisions if you prefer Git + local search over a hosted hub (see [contrib/precedents/rulings/](contrib/precedents/rulings/README.md)).
+
 ## Docs
 
 - [docs/onboarding.md](docs/onboarding.md): setup walkthrough for agents and humans

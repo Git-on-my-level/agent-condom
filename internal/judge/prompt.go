@@ -16,28 +16,36 @@ import (
 
 // PromptData is available to project-supplied Go text templates.
 type PromptData struct {
-	Now        time.Time
-	Envelope   types.Envelope
-	Analysis   policy.Analysis
-	Classes    []policy.Class
-	Thresholds []policy.MoneyThreshold
-	Precedents []types.Precedent
+	Now             time.Time
+	Envelope        types.Envelope
+	Analysis        policy.Analysis
+	Classes         []policy.Class
+	Thresholds      []policy.MoneyThreshold
+	Precedents      []types.Precedent
+	PrecedentsError string
 }
 
 // RenderPrompt renders the default or project template. Only active,
 // applicable precedents are exposed to the template.
 func RenderPrompt(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent) (string, error) {
+	return RenderPromptWithError(prompt, e, a, p, now, precedents, "")
+}
+
+// RenderPromptWithError renders the prompt and exposes any external precedent
+// lookup error so the judge never treats a failed lookup as "no precedent".
+func RenderPromptWithError(prompt string, e types.Envelope, a policy.Analysis, p policy.Policy, now time.Time, precedents []types.Precedent, precedentsErr string) (string, error) {
 	tmpl, err := promptTemplate(prompt)
 	if err != nil {
 		return "", err
 	}
 	data := PromptData{
-		Now:        now.UTC(),
-		Envelope:   judgeEnvelope(e),
-		Analysis:   a,
-		Classes:    p.Classes(),
-		Thresholds: p.Thresholds(),
-		Precedents: activePrecedents(precedents, e.Project, a.Classes, now),
+		Now:             now.UTC(),
+		Envelope:        judgeEnvelope(e),
+		Analysis:        a,
+		Classes:         p.Classes(),
+		Thresholds:      p.Thresholds(),
+		Precedents:      activePrecedents(precedents, e.Project, a.Classes, now),
+		PrecedentsError: strings.TrimSpace(precedentsErr),
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
@@ -86,10 +94,18 @@ func activePrecedents(precedents []types.Precedent, project string, _ []string, 
 	active := make([]types.Precedent, 0, len(precedents))
 	seen := make(map[string]bool)
 	for _, rule := range precedents {
+		hasText := strings.TrimSpace(rule.RuleText) != "" || strings.TrimSpace(rule.Words) != ""
 		if !rule.Active || rule.Project != project || rule.ID == "" || seen[rule.ID] ||
-			strings.TrimSpace(rule.RuleText) == "" || rule.CreatedAt.After(now) ||
+			!hasText || rule.CreatedAt.After(now) ||
 			rule.ExpiresAt != nil && !rule.ExpiresAt.After(now) {
 			continue
+		}
+		// Local escalation-derived precedents keep the raw ask question in SQLite
+		// and on_precedent_cmd for provenance, but omit it from unrelated prompts
+		// when an explicit RuleText already summarizes the standing rule.
+		if rule.SourceEscalationID != "" && strings.TrimSpace(rule.RuleText) != "" {
+			rule.Question = ""
+			rule.Options = nil
 		}
 		active = append(active, rule)
 		seen[rule.ID] = true

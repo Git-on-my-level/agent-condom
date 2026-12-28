@@ -220,6 +220,7 @@ func (c *command) resolve(ctx context.Context, args []string) (int, error) {
 	flags.StringVar(&req.By, "by", "", "answer author")
 	flags.StringVar(&req.Remember, "remember", "", "standing precedent text (default: record this decision as a precedent)")
 	flags.IntVar(&req.RememberDays, "remember-days", 0, "precedent lifetime in days")
+	flags.BoolVar(&req.AllowOneTime, "allow-one-time", false, "override one-time approval refusal on explicit --remember")
 	noRemember := flags.Bool("no-remember", false, "do not record this decision as a precedent")
 	if err := c.parse(flags, args, 1, 1); err != nil {
 		return 2, err

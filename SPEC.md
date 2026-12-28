@@ -119,10 +119,13 @@ Optional `detect` primitives (`money_threshold`, `regex`, `field_present`, `fiel
 ### 4.2 Standing Precedents ("Approve + Remember")
 
 To prevent humans from answering the same edge case repeatedly:
-- Precedents live in SQLite (`acdm rule add|list|expire`), static TOML (`[[project.<name>.precedent]]`), or an optional external exec hook (`precedents_cmd`, e.g., reading an external rulings registry).
-- Active precedents for the project (newest 50) are injected into the judge prompt as prior human rulings, with their class scopes; the judge decides whether one applies.
+- Precedents live in SQLite (`acdm rule add|list|expire`), static TOML (`[[project.<name>.precedent]]`), or an optional external exec hook (`precedents_cmd`, e.g., reading a `shared-context` rulings circle or a `gbasin/rulings` Git ledger).
+- `precedents_cmd` receives `{"project": ..., "classes": [...], "question": ..., "envelope": ...}` (callback and `preferred_handle` stripped) on stdin, bounded by `precedents_timeout` (default `5s`), and returns a JSON array of `Precedent` objects. External precedents may supply verbatim `question`, `words`, `options`, `status` (`in_force` | `conditional`), `condition`, and `surviving_excerpts` alongside `rule_text`.
+- If `precedents_cmd` fails, the error is surfaced to the judge prompt (`PrecedentsError`) so a broken lookup is never mistaken for "no prior ruling exists". Setting `precedents_fail_closed = true` on a project upgrades any `auto_answer` to `escalate` (`guard = "precedents_unavailable"`) when `precedents_cmd` fails.
+- Active precedents for the project (up to 50) are injected into the judge prompt as prior human rulings, with their class scopes; the judge decides whether one applies.
 - When the judge relies on a precedent, it cites `precedent_ids: [...]` in its JSON output and on the receipt.
-- `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent in one step.
+- `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent with verbatim `question`, `words`, `options`, and `source_escalation_id` in one step. Explicit precedent writes refuse secrets and common one-time tactical approvals (`--allow-one-time` overrides the one-time check; secrets are always refused). Automatic `@auto` context notes skip one-time approvals silently without blocking resolution.
+- Optional `on_precedent_cmd` on a project runs asynchronously with each newly created explicit standing precedent JSON on stdin, allowing write-back to an external ledger (`contrib/precedents/`).
 - **Safety rail:** A precedent informs the judge; `p0` passthrough and receipts remain auditable.
 
 ### 4.3 Judge Fallback Chain & Guard Matrix

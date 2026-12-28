@@ -22,16 +22,25 @@ func TestAddPrecedentAndExpireLifecycle(t *testing.T) {
 
 	exp := clock.Now().Add(24 * time.Hour)
 	if err := db.AddPrecedent(t.Context(), types.Precedent{
-		Project:   "default",
-		Classes:   []string{"spend"},
-		RuleText:  "Approve routine CI runner renewals under $20/mo",
-		CreatedBy: "Alex",
-		ExpiresAt: &exp,
+		Project:           "default",
+		Classes:           []string{"spend"},
+		RuleText:          "Approve routine CI runner renewals under $20/mo",
+		Question:          "Can CI runner renewals under $20/mo be auto-approved?",
+		Words:             "Yes, routine CI runner renewals under $20/mo are fine.",
+		Status:            "conditional",
+		Condition:         "under $20/mo",
+		SurvivingExcerpts: []string{"No unpriced clusters"},
+		CreatedBy:         "Alex",
+		ExpiresAt:         &exp,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	active, err := db.ActivePrecedents(t.Context(), "default")
-	if err != nil || len(active) != 1 || active[0].ID == "" || !active[0].Active {
+	if err != nil || len(active) != 1 || active[0].ID == "" || !active[0].Active ||
+		active[0].Question != "Can CI runner renewals under $20/mo be auto-approved?" ||
+		active[0].Words != "Yes, routine CI runner renewals under $20/mo are fine." ||
+		active[0].Status != "conditional" || active[0].Condition != "under $20/mo" ||
+		len(active[0].SurvivingExcerpts) != 1 || active[0].SurvivingExcerpts[0] != "No unpriced clusters" {
 		t.Fatalf("ActivePrecedents = %+v, %v", active, err)
 	}
 	if err := db.ExpirePrecedent(t.Context(), active[0].ID); err != nil {
@@ -40,6 +49,65 @@ func TestAddPrecedentAndExpireLifecycle(t *testing.T) {
 	active, err = db.ActivePrecedents(t.Context(), "default")
 	if err != nil || len(active) != 0 {
 		t.Fatalf("ActivePrecedents after expire = %+v, %v", active, err)
+	}
+}
+
+func TestResolvePrecedentWriteGuardsAndProvenance(t *testing.T) {
+	clock := types.NewFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	db, err := store.Open(t.Context(), store.Options{Node: "node", DataDir: t.TempDir(), Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	makeDelivered := func(key, question string) (string, string) {
+		t.Helper()
+		res, err := db.CreateOrGetEscalationTTL(t.Context(), types.Envelope{
+			IdempotencyKey: key, Project: "default", Question: question, Recommendation: "Proceed", Default: "Hold",
+		}, "live", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveJudgment(t.Context(), res.Escalation.ID, types.Judged{
+			Outcome: types.OutcomeEscalate, Urgency: types.UrgencyAsync, Classes: []string{"access"}, Source: types.SourceJudge,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.StartRouting(t.Context(), res.Escalation.ID); err != nil {
+			t.Fatal(err)
+		}
+		token, err := db.BeginDelivery(t.Context(), types.Delivery{
+			DeliveryID: key + ":d0", EscalationID: res.Escalation.ID, Channel: "inbox", ChainIndex: 0,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Escalation.ID, token
+	}
+
+	// @auto skips one-time tactical approvals without blocking human resolution.
+	id1, tok1 := makeDelivered("one-time-auto", "Merge PR #42 now?")
+	tr1, err := db.ResolveEscalation(t.Context(), id1, store.Resolution{
+		Token: tok1, Choice: "Approved", By: "David", Remember: types.RememberAuto,
+	})
+	if err != nil || tr1.Escalation.Closed == nil || tr1.Precedent != nil {
+		t.Fatalf("@auto one-time resolve: tr=%+v err=%v", tr1, err)
+	}
+
+	// Explicit --remember refuses one-time approvals unless AllowOneTime is set.
+	id2, tok2 := makeDelivered("one-time-explicit", "Merge PR #43 now?")
+	if _, err := db.ResolveEscalation(t.Context(), id2, store.Resolution{
+		Token: tok2, Choice: "Yes, merge this PR", By: "David", Remember: "Yes, merge this PR",
+	}); err == nil {
+		t.Fatal("expected explicit one-time --remember to be refused")
+	}
+	tr2, err := db.ResolveEscalation(t.Context(), id2, store.Resolution{
+		Token: tok2, Choice: "Proceed", Text: "Admin-merge green PRs automatically", By: "David",
+		Remember: "Admin-merge green PRs automatically",
+	})
+	if err != nil || tr2.Precedent == nil || tr2.Precedent.SourceEscalationID != id2 ||
+		tr2.Precedent.Question != "Merge PR #43 now?" || len(tr2.Precedent.Options) != 2 || !tr2.Precedent.Options[0].Picked {
+		t.Fatalf("explicit standing --remember: tr=%+v err=%v", tr2, err)
 	}
 }
 

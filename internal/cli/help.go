@@ -233,8 +233,13 @@ Add a standing precedent.
   --text TEXT        the rule
   --project PROJECT  project it applies to (default "default")
   --classes A,B      class names it covers
+  --question TEXT    exact question answered
+  --words TEXT       exact verbatim human words
+  --status STATUS    in_force (default) or conditional
+  --condition TEXT   condition for a conditional precedent
   --by NAME          author
   --expires DATE     YYYY-MM-DD, UTC
+  --allow-one-time   override one-time approval refusal
   --url URL          node URL (default $ACDM_URL, else the local node)
 
 Here --text is the rule; use --output text for readable output.

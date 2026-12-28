@@ -126,8 +126,13 @@ func (e *Engine) Intake(ctx context.Context, envelope types.Envelope) (store.Int
 
 func (e *Engine) Resolve(ctx context.Context, id string, answer store.Resolution) (types.Escalation, error) {
 	result, err := e.db.ResolveEscalation(ctx, id, answer)
-	if err == nil && !e.opts.AsyncWithdraw {
-		e.tryWithdraw(ctx, result.Withdraw, string(types.ClosedResolved))
+	if err == nil {
+		if !e.opts.AsyncWithdraw {
+			e.tryWithdraw(ctx, result.Withdraw, string(types.ClosedResolved))
+		}
+		if result.Precedent != nil {
+			e.NotifyPrecedent(*result.Precedent)
+		}
 	}
 	return result.Escalation, err
 }

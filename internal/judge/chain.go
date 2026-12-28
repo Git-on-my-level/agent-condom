@@ -24,14 +24,15 @@ const (
 )
 
 // ChainRunner executes judges for one project. Prompt is a Go text template.
-// PrecedentsCmd receives a JSON object with project and classes on stdin and
-// returns a JSON array of types.Precedent on stdout.
+// PrecedentsCmd receives a JSON object with project, classes, question, and the
+// sanitized envelope on stdin and returns a JSON array of types.Precedent on stdout.
 type ChainRunner struct {
-	Config            config.JudgeConfig
-	Prompt            string
-	StaticPrecedents  []config.StaticPrecedent
-	PrecedentsCmd     []string
-	PrecedentsTimeout time.Duration
+	Config               config.JudgeConfig
+	Prompt               string
+	StaticPrecedents     []config.StaticPrecedent
+	PrecedentsCmd        []string
+	PrecedentsTimeout    time.Duration
+	PrecedentsFailClosed bool
 }
 
 // NewChainRunner applies the project's judge settings. Project.Prompt is an
@@ -51,9 +52,16 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 			global.ShadowPerDay = *override.ShadowPerDay
 		}
 	}
+	var precTimeout time.Duration
+	if project.PrecedentsTimeout != "" {
+		if d, err := time.ParseDuration(project.PrecedentsTimeout); err == nil && d > 0 {
+			precTimeout = d
+		}
+	}
 	return ChainRunner{
 		Config: global, Prompt: project.Prompt,
 		StaticPrecedents: project.Precedents, PrecedentsCmd: project.PrecedentsCmd,
+		PrecedentsTimeout: precTimeout, PrecedentsFailClosed: project.PrecedentsFailClosed,
 	}
 }
 
@@ -67,7 +75,11 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 		return policy.Normalize(e, nil, a, final, routeSkipJudge), nil
 	}
 	precedents, hookErr := r.precedents(ctx, e, a, now, local)
-	prompt, err := RenderPrompt(r.Prompt, e, a, p, now, precedents)
+	var precErrText string
+	if hookErr != nil {
+		precErrText = hookErr.Error()
+	}
+	prompt, err := RenderPromptWithError(r.Prompt, e, a, p, now, precedents, precErrText)
 	if err != nil {
 		return fallback(e, a, final, errors.Join(hookErr, err))
 	}
@@ -103,6 +115,10 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 					})
 					if hookErr != nil {
 						j.JudgeError = hookErr.Error()
+						if r.PrecedentsFailClosed && j.Outcome == types.OutcomeAutoAnswer {
+							j.Outcome = types.OutcomeEscalate
+							j.Guard = "precedents_unavailable"
+						}
 					}
 					verifyAutoAnswer(ctx, r.Config.VerifyAutoAnswer, e, &j)
 					return j, nil
@@ -177,21 +193,24 @@ func (r ChainRunner) precedents(ctx context.Context, e types.Envelope, a policy.
 	var err error
 	if len(r.PrecedentsCmd) > 0 {
 		var external []types.Precedent
-		external, err = r.externalPrecedents(ctx, e.Project, a.Classes)
+		external, err = r.externalPrecedents(ctx, e, a.Classes)
 		all = append(all, external...)
 	}
 	return activePrecedents(all, e.Project, a.Classes, now), err
 }
 
-func (r ChainRunner) externalPrecedents(ctx context.Context, project string, classes []string) ([]types.Precedent, error) {
+func (r ChainRunner) externalPrecedents(ctx context.Context, e types.Envelope, classes []string) ([]types.Precedent, error) {
 	timeout := r.PrecedentsTimeout
 	if timeout <= 0 {
 		timeout = defaultPrecedentTimeout
 	}
+	sanitized := judgeEnvelope(e)
 	input, err := json.Marshal(struct {
-		Project string   `json:"project"`
-		Classes []string `json:"classes"`
-	}{project, classes})
+		Project  string         `json:"project"`
+		Classes  []string       `json:"classes"`
+		Question string         `json:"question"`
+		Envelope types.Envelope `json:"envelope"`
+	}{sanitized.Project, classes, sanitized.Question, sanitized})
 	if err != nil {
 		return nil, err
 	}

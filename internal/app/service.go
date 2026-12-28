@@ -10,6 +10,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/peer"
+	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -48,7 +49,7 @@ func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideR
 	}
 	result, err := s.engine.Resolve(ctx, req.ID, store.Resolution{
 		DeliveryID: req.DeliveryID, Token: req.Token, Choice: req.Choice, Text: req.Text, By: req.By,
-		Remember: req.Remember, RememberDays: req.RememberDays,
+		Remember: req.Remember, RememberDays: req.RememberDays, AllowOneTime: req.AllowOneTime,
 	})
 	if err == nil {
 		return api.DecideResult{Escalation: &result}, nil
@@ -84,12 +85,25 @@ func (s service) AddRule(ctx context.Context, req api.AddRuleRequest) (types.Pre
 	if err := s.validateProject(req.Project); err != nil {
 		return types.Precedent{}, err
 	}
+	if err := policy.ValidatePrecedentWrite(req.RuleText, req.Question, req.Words, req.AllowOneTime); err != nil {
+		return types.Precedent{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
+	}
+	status := req.Status
+	if status == "" {
+		status = "in_force"
+	}
 	now := s.clock.Now().UTC()
 	rule := types.Precedent{
 		ID: types.NewEscalationID(s.node, now), Project: req.Project, Classes: req.Classes,
-		RuleText: req.RuleText, CreatedBy: req.CreatedBy, CreatedAt: now, ExpiresAt: req.ExpiresAt, Active: true,
+		RuleText: req.RuleText, Question: req.Question, Words: req.Words,
+		Status: status, Condition: req.Condition,
+		CreatedBy: req.CreatedBy, CreatedAt: now, ExpiresAt: req.ExpiresAt, Active: true,
 	}
-	return rule, s.db.AddPrecedent(ctx, rule)
+	if err := s.db.AddPrecedent(ctx, rule); err != nil {
+		return rule, err
+	}
+	s.engine.NotifyPrecedent(rule)
+	return rule, nil
 }
 
 func (s service) ExpireRule(ctx context.Context, id string) error {
@@ -136,7 +150,7 @@ func apiError(err error) error {
 		return api.ErrIdempotencyConflict
 	case errors.Is(err, store.ErrNotFound):
 		return api.ErrNotFound
-	case errors.Is(err, engine.ErrUnknownProject):
+	case errors.Is(err, engine.ErrUnknownProject), errors.Is(err, policy.ErrPrecedentSecret), errors.Is(err, policy.ErrPrecedentOneTime):
 		return fmt.Errorf("%w: %w", api.ErrInvalid, err)
 	case errors.As(err, &closed):
 		return fmt.Errorf("%w: %w", api.ErrConflict, err)

@@ -97,6 +97,17 @@ func Validate(cfg *Config, localNodeName string) error {
 		if err := validateTTL(path, project.MinHumanTTL); err != nil {
 			return err
 		}
+		if len(project.PrecedentsCmd) > 0 && project.PrecedentsCmd[0] == "" {
+			return fmt.Errorf("%s.precedents_cmd: a command is required", path)
+		}
+		if project.PrecedentsTimeout != "" {
+			if d, err := time.ParseDuration(project.PrecedentsTimeout); err != nil || d <= 0 {
+				return fmt.Errorf("%s.precedents_timeout: invalid positive duration %q", path, project.PrecedentsTimeout)
+			}
+		}
+		if len(project.OnPrecedentCmd) > 0 && project.OnPrecedentCmd[0] == "" {
+			return fmt.Errorf("%s.on_precedent_cmd: a command is required", path)
+		}
 	}
 	return nil
 }

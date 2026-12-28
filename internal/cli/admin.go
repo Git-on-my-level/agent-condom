@@ -33,7 +33,12 @@ func (c *command) rule(ctx context.Context, args []string) (int, error) {
 		var req api.AddRuleRequest
 		flags.StringVar(&req.Project, "project", "default", "precedent project")
 		flags.StringVar(&req.RuleText, "text", "", "precedent text")
+		flags.StringVar(&req.Question, "question", "", "exact question answered (optional)")
+		flags.StringVar(&req.Words, "words", "", "exact verbatim human words (optional)")
+		flags.StringVar(&req.Status, "status", "", "precedent status (default in_force, or conditional)")
+		flags.StringVar(&req.Condition, "condition", "", "condition under which a conditional precedent binds")
 		flags.StringVar(&req.CreatedBy, "by", "", "precedent author")
+		flags.BoolVar(&req.AllowOneTime, "allow-one-time", false, "override one-time approval refusal when the rule really is standing")
 		classes := flags.String("classes", "", "comma-separated class names")
 		expires := flags.String("expires", "", "expiration date (YYYY-MM-DD, UTC)")
 		if err := c.parse(flags, args, 0, 0); err != nil {
@@ -368,6 +373,9 @@ func executableChecks(cfg *config.Config, localNode string) []Check {
 	for name, project := range cfg.Projects {
 		if len(project.PrecedentsCmd) > 0 {
 			check("project."+name+".precedents_cmd", project.PrecedentsCmd)
+		}
+		if len(project.OnPrecedentCmd) > 0 {
+			check("project."+name+".on_precedent_cmd", project.OnPrecedentCmd)
 		}
 		if project.Judge != nil {
 			for i, runner := range project.Judge.Chain {
