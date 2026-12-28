@@ -25,6 +25,7 @@ Observe:
   version   Print the acdm version
 
 Operate:
+  update    Inspect or update the installed CLI
   init      Write starter config and a node identity
   serve     Run the node daemon in the foreground
   service   Manage the background service
@@ -52,6 +53,37 @@ const envelopeTemplate = `{"idempotency_key":"repo:task:hash","project":"default
 // leafHelp maps a command path to its help. The first line is the syntax that
 // usage errors repeat.
 var leafHelp = map[string]string{
+	"update": `Usage: acdm update status | now [--check] | policy auto|notify|off
+
+Status reads local state. Use now --check to query GitHub without installing.
+Writable stable releases update in the background once per UTC day by default.
+Notify checks for releases and warns on a later terminal invocation. Off stops
+background checks. ACDM_UPDATE_POLICY overrides ACDM_AUTO_UPDATE and saved policy.
+
+Example:
+  acdm update now --check
+`,
+	"update status": `Usage: acdm update status
+
+Print the resolved path, SHA-256, policy and local update history offline.
+
+Example:
+  acdm update status
+`,
+	"update now": `Usage: acdm update now [--check]
+
+Install a newer stable release. --check only queries GitHub.
+
+Example:
+  acdm update now --check
+`,
+	"update policy": `Usage: acdm update policy auto|notify|off
+
+Save the background update policy for this user.
+
+Example:
+  acdm update policy notify
+`,
 	"ask": `Usage: acdm ask (--file FILE | FILE | --template) [--wait DURATION | --no-wait]
 
 Submit a JSON envelope and wait for the decision. FILE - reads stdin.

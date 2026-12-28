@@ -62,6 +62,24 @@ New installs start in `shadow` mode: asks are judged and recorded but never deli
 
 An acdm `auto_answer` never substitutes for explicit human approval required by Amp permissions, organization policy, or task instructions.
 
+## CLI updates
+
+Writable stable releases check GitHub and install newer versions in the background
+on the first eligible command each UTC day. Development builds, source checkouts
+and CI skip automatic updates. Running services pick up the new binary on restart.
+
+```sh
+acdm update status          # local version, SHA-256, policy and last result
+acdm update now --check     # query GitHub without writing files
+acdm update now             # verify SHA-256, probe, swap and roll back on probe failure
+acdm update policy notify   # auto (default), notify or off
+```
+
+With `notify`, a later terminal invocation reports an available release at most
+once per UTC day. `off` leaves manual updates available. `ACDM_UPDATE_POLICY`
+takes precedence over `ACDM_AUTO_UPDATE`, then the saved policy in
+`$XDG_CONFIG_HOME/acdm/update-policy.json` (default `~/.config/acdm`).
+
 ## What an ask looks like
 
 Agents submit a small JSON envelope. Here, an agent wants to drop a table in prod:

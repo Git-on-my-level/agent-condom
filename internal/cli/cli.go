@@ -20,6 +20,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/mcp"
 	"github.com/Git-on-my-level/agent-condom/internal/replay"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
+	"github.com/Git-on-my-level/agent-condom/internal/update"
 )
 
 const unreachableGuidance = "acdm node unreachable. Proceed only with a reversible default. If no reversible default is available, hold until the node returns."
@@ -140,7 +141,17 @@ func (c *command) run(ctx context.Context, args []string) (int, error) {
 		return 2, fmt.Errorf("unknown command %q", name)
 	}
 	c.topic = name
+	if name != "version" && name != "update" {
+		if m, err := update.New(c.Version); err == nil {
+			stderr, _ := c.Err.(*os.File)
+			if notice := m.Schedule(name, args, stderr); notice != "" {
+				c.warn(notice)
+			}
+		}
+	}
 	switch name {
+	case "update":
+		return c.update(ctx, args)
 	case "version":
 		if err := c.parse(c.flags(name), args, 0, 0); err != nil {
 			return 2, err

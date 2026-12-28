@@ -21,7 +21,7 @@ import (
 
 var commands = []string{
 	"init", "serve", "doctor", "ask", "submit", "await", "inbox", "resolve", "withdraw", "rule",
-	"eval", "replay", "report", "status", "mode", "callback", "mcp", "service", "version",
+	"eval", "replay", "report", "status", "mode", "callback", "mcp", "service", "version", "update",
 }
 
 // A nil Client and Runtime make any command that acts panic or fail.
@@ -40,7 +40,7 @@ func TestHelpPrintsToStdout(t *testing.T) {
 		}
 	}
 	topics := append([]string{
-		"rule add", "rule list", "rule expire", "mcp config", "mcp serve",
+		"update status", "update now", "update policy", "rule add", "rule list", "rule expire", "mcp config", "mcp serve",
 		"service install", "service uninstall", "service status",
 	}, commands...)
 	for _, topic := range topics {
@@ -387,5 +387,30 @@ func TestMCPSubcommandLeadingOutputFlagsAndHelp(t *testing.T) {
 	line := parseError(t, []string{"mcp", "help", "bogus"}, out, stderr)
 	if code != 2 || line.Code != "usage" {
 		t.Fatalf("mcp help bogus = %d, %+v", code, line)
+	}
+}
+
+func TestUpdateCommands(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("ACDM_UPDATE_POLICY", "")
+	t.Setenv("ACDM_AUTO_UPDATE", "")
+	for _, args := range [][]string{{"update", "policy", "invalid"}, {"update", "status", "--check"}, {"update", "now", "--scheduled", "--check"}, {"update", "policy"}} {
+		code, out, stderr := run(t, args, "", cli.Deps{})
+		if code != 2 || parseError(t, args, out, stderr).Code != "usage" {
+			t.Errorf("%v: %d %s", args, code, stderr)
+		}
+	}
+	code, out, stderr := run(t, []string{"update", "policy", "notify", "--text"}, "", cli.Deps{})
+	if code != 0 || !strings.Contains(out, "notify") || stderr != "" {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = run(t, []string{"--json", "update", "status"}, "", cli.Deps{})
+	var s map[string]any
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &s) != nil || s["managed"] != false || s["policy"] != "notify" || s["failure_reason"] != "" {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = run(t, []string{"update", "now"}, "", cli.Deps{})
+	if code != 1 || out != "" || !strings.Contains(stderr, "unmanaged install") {
+		t.Fatal(code, out, stderr)
 	}
 }
