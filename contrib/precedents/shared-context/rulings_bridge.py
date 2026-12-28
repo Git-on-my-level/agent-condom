@@ -409,28 +409,28 @@ def cmd_audit(args):
     rulings = q("SELECT id, project, topic, words FROM rulings ORDER BY id")
     events = q("SELECT event_id, ruling_id, status, superseded_by, at FROM ruling_events ORDER BY ruling_id, at DESC, event_id DESC")
     partials = q("SELECT id, source_ruling_id, replacement_ruling_id, surviving_excerpt FROM partial_supersessions ORDER BY id")
-    # _commits records every audited row mutation in shared-context.
+    # _commits + history diff record every audited row op on rulings in shared-context.
     mutated = []
     commit_err = None
     try:
         commits = query_paginated(
             args.ctx_bin, args.workspace, args.circle,
-            "SELECT id, summary, diff FROM _commits WHERE summary IS NOT NULL ORDER BY seq DESC",
+            "SELECT id, truncated FROM _commits WHERE 'rulings' = ANY(tables_touched) AND row_changes_count > 0 ORDER BY created_at DESC, id DESC",
             timeout=args.timeout, page=50,
         )
         for c in commits:
-            diff = c.get("diff")
-            if isinstance(diff, str):
-                try:
-                    diff = json.loads(diff)
-                except json.JSONDecodeError:
-                    diff = None
-            if isinstance(diff, list):
-                for entry in diff:
-                    if entry.get("table") == "rulings" and entry.get("op") in ("UPDATE", "DELETE"):
-                        mutated.append(entry)
+            if c.get("truncated"):
+                mutated.append({"table_name": "rulings", "op": "TRUNCATED_COMMIT", "pk": c.get("id")})
+            diff = run_ctx(
+                args.ctx_bin, args.workspace,
+                ["call", "history", "--json-body", json.dumps({"circle": args.circle, "action": "diff", "commit_id": c["id"]})],
+                timeout=args.timeout,
+            )
+            for entry in diff.get("changes") or []:
+                if entry.get("table_name") == "rulings" and entry.get("op") in ("UPDATE", "DELETE"):
+                    mutated.append(entry)
     except Exception as exc:
-        commit_err = f"immutability: failed to query _commits ({exc})"
+        commit_err = f"immutability: failed to audit _commits ({exc})"
     report = audit_data(rulings, events, partials, mutated)
     if commit_err:
         report["errors"].append(commit_err)
