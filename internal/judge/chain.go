@@ -81,7 +81,7 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 	}
 	prompt, err := RenderPromptWithError(r.Prompt, e, a, p, now, precedents, precErrText)
 	if err != nil {
-		return fallback(e, a, final, errors.Join(hookErr, err))
+		return r.fallback(e, a, final, hookErr != nil, errors.Join(hookErr, err))
 	}
 
 	var failures []error
@@ -100,7 +100,7 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 		}
 		for attempt := 1; attempt <= attempts; attempt++ {
 			if ctx.Err() != nil {
-				return fallback(e, a, final, errors.Join(append(failures, ctx.Err())...))
+				return r.fallback(e, a, final, hookErr != nil, errors.Join(append(failures, ctx.Err())...))
 			}
 			out, err := runAttempt(ctx, entry, timeout, e, prompt)
 			if err == nil {
@@ -127,11 +127,15 @@ func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy,
 			failures = append(failures, fmt.Errorf("judge %d attempt %d: %w", i, attempt, err))
 		}
 	}
-	return fallback(e, a, final, errors.Join(failures...))
+	return r.fallback(e, a, final, hookErr != nil, errors.Join(failures...))
 }
 
-func fallback(e types.Envelope, a policy.Analysis, final types.Outcome, err error) (types.Judged, error) {
+func (r ChainRunner) fallback(e types.Envelope, a policy.Analysis, final types.Outcome, precedentsFailed bool, err error) (types.Judged, error) {
 	j := policy.Normalize(e, nil, a, final, false)
+	if precedentsFailed && r.PrecedentsFailClosed && j.Outcome == types.OutcomeAutoAnswer {
+		j.Outcome = types.OutcomeEscalate
+		j.Guard = "precedents_unavailable"
+	}
 	j.JudgeError = err.Error()
 	return j, err
 }
@@ -184,18 +188,24 @@ func writeRequest(path string, e types.Envelope) error {
 }
 
 func (r ChainRunner) precedents(ctx context.Context, e types.Envelope, a policy.Analysis, now time.Time, local []types.Precedent) ([]types.Precedent, error) {
-	all := slices.Clone(local)
-	for _, rule := range r.StaticPrecedents {
-		all = append(all, types.Precedent{
-			ID: rule.ID, Project: e.Project, Classes: rule.Classes, RuleText: rule.RuleText, Active: true,
-		})
-	}
+	// Order: query-ranked external precedents first, then static config rules,
+	// then local SQLite precedents newest-first so relevance-ranked external
+	// rulings are never evicted by recent local context notes.
+	var all []types.Precedent
 	var err error
 	if len(r.PrecedentsCmd) > 0 {
 		var external []types.Precedent
 		external, err = r.externalPrecedents(ctx, e, a.Classes)
 		all = append(all, external...)
 	}
+	for _, rule := range r.StaticPrecedents {
+		all = append(all, types.Precedent{
+			ID: rule.ID, Project: e.Project, Classes: rule.Classes, RuleText: rule.RuleText, Active: true,
+		})
+	}
+	localSorted := slices.Clone(local)
+	slices.SortStableFunc(localSorted, func(a, b types.Precedent) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	all = append(all, localSorted...)
 	return activePrecedents(all, e.Project, a.Classes, now), err
 }
 

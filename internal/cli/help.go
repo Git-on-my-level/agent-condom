@@ -131,6 +131,7 @@ Record the human's answer. Never resolve your own asks.
   --by NAME          who answered
   --remember RULE    precedent to store (default: this decision)
   --remember-days N  precedent lifetime
+  --allow-one-time   override one-time approval refusal on explicit --remember
   --no-remember      store no precedent
   --url URL          node URL (default $ACDM_URL, else the local node)
 

@@ -134,6 +134,7 @@ func Open(ctx context.Context, opts Options) (_ *Store, err error) {
 		if version < 2 {
 			if _, err := tx.ExecContext(ctx, `
 				ALTER TABLE precedents ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+				ALTER TABLE pending_answers ADD COLUMN allow_one_time INTEGER NOT NULL DEFAULT 0;
 				PRAGMA user_version=2;`); err != nil {
 				return err
 			}

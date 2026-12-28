@@ -362,4 +362,12 @@ printf '%s' '[{"id":"r-20260108-d28d23","project":"example","words":"Postgres on
 	if prompt := read(t, promptCapture); !strings.Contains(prompt, "WARNING: External standing precedents failed to load") {
 		t.Fatalf("prompt missing precedents error warning: %s", prompt)
 	}
+
+	// PrecedentsFailClosed also protects fallback when all judges fail and final == auto_answer.
+	r.Config.Chain = []config.JudgeRunner{{Argv: []string{"/bin/sh", "-c", "exit 1"}, Attempts: 1}}
+	r.Config.Final = types.OutcomeAutoAnswer
+	got, err = r.Run(context.Background(), types.Envelope{Project: "example", Question: "Refresh report"}, p, now, nil, false)
+	if err == nil || got.Outcome != types.OutcomeEscalate || got.Guard != "precedents_unavailable" {
+		t.Fatalf("fail-closed fallback result: %+v, %v", got, err)
+	}
 }

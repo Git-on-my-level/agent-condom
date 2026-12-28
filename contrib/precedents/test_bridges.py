@@ -81,6 +81,23 @@ class SharedContextBridgeTest(unittest.TestCase):
         self.assertTrue(res["ok"], res)
 
 
+    def test_normalize_rfc3339_and_empty_omitted(self):
+        self.assertEqual(sc.normalize_rfc3339("2026-01-08"), "2026-01-08T00:00:00Z")
+        self.assertEqual(sc.normalize_rfc3339("2026-01-08 12:34:56+00:00"), "2026-01-08T12:34:56+00:00")
+        self.assertEqual(sc.normalize_rfc3339("2026-01-08T12:34:56"), "2026-01-08T12:34:56Z")
+        self.assertIsNone(sc.normalize_rfc3339(""))
+        item = sc.to_precedent({"id": "r-1", "words": "Use Postgres", "question": "DB?", "decided_at": ""}, "omi")
+        self.assertNotIn("created_at", item)
+
+    def test_select_precedents_backfills_past_50(self):
+        rows = [
+            {"id": f"r-{i:03d}", "project": "omi", "words": f"Rule {i}", "question": f"Q {i}", "status": "in_force"}
+            for i in range(60)
+        ]
+        got = sc.select_precedents(rows, {"project": "omi", "question": "completely unrelated synonym"}, limit=50)
+        self.assertEqual(len(got), 50)
+
+
 class GbasinBridgeTest(unittest.TestCase):
     def test_parse_ruling_markdown(self):
         md = (
@@ -95,9 +112,11 @@ class GbasinBridgeTest(unittest.TestCase):
         self.assertEqual(item["question"], "Which database?")
         self.assertEqual(item["created_by"], "Alice")
         self.assertEqual(item["status"], "in_force")
+        self.assertEqual(item["created_at"], "2026-01-08T00:00:00Z")
 
     def test_parse_search_ids(self):
         self.assertEqual(gb.parse_search_ids('{"results":[{"id":"r-20260108-d28d23"}]}'), ["r-20260108-d28d23"])
+        self.assertEqual(gb.parse_search_ids('{"results":["r-20260108-d28d23", "-bad-flag"]}'), ["r-20260108-d28d23"])
         self.assertEqual(gb.parse_search_ids("1. r-20260108-d28d23 Postgres only"), ["r-20260108-d28d23"])
 
 

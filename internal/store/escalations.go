@@ -275,10 +275,10 @@ func (s *Store) ResolveEscalation(ctx context.Context, id string, answer Resolut
 
 // ResolvePeerAnswer applies a decision from an authenticated home. The caller
 // checks the home against the configured surface before entering the transaction.
-func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswer) error {
-	_, err := s.resolveEscalation(ctx, answer.EscalationID, Resolution{
+func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswer) (Transition, error) {
+	return s.resolveEscalation(ctx, answer.EscalationID, Resolution{
 		Choice: answer.Choice, Text: answer.Text, By: answer.By,
-		Remember: answer.Remember, RememberDays: answer.RememberDays,
+		Remember: answer.Remember, RememberDays: answer.RememberDays, AllowOneTime: answer.AllowOneTime,
 	}, func(tx *sql.Tx) (types.Delivery, error) {
 		d, err := scanDelivery(tx.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE delivery_id=?", answer.DeliveryID))
 		if err != nil {
@@ -289,7 +289,6 @@ func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswe
 		}
 		return d, nil
 	})
-	return err
 }
 
 func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolution, authorize func(*sql.Tx) (types.Delivery, error)) (Transition, error) {
@@ -360,7 +359,7 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 					ID: id + ":precedent", Project: e.Project, RuleText: rule,
 					Question: e.Envelope.Question, Words: words,
 					Options: buildPrecedentOptions(e.Envelope, answer),
-					Status: status, SourceEscalationID: e.ID,
+					Status:  status, SourceEscalationID: e.ID,
 					CreatedBy: answer.By, CreatedAt: now, ExpiresAt: &expires, Active: true,
 				}
 				if e.Judged != nil {

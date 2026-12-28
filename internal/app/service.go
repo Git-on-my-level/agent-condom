@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
@@ -47,6 +48,11 @@ func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideR
 	if req.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
 		return api.DecideResult{}, fmt.Errorf("%w: remember expiry is out of range", api.ErrInvalid)
 	}
+	if rem := req.Remember; rem != "" && rem != types.RememberAuto {
+		if err := policy.ValidatePrecedentWrite(rem, "", req.Text, req.AllowOneTime); err != nil {
+			return api.DecideResult{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
+		}
+	}
 	result, err := s.engine.Resolve(ctx, req.ID, store.Resolution{
 		DeliveryID: req.DeliveryID, Token: req.Token, Choice: req.Choice, Text: req.Text, By: req.By,
 		Remember: req.Remember, RememberDays: req.RememberDays, AllowOneTime: req.AllowOneTime,
@@ -59,7 +65,7 @@ func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideR
 	}
 	message, err := s.home.Resolve(ctx, s.relay, req.ID, req.Token, types.PendingAnswer{
 		DeliveryID: req.DeliveryID, Choice: req.Choice, Text: req.Text, By: req.By,
-		Remember: req.Remember, RememberDays: req.RememberDays,
+		Remember: req.Remember, RememberDays: req.RememberDays, AllowOneTime: req.AllowOneTime,
 	})
 	return api.DecideResult{Message: message}, apiError(err)
 }
@@ -70,9 +76,12 @@ func (s service) ResolvePeerAnswer(ctx context.Context, home string, answer type
 		answer.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
 		return types.ErrPermanent
 	}
-	err := s.db.ResolvePeerAnswer(ctx, answer)
-	if errors.Is(err, store.ErrInvalidToken) {
+	tr, err := s.db.ResolvePeerAnswer(ctx, answer)
+	if errors.Is(err, store.ErrInvalidToken) || errors.Is(err, policy.ErrPrecedentSecret) || errors.Is(err, policy.ErrPrecedentOneTime) {
 		return types.ErrPermanent
+	}
+	if err == nil && tr.Precedent != nil {
+		s.engine.NotifyPrecedent(*tr.Precedent)
 	}
 	return err
 }
@@ -85,12 +94,19 @@ func (s service) AddRule(ctx context.Context, req api.AddRuleRequest) (types.Pre
 	if err := s.validateProject(req.Project); err != nil {
 		return types.Precedent{}, err
 	}
-	if err := policy.ValidatePrecedentWrite(req.RuleText, req.Question, req.Words, req.AllowOneTime); err != nil {
-		return types.Precedent{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
-	}
 	status := req.Status
-	if status == "" {
+	switch status {
+	case "", "in_force":
 		status = "in_force"
+	case "conditional":
+		if strings.TrimSpace(req.Condition) == "" {
+			return types.Precedent{}, fmt.Errorf("%w: conditional precedent requires non-empty condition", api.ErrInvalid)
+		}
+	default:
+		return types.Precedent{}, fmt.Errorf("%w: unsupported precedent status %q (use in_force or conditional)", api.ErrInvalid, status)
+	}
+	if err := policy.ValidatePrecedentWrite(req.RuleText, req.Question, req.Words, req.AllowOneTime, req.Condition); err != nil {
+		return types.Precedent{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
 	}
 	now := s.clock.Now().UTC()
 	rule := types.Precedent{

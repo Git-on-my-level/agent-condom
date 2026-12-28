@@ -14,12 +14,14 @@ Stdlib only (Python 3.9+); requires `ctx` on PATH (or --ctx-bin).
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 STOPWORDS = frozenset(
@@ -42,30 +44,34 @@ def run_ctx(ctx_bin, workspace, args, timeout=15):
     return json.loads(out) if out else {}
 
 
-def query_all_binding(ctx_bin, workspace, circle, timeout=15):
+def query_paginated(ctx_bin, workspace, circle, base_sql, timeout=15, page=100):
     rows = []
     offset = 0
-    page = 200
-    sql = (
-        "SELECT id, project, topic, decided_at, decider, kind, words, question, "
-        "options_json, source_kind, source_ref, assurance, reading, status, "
-        "condition_text, surviving_excerpts "
-        "FROM v_binding_rulings ORDER BY decided_at DESC, id ASC LIMIT $1 OFFSET $2"
-    )
+    sql = f"{base_sql} LIMIT $1 OFFSET $2"
     while True:
+        payload = {"circle": circle, "sql": sql, "params": [page, offset]}
         res = run_ctx(
             ctx_bin, workspace,
-            ["query", circle, sql, "--params", json.dumps([page, offset])],
+            ["call", "query", "--json-body", json.dumps(payload)],
             timeout=timeout,
         )
         batch = res.get("rows") or []
         rows.extend(batch)
-        if len(batch) < page and not res.get("truncated"):
+        if not batch or (len(batch) < page and not res.get("truncated")):
             break
         offset += len(batch)
-        if not batch:
-            break
     return rows
+
+
+def query_all_binding(ctx_bin, workspace, circle, timeout=15):
+    return query_paginated(
+        ctx_bin, workspace, circle,
+        "SELECT id, project, topic, decided_at, decider, kind, words, question, "
+        "options_json, source_kind, source_ref, assurance, reading, status, "
+        "condition_text, surviving_excerpts "
+        "FROM v_binding_rulings ORDER BY decided_at DESC, id ASC",
+        timeout=timeout, page=100,
+    )
 
 
 def load_cache(path):
@@ -94,24 +100,41 @@ def save_cache(path, data):
 
 
 def sync_bindings(ctx_bin, workspace, circle, cache_path, max_stale_s=86400, timeout=15):
-    cached = load_cache(cache_path) if cache_path else None
-    since_head = cached.get("head", -1) if isinstance(cached, dict) else -1
+    raw_cached = load_cache(cache_path) if cache_path else None
+    cached = (
+        raw_cached
+        if isinstance(raw_cached, dict)
+        and raw_cached.get("circle") == circle
+        and (raw_cached.get("workspace") or "") == (workspace or "")
+        else None
+    )
+    since_head = cached.get("head", -1) if cached is not None else -1
     now = time.time()
     try:
         probe_head = max(0, since_head)
         ch = run_ctx(
             ctx_bin, workspace,
-            ["changes", circle, "--since-head", str(probe_head), "--limit", "1"],
+            ["call", "changes", "--json-body", json.dumps({"circle": circle, "since_head": probe_head, "limit": 1})],
             timeout=timeout,
         )
-        current_head = int(ch.get("current_head", ch.get("head", 0)))
+        raw_head = ch.get("current_head") if ch.get("current_head") is not None else ch.get("head")
+        if raw_head is None:
+            raise RuntimeError(f"changes response missing head: {ch}")
+        current_head = int(raw_head)
         if cached is not None and since_head == current_head:
             cached["checked_at"] = now
             if cache_path:
                 save_cache(cache_path, cached)
             return cached.get("rows") or []
         rows = query_all_binding(ctx_bin, workspace, circle, timeout=timeout)
-        payload = {"circle": circle, "head": current_head, "synced_at": now, "checked_at": now, "rows": rows}
+        payload = {
+            "workspace": workspace or "",
+            "circle": circle,
+            "head": current_head,
+            "synced_at": now,
+            "checked_at": now,
+            "rows": rows,
+        }
         if cache_path:
             save_cache(cache_path, payload)
         return rows
@@ -144,14 +167,39 @@ def ask_tokens(req):
     return tokenize(" ".join(str(p) for p in parts if p))
 
 
-def score_row(row, qtokens):
+def build_idf(rows):
+    n = max(len(rows), 1)
+    df = Counter()
+    for r in rows:
+        toks = tokenize(f"{r.get('topic') or ''} {r.get('question') or ''} {r.get('words') or ''} {r.get('reading') or ''}")
+        for t in toks:
+            df[t] += 1
+    return {t: math.log((n + 1.0) / (c + 1.0)) + 1.0 for t, c in df.items()}
+
+
+def score_row(row, qtokens, idf=None):
     if not qtokens:
         return 0.0
     hay_title = tokenize(f"{row.get('topic') or ''} {row.get('question') or ''}")
     hay_words = tokenize(f"{row.get('words') or ''} {row.get('reading') or ''}")
-    title_hits = len(qtokens & hay_title)
-    body_hits = len(qtokens & hay_words)
+    weight = (lambda t: idf.get(t, 1.0)) if idf else (lambda _: 1.0)
+    title_hits = sum(weight(t) for t in (qtokens & hay_title))
+    body_hits = sum(weight(t) for t in (qtokens & hay_words))
     return title_hits * 2.0 + body_hits
+
+
+def normalize_rfc3339(value):
+    s = str(value or "").strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s + "T00:00:00Z"
+    s = s.replace(" ", "T", 1)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", s):
+        return s
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?", s):
+        return s + "Z"
+    return None
 
 
 def to_precedent(row, target_project):
@@ -185,9 +233,11 @@ def to_precedent(row, target_project):
         "words": words,
         "status": row.get("status") or "in_force",
         "created_by": row.get("decider") or "human",
-        "created_at": row.get("decided_at") or "",
         "active": True,
     }
+    created_at = normalize_rfc3339(row.get("decided_at"))
+    if created_at:
+        out["created_at"] = created_at
     if opts:
         out["options"] = opts
     if row.get("condition_text"):
@@ -201,14 +251,10 @@ def select_precedents(rows, req, limit=50):
     project = (req.get("project") or "default").strip()
     scoped = [r for r in rows if (r.get("project") in (project, "*"))]
     qtokens = ask_tokens(req)
-    scored = [(score_row(r, qtokens), idx, r) for idx, r in enumerate(scoped)]
-    if len(scoped) <= limit:
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        chosen = [r for _, _, r in scored]
-    else:
-        matched = [item for item in scored if item[0] > 0]
-        matched.sort(key=lambda item: (-item[0], item[1]))
-        chosen = [r for _, _, r in matched[:limit]]
+    idf = build_idf(scoped)
+    scored = [(score_row(r, qtokens, idf), idx, r) for idx, r in enumerate(scoped)]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    chosen = [r for _, _, r in scored[:limit]]
     return [to_precedent(r, project) for r in chosen]
 
 
@@ -249,11 +295,15 @@ def cmd_write(args):
     decided_at = p.get("created_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     source_ref = p.get("source_escalation_id") or p.get("id") or "acdm:manual"
     rid = deterministic_id(decided_at, words, question, source_ref)
-    status = p.get("status") if p.get("status") in ("in_force", "conditional") else "in_force"
+    status = p.get("status") or "in_force"
+    if status not in ("in_force", "conditional"):
+        raise RuntimeError(f"unsupported precedent status {status!r}")
     condition = (p.get("condition") or "").strip()
     if status == "conditional" and not condition:
-        status = "in_force"
-    options_json = json.dumps(p.get("options") or [])
+        raise RuntimeError("conditional precedent requires non-empty condition")
+    raw_opts = p.get("options") or []
+    options_json = json.dumps(raw_opts)
+    was_picked = any(isinstance(o, dict) and o.get("picked") for o in raw_opts)
     statements = [
         {
             "sql": (
@@ -267,7 +317,7 @@ def cmd_write(args):
                 "",
                 decided_at,
                 p.get("created_by") or "human",
-                "picked" if p.get("options") else "typed",
+                "picked" if was_picked else "typed",
                 words,
                 question,
                 options_json,
@@ -355,15 +405,18 @@ def audit_data(rulings, events, partials, mutated_rulings):
 
 
 def cmd_audit(args):
-    q = lambda sql: (run_ctx(args.ctx_bin, args.workspace, ["query", args.circle, sql], timeout=args.timeout).get("rows") or [])
+    q = lambda sql: query_paginated(args.ctx_bin, args.workspace, args.circle, sql, timeout=args.timeout)
     rulings = q("SELECT id, project, topic, words FROM rulings ORDER BY id")
     events = q("SELECT event_id, ruling_id, status, superseded_by, at FROM ruling_events ORDER BY ruling_id, at DESC, event_id DESC")
     partials = q("SELECT id, source_ruling_id, replacement_ruling_id, surviving_excerpt FROM partial_supersessions ORDER BY id")
     # _commits records every audited row mutation in shared-context.
     mutated = []
+    commit_err = None
     try:
-        commits = q(
-            "SELECT id, summary, diff FROM _commits WHERE summary IS NOT NULL ORDER BY seq DESC LIMIT 200"
+        commits = query_paginated(
+            args.ctx_bin, args.workspace, args.circle,
+            "SELECT id, summary, diff FROM _commits WHERE summary IS NOT NULL ORDER BY seq DESC",
+            timeout=args.timeout, page=50,
         )
         for c in commits:
             diff = c.get("diff")
@@ -376,9 +429,12 @@ def cmd_audit(args):
                 for entry in diff:
                     if entry.get("table") == "rulings" and entry.get("op") in ("UPDATE", "DELETE"):
                         mutated.append(entry)
-    except Exception:
-        pass
+    except Exception as exc:
+        commit_err = f"immutability: failed to query _commits ({exc})"
     report = audit_data(rulings, events, partials, mutated)
+    if commit_err:
+        report["errors"].append(commit_err)
+        report["ok"] = False
     json.dump(report, sys.stdout)
     sys.stdout.write("\n")
     if not report["ok"]:

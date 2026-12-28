@@ -38,6 +38,23 @@ def extract_quotes(section_text):
     return "\n".join(lines).strip()
 
 
+VALID_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def normalize_rfc3339(value):
+    s = str(value or "").strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s + "T00:00:00Z"
+    s = s.replace(" ", "T", 1)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", s):
+        return s
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?", s):
+        return s + "Z"
+    return None
+
+
 def parse_ruling_markdown(rid, raw_md, project):
     status = "in_force"
     m = re.match(r"^---\n([\s\S]*?)\n---\n([\s\S]*)$", raw_md)
@@ -56,9 +73,6 @@ def parse_ruling_markdown(rid, raw_md, project):
     dm = re.search(r"^- date:\s*(\S+)", body, re.M)
     decider_m = re.search(r"^- decider:\s*(.+)$", body, re.M)
     cond_m = re.search(r'^- condition:\s*"(.+)"$', body, re.M)
-    created_at = ""
-    if dm:
-        created_at = dm.group(1) if "T" in dm.group(1) else dm.group(1) + "T00:00:00Z"
     out = {
         "id": rid,
         "project": project,
@@ -68,9 +82,12 @@ def parse_ruling_markdown(rid, raw_md, project):
         "words": words,
         "status": status,
         "created_by": decider_m.group(1).strip() if decider_m else "human",
-        "created_at": created_at,
         "active": True,
     }
+    if dm:
+        created_at = normalize_rfc3339(dm.group(1))
+        if created_at:
+            out["created_at"] = created_at
     if cond_m:
         out["condition"] = cond_m.group(1)
     return out
@@ -82,11 +99,16 @@ def parse_search_ids(output):
         return []
     try:
         parsed = json.loads(output)
-        if isinstance(parsed, list):
-            return [str(x.get("id") or x.get("name")) for x in parsed if isinstance(x, dict) and (x.get("id") or x.get("name"))]
-        if isinstance(parsed, dict):
-            hits = parsed.get("results") or parsed.get("hits") or parsed.get("rulings") or []
-            return [str(x.get("id") or x.get("name") or x) for x in hits if x]
+        hits = parsed if isinstance(parsed, list) else (
+            parsed.get("results") or parsed.get("hits") or parsed.get("rulings") or []
+            if isinstance(parsed, dict) else []
+        )
+        ids = []
+        for x in hits:
+            val = (x.get("id") or x.get("name")) if isinstance(x, dict) else (x if isinstance(x, str) else None)
+            if val and VALID_ID_RE.match(str(val)) and str(val) not in ids:
+                ids.append(str(val))
+        return ids
     except json.JSONDecodeError:
         pass
     ids = []
@@ -108,14 +130,17 @@ def cmd_read(args):
         json.dump([], sys.stdout)
         sys.stdout.write("\n")
         return
-    search_args = ["search", query, "--json"]
+    search_args = ["search", "--json"]
     if args.approach:
         search_args.extend(["--approach", args.approach])
+    search_args.extend(["--", query])
     out = run_rulings(args.rulings_bin, args.repo, search_args, timeout=args.timeout)
     ids = parse_search_ids(out)[: args.limit]
     precedents = []
     for rid in ids:
-        md = run_rulings(args.rulings_bin, args.repo, ["show", rid], timeout=args.timeout)
+        if not VALID_ID_RE.match(rid):
+            continue
+        md = run_rulings(args.rulings_bin, args.repo, ["show", "--", rid], timeout=args.timeout)
         item = parse_ruling_markdown(rid, md, project)
         if item:
             precedents.append(item)
@@ -135,10 +160,12 @@ def cmd_write(args):
     if not words or not question:
         raise RuntimeError("precedent requires non-empty words/rule_text")
     date = str(p.get("created_at") or "")[:10] or time.strftime("%Y-%m-%d", time.gmtime())
+    raw_opts = p.get("options") or []
+    was_picked = any(isinstance(o, dict) and o.get("picked") for o in raw_opts)
     rec = {
         "date": date,
         "decider": p.get("created_by") or "human",
-        "kind": "picked" if p.get("options") else "typed",
+        "kind": "picked" if was_picked else "typed",
         "words": words,
         "question": question,
         "session": f"acdm:{p.get('project') or 'default'}",

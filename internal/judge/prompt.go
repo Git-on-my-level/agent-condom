@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -111,7 +110,6 @@ func activePrecedents(precedents []types.Precedent, project string, _ []string, 
 		seen[rule.ID] = true
 	}
 	if len(active) > maxPrecedents {
-		slices.SortStableFunc(active, func(a, b types.Precedent) int { return b.CreatedAt.Compare(a.CreatedAt) })
 		active = active[:maxPrecedents]
 	}
 	return active

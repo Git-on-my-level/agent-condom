@@ -142,16 +142,16 @@ func (s *Store) ExpirePrecedent(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, "UPDATE precedents SET active=0 WHERE id=?", id))
 }
 
-const pendingAnswerColumns = "delivery_id,owner_node,escalation_id,choice,text,by,surface,recorded_at,forwarded_at,remember,remember_days"
+const pendingAnswerColumns = "delivery_id,owner_node,escalation_id,choice,text,by,surface,recorded_at,forwarded_at,remember,remember_days,allow_one_time"
 
 // AddPendingAnswer keeps the first locally recorded answer for a delivery.
 func (s *Store) AddPendingAnswer(ctx context.Context, a types.PendingAnswer) error {
 	if a.RecordedAt.IsZero() {
 		a.RecordedAt = s.clock.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO pending_answers ("+pendingAnswerColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO pending_answers ("+pendingAnswerColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(delivery_id) DO NOTHING`, a.DeliveryID, a.OwnerNode, a.EscalationID, a.Choice, a.Text,
-		a.By, a.Surface, stamp(a.RecordedAt), nullableStamp(a.ForwardedAt), a.Remember, a.RememberDays)
+		a.By, a.Surface, stamp(a.RecordedAt), nullableStamp(a.ForwardedAt), a.Remember, a.RememberDays, a.AllowOneTime)
 	return err
 }
 
@@ -159,7 +159,7 @@ func scanPendingAnswer(row scanner) (types.PendingAnswer, error) {
 	var a types.PendingAnswer
 	var recorded, forwarded scannedTime
 	err := row.Scan(&a.DeliveryID, &a.OwnerNode, &a.EscalationID, &a.Choice, &a.Text, &a.By, &a.Surface,
-		&recorded, &forwarded, &a.Remember, &a.RememberDays)
+		&recorded, &forwarded, &a.Remember, &a.RememberDays, &a.AllowOneTime)
 	a.RecordedAt, a.ForwardedAt = recorded.time(), forwarded.value
 	return a, err
 }

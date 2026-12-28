@@ -221,6 +221,7 @@ type PendingAnswer struct {
 	Surface      string     `json:"surface,omitempty"`
 	Remember     string     `json:"remember,omitempty"`
 	RememberDays int        `json:"remember_days,omitempty"`
+	AllowOneTime bool       `json:"allow_one_time,omitempty"`
 	RecordedAt   time.Time  `json:"recorded_at"`
 	ForwardedAt  *time.Time `json:"forwarded_at,omitempty"`
 }
