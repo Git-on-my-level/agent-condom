@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -22,6 +23,7 @@ type IntakeResult struct {
 type Transition struct {
 	Escalation types.Escalation
 	Withdraw   []types.Delivery
+	Precedent  *types.Precedent
 }
 
 const escalationColumns = `id, idempotency_key, project, mode, envelope_json, state,
@@ -259,6 +261,7 @@ type Resolution struct {
 	By           string
 	Remember     string
 	RememberDays int // Zero uses 90 days.
+	AllowOneTime bool
 }
 
 func (s *Store) ResolveEscalation(ctx context.Context, id string, answer Resolution) (Transition, error) {
@@ -272,10 +275,10 @@ func (s *Store) ResolveEscalation(ctx context.Context, id string, answer Resolut
 
 // ResolvePeerAnswer applies a decision from an authenticated home. The caller
 // checks the home against the configured surface before entering the transaction.
-func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswer) error {
-	_, err := s.resolveEscalation(ctx, answer.EscalationID, Resolution{
+func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswer) (Transition, error) {
+	return s.resolveEscalation(ctx, answer.EscalationID, Resolution{
 		Choice: answer.Choice, Text: answer.Text, By: answer.By,
-		Remember: answer.Remember, RememberDays: answer.RememberDays,
+		Remember: answer.Remember, RememberDays: answer.RememberDays, AllowOneTime: answer.AllowOneTime,
 	}, func(tx *sql.Tx) (types.Delivery, error) {
 		d, err := scanDelivery(tx.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE delivery_id=?", answer.DeliveryID))
 		if err != nil {
@@ -286,7 +289,6 @@ func (s *Store) ResolvePeerAnswer(ctx context.Context, answer types.PendingAnswe
 		}
 		return d, nil
 	})
-	return err
 }
 
 func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolution, authorize func(*sql.Tx) (types.Delivery, error)) (Transition, error) {
@@ -319,11 +321,15 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 		var precedent *types.Precedent
 		if rule := strings.TrimSpace(answer.Remember); rule != "" {
 			days := answer.RememberDays
-			if rule == types.RememberAuto {
+			isAuto := rule == types.RememberAuto
+			words := verbatimAnswer(answer)
+			if isAuto {
 				// A classless precedent matches every later request, so an
 				// automatic one would leak this question into unrelated
-				// judge prompts. Record it only when classes scope it.
-				if e.Judged == nil || len(e.Judged.Classes) == 0 {
+				// judge prompts. Record it only when classes scope it and it
+				// is neither a secret nor a one-time tactical approval.
+				if e.Judged == nil || len(e.Judged.Classes) == 0 ||
+					policy.ValidatePrecedentWrite(words, e.Envelope.Question, words, false) != nil {
 					rule = ""
 				} else {
 					rule = autoPrecedentText(e, answer)
@@ -331,6 +337,8 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 				if days == 0 {
 					days = types.AutoRememberDays
 				}
+			} else if err := policy.ValidatePrecedentWrite(rule, e.Envelope.Question, words, answer.AllowOneTime); err != nil {
+				return err
 			}
 			if days < 0 {
 				return errors.New("remember days must be positive")
@@ -343,9 +351,16 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 				return errors.New("remember expiry is out of range")
 			}
 			if rule != "" {
+				status := "in_force"
+				if isAuto {
+					status = "context"
+				}
 				precedent = &types.Precedent{
-					ID: id + ":precedent", Project: e.Project, RuleText: rule, CreatedBy: answer.By,
-					CreatedAt: now, ExpiresAt: &expires, Active: true,
+					ID: id + ":precedent", Project: e.Project, RuleText: rule,
+					Question: e.Envelope.Question, Words: words,
+					Options: buildPrecedentOptions(e.Envelope, answer),
+					Status:  status, SourceEscalationID: e.ID,
+					CreatedBy: answer.By, CreatedAt: now, ExpiresAt: &expires, Active: true,
 				}
 				if e.Judged != nil {
 					precedent.Classes = e.Judged.Classes
@@ -388,7 +403,44 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 		}
 	}
 	withdraw, err := listWithdrawals(ctx, tx, e.ID)
-	return Transition{Escalation: e, Withdraw: withdraw}, err
+	return Transition{Escalation: e, Withdraw: withdraw, Precedent: precedent}, err
+}
+
+func verbatimAnswer(answer Resolution) string {
+	text := strings.TrimSpace(answer.Text)
+	choice := strings.TrimSpace(answer.Choice)
+	if choice != "" && text != "" && !strings.EqualFold(choice, text) {
+		return choice + ": " + text
+	}
+	if text != "" {
+		return text
+	}
+	return choice
+}
+
+func buildPrecedentOptions(e types.Envelope, answer Resolution) []types.PrecedentOption {
+	seen := make(map[string]bool)
+	var opts []types.PrecedentOption
+	choice := strings.TrimSpace(answer.Choice)
+	add := func(label string, recommended bool) {
+		label = strings.TrimSpace(label)
+		if label == "" || seen[strings.ToLower(label)] {
+			return
+		}
+		seen[strings.ToLower(label)] = true
+		picked := choice != "" && strings.EqualFold(choice, label)
+		opts = append(opts, types.PrecedentOption{Label: label, Picked: picked, Recommended: recommended})
+	}
+	add(e.Recommendation, true)
+	if alts, ok := e.Evidence["alternatives"].([]any); ok {
+		for _, alt := range alts {
+			if s, ok := alt.(string); ok {
+				add(s, false)
+			}
+		}
+	}
+	add(e.Default, false)
+	return opts
 }
 
 // autoPrecedentText states what a human decided on one escalation so later

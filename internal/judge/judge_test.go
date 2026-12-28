@@ -309,3 +309,65 @@ func TestVerifyAutoAnswerUpgradesToEscalate(t *testing.T) {
 		t.Fatalf("verifier ran on an escalation: %+v, %v", got, err)
 	}
 }
+
+func TestPrecedentsQueryAwareAndFailClosed(t *testing.T) {
+	p := loadPolicy(t, "builtin:swe-ops")
+	dir := t.TempDir()
+	stdinCapture := filepath.Join(dir, "prec-stdin.json")
+	promptCapture := filepath.Join(dir, "prompt.txt")
+	e := types.Envelope{
+		Project:         "example",
+		IdempotencyKey:  "db-choice",
+		Question:        "Should we add Pinecone for vector search?",
+		Recommendation:  "Use pgvector in Postgres",
+		PreferredHandle: "secret-handle",
+		Callback:        &types.CallbackSpec{Type: types.CallbackExec, Env: map[string]string{"SECRET": "do-not-leak"}},
+	}
+	r := judge.ChainRunner{
+		PrecedentsCmd: []string{"/bin/sh", "-c", `
+cat > "$1"
+printf '%s' '[{"id":"r-20260108-d28d23","project":"example","words":"Postgres only. No second datastore.","question":"Which database do we build on?","status":"in_force","active":true}]'
+`, "prec", stdinCapture},
+		Config: config.JudgeConfig{Chain: []config.JudgeRunner{{
+			Argv: []string{"/bin/sh", "-c", `cat > "$1"; printf '%s' '{"outcome":"auto_answer","decision":"Stay on Postgres","precedent_ids":["r-20260108-d28d23"]}'`, "judge", promptCapture},
+		}}},
+	}
+	got, err := r.Run(context.Background(), e, p, now, nil, false)
+	if err != nil || got.Outcome != types.OutcomeAutoAnswer || !slices.Equal(got.PrecedentsCited, []string{"r-20260108-d28d23"}) {
+		t.Fatalf("query-aware precedents result: %+v, %v", got, err)
+	}
+	var gotIn struct {
+		Project  string         `json:"project"`
+		Question string         `json:"question"`
+		Envelope types.Envelope `json:"envelope"`
+	}
+	if err := json.Unmarshal([]byte(read(t, stdinCapture)), &gotIn); err != nil {
+		t.Fatal(err)
+	}
+	if gotIn.Project != "example" || gotIn.Question != e.Question || gotIn.Envelope.Recommendation != e.Recommendation ||
+		gotIn.Envelope.Callback != nil || gotIn.Envelope.PreferredHandle != "" {
+		t.Fatalf("unexpected precedents_cmd stdin: %+v", gotIn)
+	}
+	if prompt := read(t, promptCapture); !strings.Contains(prompt, "Postgres only. No second datastore.") || !strings.Contains(prompt, "Which database do we build on?") {
+		t.Fatalf("verbatim precedent missing from prompt: %s", prompt)
+	}
+
+	// Failing precedents_cmd surfaces warning in prompt and fails closed when configured.
+	r.PrecedentsCmd = []string{"/bin/sh", "-c", "echo hub offline >&2; exit 1"}
+	r.PrecedentsFailClosed = true
+	got, err = r.Run(context.Background(), e, p, now, nil, false)
+	if err != nil || got.Outcome != types.OutcomeEscalate || got.Guard != "precedents_unavailable" || got.JudgeOutcome != types.OutcomeAutoAnswer || !strings.Contains(got.JudgeError, "precedents command") {
+		t.Fatalf("fail-closed precedents result: %+v, %v", got, err)
+	}
+	if prompt := read(t, promptCapture); !strings.Contains(prompt, "WARNING: External standing precedents failed to load") {
+		t.Fatalf("prompt missing precedents error warning: %s", prompt)
+	}
+
+	// PrecedentsFailClosed also protects fallback when all judges fail and final == auto_answer.
+	r.Config.Chain = []config.JudgeRunner{{Argv: []string{"/bin/sh", "-c", "exit 1"}, Attempts: 1}}
+	r.Config.Final = types.OutcomeAutoAnswer
+	got, err = r.Run(context.Background(), types.Envelope{Project: "example", Question: "Refresh report"}, p, now, nil, false)
+	if err == nil || got.Outcome != types.OutcomeEscalate || got.Guard != "precedents_unavailable" {
+		t.Fatalf("fail-closed fallback result: %+v, %v", got, err)
+	}
+}

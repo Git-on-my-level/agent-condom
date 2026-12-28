@@ -86,6 +86,20 @@ argv = ["./contrib/callbacks/webhook-callback.sh"]
 
 The envelope then uses `"callback": {"type": "exec", "preset": "webhook"}`.
 
+## Standing precedent bridges
+
+Projects can plug an external standing-decisions ledger into `precedents_cmd`
+(read, query-aware on `{project, classes, question, envelope}`) and
+`on_precedent_cmd` (async write-back on explicit `rule add` / `resolve --remember`):
+
+- **[`precedents/shared-context/`](precedents/shared-context/README.md):** SQL
+  schema (`rulings`, `ruling_events`, `partial_supersessions`, `proposals`,
+  `v_binding_rulings`), `ctx changes`-synced reader, write-back hook, and
+  `_commits` immutability/supersession audit for multi-host and cloud fleets.
+- **[`precedents/rulings/`](precedents/rulings/README.md):** thin reader and
+  writer bridge for a local-first [gbasin/rulings](https://github.com/gbasin/rulings)
+  Git ledger.
+
 ## Built-in options
 
 T3 uses the local CLI. Set `project` to a T3 project ID or path and optionally

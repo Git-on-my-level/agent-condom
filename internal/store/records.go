@@ -44,7 +44,17 @@ func (s *Store) ReserveShadowEvaluation(ctx context.Context, limit int) (bool, e
 	return n == 1, err
 }
 
-const precedentColumns = "id,project,classes_json,rule_text,created_by,created_at,expires_at,active"
+const precedentColumns = "id,project,classes_json,rule_text,created_by,created_at,expires_at,active,meta_json"
+
+type precedentMeta struct {
+	Question           string                  `json:"question,omitempty"`
+	Words              string                  `json:"words,omitempty"`
+	Options            []types.PrecedentOption `json:"options,omitempty"`
+	Status             string                  `json:"status,omitempty"`
+	Condition          string                  `json:"condition,omitempty"`
+	SurvivingExcerpts  []string                `json:"surviving_excerpts,omitempty"`
+	SourceEscalationID string                  `json:"source_escalation_id,omitempty"`
+}
 
 type executor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -55,8 +65,20 @@ func insertPrecedent(ctx context.Context, db executor, p types.Precedent) error 
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, "INSERT INTO precedents ("+precedentColumns+") VALUES (?,?,?,?,?,?,?,?)",
-		p.ID, p.Project, classes, p.RuleText, p.CreatedBy, stamp(p.CreatedAt), nullableStamp(p.ExpiresAt), p.Active)
+	meta, err := json.Marshal(precedentMeta{
+		Question:           p.Question,
+		Words:              p.Words,
+		Options:            p.Options,
+		Status:             p.Status,
+		Condition:          p.Condition,
+		SurvivingExcerpts:  p.SurvivingExcerpts,
+		SourceEscalationID: p.SourceEscalationID,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO precedents ("+precedentColumns+") VALUES (?,?,?,?,?,?,?,?,?)",
+		p.ID, p.Project, classes, p.RuleText, p.CreatedBy, stamp(p.CreatedAt), nullableStamp(p.ExpiresAt), p.Active, meta)
 	return err
 }
 
@@ -73,12 +95,24 @@ func (s *Store) AddPrecedent(ctx context.Context, p types.Precedent) error {
 
 func scanPrecedent(row scanner) (types.Precedent, error) {
 	var p types.Precedent
-	var classes []byte
+	var classes, metaRaw []byte
 	var created, expires scannedTime
-	err := row.Scan(&p.ID, &p.Project, &classes, &p.RuleText, &p.CreatedBy, &created, &expires, &p.Active)
+	err := row.Scan(&p.ID, &p.Project, &classes, &p.RuleText, &p.CreatedBy, &created, &expires, &p.Active, &metaRaw)
 	p.CreatedAt, p.ExpiresAt = created.time(), expires.value
 	if err == nil {
 		err = json.Unmarshal(classes, &p.Classes)
+	}
+	if err == nil && len(metaRaw) > 0 {
+		var meta precedentMeta
+		if err = json.Unmarshal(metaRaw, &meta); err == nil {
+			p.Question = meta.Question
+			p.Words = meta.Words
+			p.Options = meta.Options
+			p.Status = meta.Status
+			p.Condition = meta.Condition
+			p.SurvivingExcerpts = meta.SurvivingExcerpts
+			p.SourceEscalationID = meta.SourceEscalationID
+		}
 	}
 	return p, err
 }
@@ -108,16 +142,16 @@ func (s *Store) ExpirePrecedent(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, "UPDATE precedents SET active=0 WHERE id=?", id))
 }
 
-const pendingAnswerColumns = "delivery_id,owner_node,escalation_id,choice,text,by,surface,recorded_at,forwarded_at,remember,remember_days"
+const pendingAnswerColumns = "delivery_id,owner_node,escalation_id,choice,text,by,surface,recorded_at,forwarded_at,remember,remember_days,allow_one_time"
 
 // AddPendingAnswer keeps the first locally recorded answer for a delivery.
 func (s *Store) AddPendingAnswer(ctx context.Context, a types.PendingAnswer) error {
 	if a.RecordedAt.IsZero() {
 		a.RecordedAt = s.clock.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO pending_answers ("+pendingAnswerColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO pending_answers ("+pendingAnswerColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(delivery_id) DO NOTHING`, a.DeliveryID, a.OwnerNode, a.EscalationID, a.Choice, a.Text,
-		a.By, a.Surface, stamp(a.RecordedAt), nullableStamp(a.ForwardedAt), a.Remember, a.RememberDays)
+		a.By, a.Surface, stamp(a.RecordedAt), nullableStamp(a.ForwardedAt), a.Remember, a.RememberDays, a.AllowOneTime)
 	return err
 }
 
@@ -125,7 +159,7 @@ func scanPendingAnswer(row scanner) (types.PendingAnswer, error) {
 	var a types.PendingAnswer
 	var recorded, forwarded scannedTime
 	err := row.Scan(&a.DeliveryID, &a.OwnerNode, &a.EscalationID, &a.Choice, &a.Text, &a.By, &a.Surface,
-		&recorded, &forwarded, &a.Remember, &a.RememberDays)
+		&recorded, &forwarded, &a.Remember, &a.RememberDays, &a.AllowOneTime)
 	a.RecordedAt, a.ForwardedAt = recorded.time(), forwarded.value
 	return a, err
 }

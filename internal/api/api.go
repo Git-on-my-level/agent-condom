@@ -53,6 +53,7 @@ type DecideRequest struct {
 	By           string `json:"by,omitempty"`
 	Remember     string `json:"remember,omitempty"`
 	RememberDays int    `json:"remember_days,omitempty"` // Zero uses the service default.
+	AllowOneTime bool   `json:"allow_one_time,omitempty"`
 }
 
 // DecideResult contains the local escalation or a receipt from its remote home.
@@ -63,11 +64,16 @@ type DecideResult struct {
 }
 
 type AddRuleRequest struct {
-	Project   string     `json:"project"`
-	Classes   []string   `json:"classes,omitempty"`
-	RuleText  string     `json:"rule_text"`
-	CreatedBy string     `json:"created_by,omitempty"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Project      string     `json:"project"`
+	Classes      []string   `json:"classes,omitempty"`
+	RuleText     string     `json:"rule_text"`
+	Question     string     `json:"question,omitempty"`
+	Words        string     `json:"words,omitempty"`
+	Status       string     `json:"status,omitempty"`
+	Condition    string     `json:"condition,omitempty"`
+	CreatedBy    string     `json:"created_by,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	AllowOneTime bool       `json:"allow_one_time,omitempty"`
 }
 
 type Report struct {

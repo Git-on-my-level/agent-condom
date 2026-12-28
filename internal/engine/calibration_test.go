@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,4 +168,39 @@ func TestFoundDeliveryStartsHumanWindow(t *testing.T) {
 	if err != nil || expires.Before(f.clock.Now().Add(config.DefaultMinHumanTTL)) {
 		t.Fatalf("found delivery expires at %s, want >= now+%s: %v", expires, config.DefaultMinHumanTTL, err)
 	}
+}
+
+func TestNotifyPrecedentRunsHookAndSkipsContext(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "precedent.json")
+	options := cfg()
+	proj := options.Projects["default"]
+	proj.OnPrecedentCmd = []string{"/bin/sh", "-c", `cat > "$1.tmp" && mv "$1.tmp" "$1"`, "hook", out}
+	options.Projects["default"] = proj
+	f := setup(t, dir, options, judgment(types.OutcomeAutoAnswer))
+
+	// Context-only auto precedents must not invoke on_precedent_cmd.
+	f.engine.NotifyPrecedent(types.Precedent{ID: "ctx-1", Project: "default", RuleText: "context", Status: "context", Active: true})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("on_precedent_cmd ran for context-only precedent")
+	}
+
+	// Standing precedents invoke on_precedent_cmd asynchronously.
+	f.engine.NotifyPrecedent(types.Precedent{
+		ID: "r-1", Project: "default", RuleText: "Postgres only", Words: "Postgres only",
+		Question: "Which DB?", Status: "in_force", Active: true,
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(out)
+		if err == nil {
+			if !strings.Contains(string(data), `"id":"r-1"`) || !strings.Contains(string(data), `"words":"Postgres only"`) {
+				t.Fatalf("unexpected hook payload: %s", data)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("on_precedent_cmd did not write output before timeout")
 }

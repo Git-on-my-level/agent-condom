@@ -131,6 +131,7 @@ Record the human's answer. Never resolve your own asks.
   --by NAME          who answered
   --remember RULE    precedent to store (default: this decision)
   --remember-days N  precedent lifetime
+  --allow-one-time   override one-time approval refusal on explicit --remember
   --no-remember      store no precedent
   --url URL          node URL (default $ACDM_URL, else the local node)
 
@@ -233,8 +234,13 @@ Add a standing precedent.
   --text TEXT        the rule
   --project PROJECT  project it applies to (default "default")
   --classes A,B      class names it covers
+  --question TEXT    exact question answered
+  --words TEXT       exact verbatim human words
+  --status STATUS    in_force (default) or conditional
+  --condition TEXT   condition for a conditional precedent
   --by NAME          author
   --expires DATE     YYYY-MM-DD, UTC
+  --allow-one-time   override one-time approval refusal
   --url URL          node URL (default $ACDM_URL, else the local node)
 
 Here --text is the rule; use --output text for readable output.

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/peer"
+	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -46,9 +48,14 @@ func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideR
 	if req.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
 		return api.DecideResult{}, fmt.Errorf("%w: remember expiry is out of range", api.ErrInvalid)
 	}
+	if rem := req.Remember; rem != "" && rem != types.RememberAuto {
+		if err := policy.ValidatePrecedentWrite(rem, "", req.Text, req.AllowOneTime); err != nil {
+			return api.DecideResult{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
+		}
+	}
 	result, err := s.engine.Resolve(ctx, req.ID, store.Resolution{
 		DeliveryID: req.DeliveryID, Token: req.Token, Choice: req.Choice, Text: req.Text, By: req.By,
-		Remember: req.Remember, RememberDays: req.RememberDays,
+		Remember: req.Remember, RememberDays: req.RememberDays, AllowOneTime: req.AllowOneTime,
 	})
 	if err == nil {
 		return api.DecideResult{Escalation: &result}, nil
@@ -58,7 +65,7 @@ func (s service) Decide(ctx context.Context, req api.DecideRequest) (api.DecideR
 	}
 	message, err := s.home.Resolve(ctx, s.relay, req.ID, req.Token, types.PendingAnswer{
 		DeliveryID: req.DeliveryID, Choice: req.Choice, Text: req.Text, By: req.By,
-		Remember: req.Remember, RememberDays: req.RememberDays,
+		Remember: req.Remember, RememberDays: req.RememberDays, AllowOneTime: req.AllowOneTime,
 	})
 	return api.DecideResult{Message: message}, apiError(err)
 }
@@ -69,9 +76,12 @@ func (s service) ResolvePeerAnswer(ctx context.Context, home string, answer type
 		answer.RememberDays > 366*(9999-s.clock.Now().UTC().Year()+1) {
 		return types.ErrPermanent
 	}
-	err := s.db.ResolvePeerAnswer(ctx, answer)
-	if errors.Is(err, store.ErrInvalidToken) {
+	tr, err := s.db.ResolvePeerAnswer(ctx, answer)
+	if errors.Is(err, store.ErrInvalidToken) || errors.Is(err, policy.ErrPrecedentSecret) || errors.Is(err, policy.ErrPrecedentOneTime) {
 		return types.ErrPermanent
+	}
+	if err == nil && tr.Precedent != nil {
+		s.engine.NotifyPrecedent(*tr.Precedent)
 	}
 	return err
 }
@@ -84,12 +94,32 @@ func (s service) AddRule(ctx context.Context, req api.AddRuleRequest) (types.Pre
 	if err := s.validateProject(req.Project); err != nil {
 		return types.Precedent{}, err
 	}
+	status := req.Status
+	switch status {
+	case "", "in_force":
+		status = "in_force"
+	case "conditional":
+		if strings.TrimSpace(req.Condition) == "" {
+			return types.Precedent{}, fmt.Errorf("%w: conditional precedent requires non-empty condition", api.ErrInvalid)
+		}
+	default:
+		return types.Precedent{}, fmt.Errorf("%w: unsupported precedent status %q (use in_force or conditional)", api.ErrInvalid, status)
+	}
+	if err := policy.ValidatePrecedentWrite(req.RuleText, req.Question, req.Words, req.AllowOneTime, req.Condition); err != nil {
+		return types.Precedent{}, fmt.Errorf("%w: %w", api.ErrInvalid, err)
+	}
 	now := s.clock.Now().UTC()
 	rule := types.Precedent{
 		ID: types.NewEscalationID(s.node, now), Project: req.Project, Classes: req.Classes,
-		RuleText: req.RuleText, CreatedBy: req.CreatedBy, CreatedAt: now, ExpiresAt: req.ExpiresAt, Active: true,
+		RuleText: req.RuleText, Question: req.Question, Words: req.Words,
+		Status: status, Condition: req.Condition,
+		CreatedBy: req.CreatedBy, CreatedAt: now, ExpiresAt: req.ExpiresAt, Active: true,
 	}
-	return rule, s.db.AddPrecedent(ctx, rule)
+	if err := s.db.AddPrecedent(ctx, rule); err != nil {
+		return rule, err
+	}
+	s.engine.NotifyPrecedent(rule)
+	return rule, nil
 }
 
 func (s service) ExpireRule(ctx context.Context, id string) error {
@@ -136,7 +166,7 @@ func apiError(err error) error {
 		return api.ErrIdempotencyConflict
 	case errors.Is(err, store.ErrNotFound):
 		return api.ErrNotFound
-	case errors.Is(err, engine.ErrUnknownProject):
+	case errors.Is(err, engine.ErrUnknownProject), errors.Is(err, policy.ErrPrecedentSecret), errors.Is(err, policy.ErrPrecedentOneTime):
 		return fmt.Errorf("%w: %w", api.ErrInvalid, err)
 	case errors.As(err, &closed):
 		return fmt.Errorf("%w: %w", api.ErrConflict, err)

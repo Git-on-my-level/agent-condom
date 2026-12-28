@@ -26,6 +26,7 @@ const (
 	ShadowAuditFile = "shadow-audit.jsonl"
 
 	shadowAuditTimeout = time.Minute
+	onPrecedentTimeout = 15 * time.Second
 )
 
 var appendMu sync.Mutex
@@ -113,6 +114,46 @@ func (e *Engine) shadowAudit(item types.Escalation, judged types.Judged) {
 		}
 		if err != nil {
 			log.Printf("acdm: shadow_audit_cmd for %s: %v: %s", item.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out.String())))
+		}
+	}()
+}
+
+// NotifyPrecedent runs the project's optional on_precedent_cmd asynchronously
+// with the created standing precedent JSON on stdin. Context-only automatic
+// precedents are not forwarded to external ruling ledgers.
+func (e *Engine) NotifyPrecedent(p types.Precedent) {
+	if p.Status == "context" {
+		return
+	}
+	project, ok := e.opts.Config.Projects[p.Project]
+	if !ok {
+		return
+	}
+	argv := slices.Clone(project.OnPrecedentCmd)
+	if len(argv) == 0 || argv[0] == "" {
+		return
+	}
+	body, err := json.Marshal(p)
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), onPrecedentTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return killProcessGroup(cmd.Process) }
+		cmd.WaitDelay = time.Second
+		cmd.Stdin = bytes.NewReader(body)
+		var out limitedBuffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Start()
+		if err == nil {
+			err = cmd.Wait()
+			_ = killProcessGroup(cmd.Process)
+		}
+		if err != nil {
+			log.Printf("acdm: on_precedent_cmd for %s: %v: %s", p.ID, err, strings.TrimSpace(fmt.Sprintf("%.200s", out.String())))
 		}
 	}()
 }

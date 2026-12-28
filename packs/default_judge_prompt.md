@@ -45,7 +45,8 @@ Time: {{.Now}}
 Enabled classes and their requirements: {{json .Classes}}
 Money thresholds in USD: {{json .Thresholds}}
 Deterministic analysis: {{json .Analysis}}
-Active standing precedents: {{json .Precedents}}
+Active standing precedents: {{json .Precedents}}{{if .PrecedentsError}}
+WARNING: External standing precedents failed to load ({{.PrecedentsError}}). Do not assume no prior ruling exists when a reserved class or prior-ruling conflict is plausible.{{end}}
 Request envelope: {{json .Envelope}}
 
 Return one JSON object with an outcome of "auto_answer", "bounce", or "escalate".

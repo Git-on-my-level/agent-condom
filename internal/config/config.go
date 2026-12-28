@@ -179,6 +179,13 @@ type ProjectConfig struct {
 	Prompt         string   `toml:"prompt" json:"prompt,omitempty"`
 	PacketTemplate string   `toml:"packet_template" json:"packet_template,omitempty"`
 	PrecedentsCmd  []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	// PrecedentsTimeout (Go duration) bounds PrecedentsCmd execution. Default 5s.
+	PrecedentsTimeout string `toml:"precedents_timeout" json:"precedents_timeout,omitempty"`
+	// PrecedentsFailClosed upgrades auto_answer to escalate when PrecedentsCmd fails.
+	PrecedentsFailClosed bool `toml:"precedents_fail_closed" json:"precedents_fail_closed,omitempty"`
+	// OnPrecedentCmd runs asynchronously with the created Precedent JSON on stdin
+	// when an explicit standing precedent is recorded for this project.
+	OnPrecedentCmd []string `toml:"on_precedent_cmd" json:"on_precedent_cmd,omitempty"`
 	// MinHumanTTL (Go duration) is the least time an escalation stays open
 	// for a human. The envelope deadline is only the agent's wait. Default 24h.
 	MinHumanTTL       string                  `toml:"min_human_ttl" json:"min_human_ttl,omitempty"`
