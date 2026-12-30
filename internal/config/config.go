@@ -174,6 +174,7 @@ type PrereqConfig struct {
 // ProjectConfig combines a policy pack with project-specific policy, routing,
 // templates, and judge settings.
 type ProjectConfig struct {
+	ReturnOption        string   `toml:"return_option" json:"return_option,omitempty"`
 	BatchChores         bool     `toml:"batch_chores" json:"batch_chores,omitempty"`
 	SubscribeDuplicates bool     `toml:"subscribe_duplicates" json:"subscribe_duplicates,omitempty"`
 	Extends             string   `toml:"extends" json:"extends,omitempty"`

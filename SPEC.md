@@ -292,3 +292,7 @@ Running `acdm replay --corpus DIR --config candidate.toml`:
 5. **Caps & uncertain delivery:** `max_open = 5` defers 6th non-`p0` + repeats breaker alert every 6h + delivers when slot opens; `p0` bypasses cap; driver timeout → `uncertain` → `find` hit (no dup) vs `find` miss (10m retry).
 6. **Multi-machine (`httpPeerDriver`):** Zero peers reachable (R1), chain ending on remote home fails config load (R2), remote mTLS delivery + subject dedupe + remote `max_open`, deaf peer skipped without waiting, owner asleep when human resolves → stored in `pending_answers` → alert at 30m → delivered once when owner returns, dual-surface answer → first wins & second withdrawn, config-hash mismatch reported, `unknown_channel` fails fast.
 7. **Leak test (`acdm replay`):** Verified detection of induced policy leak (exit 2) vs clean refactor (exit 0).
+
+### Returning a request
+
+A project may reserve a unique label with `return_option`. Desk adds it to the choices. Exec channels receive it in the judgment. An exact match in the answer text or choice bounces the request with that reason, without an approval or a precedent. The stored judgment pins the label for outstanding deliveries. Omit the setting to disable it.

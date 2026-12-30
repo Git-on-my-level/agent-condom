@@ -283,6 +283,7 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 				return err
 			}
 		}
+		judged.ReturnOption = strings.TrimSpace(e.opts.Config.Projects[item.Project].ReturnOption)
 		if err := e.prepareBatch(ctx, item, &judged); err != nil {
 			return err
 		}

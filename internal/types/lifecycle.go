@@ -60,6 +60,7 @@ type JudgeOutput struct {
 // Judged preserves the guarded decision alongside the raw judge attempt so
 // replay can recompute the guarded decision.
 type Judged struct {
+	ReturnOption    string          `json:"return_option,omitempty"`
 	DuplicateOf     string          `json:"duplicate_of,omitempty"`
 	Route           string          `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
 	EvaluatedAt     *time.Time      `json:"evaluated_at,omitempty"`

@@ -69,7 +69,7 @@ func TestResolvePrecedentWriteGuardsAndProvenance(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := db.SaveJudgment(t.Context(), res.Escalation.ID, types.Judged{
-			Outcome: types.OutcomeEscalate, Urgency: types.UrgencyAsync, Classes: []string{"access"}, Source: types.SourceJudge,
+			ReturnOption: "Return to sender", Outcome: types.OutcomeEscalate, Urgency: types.UrgencyAsync, Classes: []string{"access"}, Source: types.SourceJudge,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -85,6 +85,20 @@ func TestResolvePrecedentWriteGuardsAndProvenance(t *testing.T) {
 		return res.Escalation.ID, token
 	}
 
+	id, tok := makeDelivered("return", "Proceed?")
+	tr, err := db.ResolveEscalation(t.Context(), id, store.Resolution{Token: tok, Text: "Return to sender", By: "reviewer", Remember: "always proceed"})
+	if err != nil || tr.Precedent != nil || tr.Escalation.Closed.State != types.ClosedBounced || tr.Escalation.Closed.Reason != "Return to sender" {
+		t.Fatalf("return: %+v %v", tr, err)
+	}
+	pollID, _ := makeDelivered("poll-return", "Proceed?")
+	d := types.Delivery{DeliveryID: "poll-return:d0", EscalationID: pollID, Channel: "inbox", Handle: "ticket", Status: types.DeliveryDelivered}
+	if err := db.RecordDelivery(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	pollResult, err := db.ApplyPoll(t.Context(), d, types.PollResult{State: types.PollAnswered, Choice: "Return to sender", By: "reviewer"})
+	if err != nil || pollResult.Escalation.Closed.State != types.ClosedBounced || pollResult.Escalation.Closed.Choice != "" {
+		t.Fatalf("poll: %+v %v", pollResult, err)
+	}
 	// @auto skips one-time tactical approvals without blocking human resolution.
 	id1, tok1 := makeDelivered("one-time-auto", "Merge PR #42 now?")
 	tr1, err := db.ResolveEscalation(t.Context(), id1, store.Resolution{

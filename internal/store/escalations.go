@@ -323,6 +323,10 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 			State: types.ClosedResolved, Choice: answer.Choice, Text: answer.Text, By: answer.By,
 			Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
 		}
+		if returned(e, &closed) {
+			result, err = closeTx(ctx, tx, e, closed, nil)
+			return err
+		}
 		var precedent *types.Precedent
 		if rule := strings.TrimSpace(answer.Remember); rule != "" {
 			days := answer.RememberDays
