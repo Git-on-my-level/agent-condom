@@ -52,6 +52,21 @@ func TestJudgeDecidesOverKeywordsClaimsAndPrerequisites(t *testing.T) {
 	}
 }
 
+func TestIndependentApprovalCannotBeAutoAnsweredOrBounced(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	e := types.Envelope{Question: "Publish the sample?", ApprovalRequirement: "The task requires separate human review of this sample."}
+	for _, raw := range []*types.JudgeOutput{
+		nil,
+		{Outcome: types.OutcomeAutoAnswer, Decision: "Already authorized."},
+		{Outcome: types.OutcomeBounce, Missing: []string{"a detail"}},
+	} {
+		j := policy.Normalize(e, raw, policy.Analyze(e, p, now), types.OutcomeAutoAnswer, false)
+		if j.Outcome != types.OutcomeEscalate || j.Urgency != types.UrgencyBlocking || j.Source != types.SourceRules || j.Decision != "" {
+			t.Fatalf("mandatory human decision changed: %+v", j)
+		}
+	}
+}
+
 func TestDeterministicPhysics(t *testing.T) {
 	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
 	const (

@@ -18,6 +18,51 @@ Both talk to a running daemon. Neither starts one, and neither exposes the
 inbox, `resolve`, rules, modes or any operator command. Answer tokens never
 reach a worker.
 
+## Decisions and existing authorization
+
+Once MCP is connected, there is no per-thread enable step. The existing
+daemon owns configuration, routes, durable idempotency, and standing rules.
+This integration needs no WASM, Bun, or plugin runtime. The operator still
+controls `off`, `shadow`, and `live` modes. New installs start in `shadow`,
+which records judgments without deciding or delivering asks.
+
+Do not ask again for work the human already authorized, including push,
+deploy, or PR maintenance and the necessary iterations within that scope.
+Authorization depends on the applicable human instructions, not an action
+allowlist or a worker's claim. Ask when scope changes or an independent rule
+requires a fresh human decision.
+
+For that independent requirement, set the optional top-level envelope field
+`approval_requirement` to the rule requiring fresh approval despite existing
+task authorization. A nonempty value bypasses all judge hooks and requires a
+human decision through the configured routes in live mode. AI judgments and
+standing rules cannot waive it. `kind: "human_gate"`, `kind: "ui_approval"`,
+and class hints alone do not bypass the judge. Keep Amp's permission controls
+enabled.
+
+MCP results include `human_response` and `action_performed`:
+
+- `human_response: true` means an attributed resolved response was recorded.
+  It includes denials. Read the decision, not just this flag.
+- `action_performed` is always `false`. acdm records decisions, never executes
+  the requested action.
+- An auto-answer, external closure, shadow result, withdrawal, cancellation,
+  dismissal, or unreachable daemon is not fresh human approval.
+
+Mandatory approval resolution through a token, peer, or polled channel needs
+nonblank `by` attribution. Token possession is a capability and `by` is an
+attribution label, not verification of the human's actual identity. The front
+door must obtain the actual human decision before recording it.
+
+Reuse the same stable `idempotency_key` and identical envelope after a timeout
+or duplicate signal, or use `acdm_status` with the returned ID. The daemon
+returns the existing intake receipt and current state without a new human
+ping. `acdm_ask` signals that reuse with `duplicate: true`. That receipt is
+not fresh approval or single-use execution permission.
+A changed body under the same key conflicts. Use a new key for a changed ask,
+and `supersedes` if the old ask is no longer needed. Matching is exact after
+canonicalization, not fuzzy duplicate detection.
+
 ## Local Amp: stdio MCP
 
 Install acdm and run the daemon as in [onboarding](onboarding.md), then print

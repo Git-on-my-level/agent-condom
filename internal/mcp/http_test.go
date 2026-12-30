@@ -76,6 +76,13 @@ func TestHTTPWorkerContract(t *testing.T) {
 		if err != nil || resp.StatusCode != http.StatusOK || !json.Valid(data) || !strings.Contains(string(data), tc.want) {
 			t.Fatalf("reply = %s (%d), err %v, want %s", data, resp.StatusCode, err, tc.want)
 		}
+		if strings.Contains(tc.body, `"method":"tools/call"`) && tc.want != `"message":"Unknown tool"` {
+			for _, flag := range []string{`"action_performed":false`, `"human_response":false`} {
+				if !strings.Contains(string(data), flag) {
+					t.Fatalf("receipt missing %s: %s", flag, data)
+				}
+			}
+		}
 		for _, forbidden := range []string{"answer_token", "resolve_command", "acdm_inbox"} {
 			if strings.Contains(string(data), forbidden) {
 				t.Fatalf("worker reply contains %s: %s", forbidden, data)
@@ -238,5 +245,78 @@ func TestHTTPRequiresStrongCredentialAndHTTPSOrigin(t *testing.T) {
 		if _, err := NewHTTPHandler(nil, "test", tc.token, tc.origin); err == nil {
 			t.Fatalf("accepted invalid credential or origin %q", tc.origin)
 		}
+	}
+}
+
+func TestHTTPWorkerReceiptProjection(t *testing.T) {
+	for _, tc := range receiptCases() {
+		for _, name := range []string{"acdm_ask", "acdm_status"} {
+			for _, duplicate := range []bool{false, true} {
+				t.Run(tc.name+"/"+name+"/duplicate="+map[bool]string{false: "false", true: "true"}[duplicate], func(t *testing.T) {
+					client := &receiptClient{current: types.Escalation{ID: "node-1", State: types.StateClosed, Closed: tc.closed,
+						Envelope: types.Envelope{Evidence: map[string]any{"answer_token": "worker-secret"}}}, duplicate: duplicate}
+					handler, err := NewHTTPHandler(client, "test", testWorkerToken, "https://acdm.example.com")
+					if err != nil {
+						t.Fatal(err)
+					}
+					args := `{"id":"node-1"}`
+					if name == "acdm_ask" {
+						args = `{"idempotency_key":"req-1","project":"default","question":"Proceed?","approval_requirement":"Release policy requires a fresh human decision.","preferred_handle":"worker-readable-thread","callback":{"type":"exec","argv":["never-run"]}}`
+					}
+					body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+					req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+					req.Header.Set("Authorization", "Bearer "+testWorkerToken)
+					req.Header.Set("Content-Type", "application/json")
+					resp := httptest.NewRecorder()
+					handler.ServeHTTP(resp, req)
+					if resp.Code != http.StatusOK {
+						t.Fatalf("status = %d, body %s", resp.Code, resp.Body.String())
+					}
+					assertWorkerReceipt(t, []byte(strings.TrimSpace(resp.Body.String())), tc.closed, tc.human, name == "acdm_ask" && duplicate)
+					if name == "acdm_ask" && (client.submitted.ApprovalRequirement != "Release policy requires a fresh human decision." || client.submitted.Callback != nil || client.submitted.PreferredHandle != "") {
+						t.Fatalf("incorrect remote envelope: %+v", client.submitted)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHTTPWorkerToolSchemaAndAuthority(t *testing.T) {
+	handler, err := NewHTTPHandler(nil, "test", testWorkerToken, "https://acdm.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "acdm_inbox", "acdm_resolve", "acdm_mode", "acdm_policy"} {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+		if name != "" {
+			body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{}}}`
+		}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testWorkerToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", resp.Code, resp.Body.String())
+		}
+		if name != "" {
+			if !strings.Contains(resp.Body.String(), `"message":"Unknown tool"`) {
+				t.Fatalf("worker control tool %s callable: %s", name, resp.Body.String())
+			}
+			continue
+		}
+		var message struct {
+			Result struct {
+				Tools []tool `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &message); err != nil {
+			t.Fatal(err)
+		}
+		if len(message.Result.Tools) != 3 || message.Result.Tools[0].Name != "acdm_ask" || message.Result.Tools[1].Name != "acdm_status" || message.Result.Tools[2].Name != "acdm_withdraw" {
+			t.Fatalf("worker tools = %s", resp.Body.String())
+		}
+		assertAskSchema(t, message.Result.Tools[0].InputSchema)
 	}
 }

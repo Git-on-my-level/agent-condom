@@ -176,6 +176,36 @@ func assertClosed(t *testing.T, f fixture, id string, state types.ClosedState) t
 	return *item.Closed
 }
 
+func TestIndependentApprovalBypassesEvaluatorAndPreservesOperatorMode(t *testing.T) {
+	for _, mode := range []string{config.ModeLive, config.ModeShadow, config.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			options := cfg()
+			project := options.Projects["default"]
+			project.Mode = mode
+			options.Projects["default"] = project
+			f := setup(t, t.TempDir(), options, func(context.Context, engine.EvaluationRequest) (types.Judged, error) {
+				t.Fatal("mandatory approval invoked evaluator")
+				return types.Judged{}, nil
+			})
+			env := packet("independent-approval")
+			env.ApprovalRequirement = "A separate human response is required for this sample."
+			item := intake(t, f, env)
+			tick(t, f)
+			if mode != config.ModeLive {
+				assertClosed(t, f, item.ID, types.ClosedShadowed)
+				if len(f.router.delivered) != 0 {
+					t.Fatal("mandatory ask promoted operator mode")
+				}
+				return
+			}
+			got := escalation(t, f, item.ID)
+			if got.Closed != nil || got.Judged.Outcome != types.OutcomeEscalate || got.Judged.Urgency != types.UrgencyBlocking || len(f.router.delivered) != 1 {
+				t.Fatalf("mandatory ask was not delivered: %+v", got)
+			}
+		})
+	}
+}
+
 func TestIntakeIdempotencyAndLimits(t *testing.T) {
 	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeAutoAnswer))
 	body := `{"idempotency_key":"one","project":"default","question":"Proceed?","evidence":{"b":2,"a":1}}`
