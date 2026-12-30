@@ -30,7 +30,7 @@ func ExtractDecision(stdout string) (types.JudgeOutput, json.RawMessage, error) 
 			return false
 		}
 		switch output.Outcome {
-		case types.OutcomeAutoAnswer, types.OutcomeBounce, types.OutcomeEscalate:
+		case types.OutcomeAutoAnswer, types.OutcomeBounce, types.OutcomeEscalate, types.OutcomeChore:
 			result, raw = output, candidate
 			return true
 		}

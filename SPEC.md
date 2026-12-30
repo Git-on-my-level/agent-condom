@@ -134,6 +134,11 @@ To prevent humans from answering the same edge case repeatedly:
 
 ### 4.3 Judge Fallback Chain & Guard Matrix
 
+Two per-project options default to false. They apply to nonblocking ordinary decisions only. Independent human requirements and P0 requests retain their normal routes.
+
+- `batch_chores = true` accepts judge outcome `chore` for hands-on work. The terminal callback records pending work without granting approval. A project enabling it must consume those receipts. Disabled projects escalate instead.
+- `subscribe_duplicates = true` accepts an optional `duplicate_of` escalation ID on an escalation judgment. A same-project live original must be open or resolved within 30 days. Invalid, nested or withdrawn matches route independently. Each subscriber waits for the original, retains its own callback and receives a `duplicate` receipt pointing to the decision. It gets no authority to act. Pending subscriptions are excluded from open stock. Turning the option off restores independent routing on the next tick.
+
 `[[judge.chain]]` lists judge runners in priority order (overridable per project). Each entry runs an external command with the rendered prompt on stdin and parses the **last valid JSON object** containing a valid `outcome` from stdout. `{request_file}` in `argv` expands to a per-attempt temp file containing `request` + a unique `request_key`.
 
 The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and storage migrations or restores without a stated price.

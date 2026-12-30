@@ -174,11 +174,13 @@ type PrereqConfig struct {
 // ProjectConfig combines a policy pack with project-specific policy, routing,
 // templates, and judge settings.
 type ProjectConfig struct {
-	Extends        string   `toml:"extends" json:"extends,omitempty"`
-	Mode           string   `toml:"mode" json:"mode,omitempty"`
-	Prompt         string   `toml:"prompt" json:"prompt,omitempty"`
-	PacketTemplate string   `toml:"packet_template" json:"packet_template,omitempty"`
-	PrecedentsCmd  []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	BatchChores         bool     `toml:"batch_chores" json:"batch_chores,omitempty"`
+	SubscribeDuplicates bool     `toml:"subscribe_duplicates" json:"subscribe_duplicates,omitempty"`
+	Extends             string   `toml:"extends" json:"extends,omitempty"`
+	Mode                string   `toml:"mode" json:"mode,omitempty"`
+	Prompt              string   `toml:"prompt" json:"prompt,omitempty"`
+	PacketTemplate      string   `toml:"packet_template" json:"packet_template,omitempty"`
+	PrecedentsCmd       []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
 	// PrecedentsTimeout (Go duration) bounds PrecedentsCmd execution. Default 5s.
 	PrecedentsTimeout string `toml:"precedents_timeout" json:"precedents_timeout,omitempty"`
 	// PrecedentsFailClosed upgrades auto_answer to escalate when PrecedentsCmd fails.

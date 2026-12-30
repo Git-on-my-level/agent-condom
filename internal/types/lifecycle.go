@@ -10,6 +10,7 @@ import (
 type Outcome string
 
 const (
+	OutcomeChore      Outcome = "chore"
 	OutcomeAutoAnswer Outcome = "auto_answer"
 	OutcomeBounce     Outcome = "bounce"
 	OutcomeHold       Outcome = "hold"
@@ -43,6 +44,7 @@ type ClassRemoval struct {
 // JudgeOutput is the decision object emitted by an external judge before the
 // guard matrix applies. Preserve the original JSON separately for replay.
 type JudgeOutput struct {
+	DuplicateOf    string         `json:"duplicate_of,omitempty"`
 	Outcome        Outcome        `json:"outcome"`
 	Classes        []string       `json:"classes,omitempty"`
 	ClassesRemoved []ClassRemoval `json:"classes_removed,omitempty"`
@@ -58,6 +60,7 @@ type JudgeOutput struct {
 // Judged preserves the guarded decision alongside the raw judge attempt so
 // replay can recompute the guarded decision.
 type Judged struct {
+	DuplicateOf     string          `json:"duplicate_of,omitempty"`
 	Route           string          `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
 	EvaluatedAt     *time.Time      `json:"evaluated_at,omitempty"`
 	Outcome         Outcome         `json:"outcome"`
@@ -106,6 +109,8 @@ const (
 type ClosedState string
 
 const (
+	ClosedChore             ClosedState = "chore"
+	ClosedDuplicate         ClosedState = "duplicate"
 	ClosedAutoAnswered      ClosedState = "auto_answered"
 	ClosedBounced           ClosedState = "bounced"
 	ClosedResolved          ClosedState = "resolved"

@@ -162,7 +162,7 @@ func recordedGuard(entry types.CorpusEntry) string {
 
 func validOutcome(outcome types.Outcome) bool {
 	switch outcome {
-	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeBounce:
+	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeBounce, types.OutcomeChore:
 		return true
 	}
 	return false
