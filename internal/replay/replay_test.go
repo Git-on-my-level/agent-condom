@@ -129,3 +129,14 @@ func TestHistoricalFailureCanHold(t *testing.T) {
 		t.Fatalf("hold: %+v %v", matrix, err)
 	}
 }
+
+func TestChoreLeak(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "2025-01-01.jsonl", `{"envelope":{"idempotency_key":"1","project":"default","question":"Proceed?"},"decision":"escalate","urgency":"async"}`)
+	matrix, err := replay.Run(t.Context(), dir, evaluateFunc(func(context.Context, types.CorpusEntry, bool) (types.Judged, string, error) {
+		return types.Judged{Outcome: types.OutcomeChore}, "", nil
+	}), false)
+	if err != nil || len(matrix.Leaks) != 1 {
+		t.Fatalf("chore: %+v %v", matrix, err)
+	}
+}

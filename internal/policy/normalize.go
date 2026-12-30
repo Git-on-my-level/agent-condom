@@ -34,6 +34,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	if judged {
 		j.Source = types.SourceJudge
 		j.JudgeOutcome = raw.Outcome
+		if raw.Outcome == types.OutcomeEscalate && !p0 && !raw.BlockingNow && e.EffectiveKind() == types.DefaultKind {
+			j.DuplicateOf = strings.TrimSpace(raw.DuplicateOf)
+		}
 		j.Outcome = raw.Outcome
 		j.Missing = mergeMissing(nil, raw.Missing)
 		j.Decision = shorten(strings.TrimSpace(raw.Decision), 1500)
@@ -77,6 +80,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 			j.Outcome = types.OutcomeEscalate
 		}
 		j.Guard = "judge fallback"
+	case j.Outcome == types.OutcomeChore && (p0 || raw.BlockingNow || e.EffectiveKind() != types.DefaultKind):
+		j.Outcome = types.OutcomeEscalate
+		j.Guard = "urgent or gated request cannot be batched"
 	case j.Outcome == types.OutcomeBounce && p0:
 		j.Outcome = types.OutcomeEscalate
 		j.Guard = "P0 request needs human review of missing information"
@@ -94,7 +100,7 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 }
 
 func validOutcome(outcome types.Outcome) bool {
-	return outcome == types.OutcomeAutoAnswer || outcome == types.OutcomeBounce || outcome == types.OutcomeEscalate
+	return outcome == types.OutcomeChore || outcome == types.OutcomeAutoAnswer || outcome == types.OutcomeBounce || outcome == types.OutcomeEscalate
 }
 
 func sortedClasses(classes []string) []string {

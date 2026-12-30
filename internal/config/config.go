@@ -174,11 +174,13 @@ type PrereqConfig struct {
 // ProjectConfig combines a policy pack with project-specific policy, routing,
 // templates, and judge settings.
 type ProjectConfig struct {
-	Extends        string   `toml:"extends" json:"extends,omitempty"`
-	Mode           string   `toml:"mode" json:"mode,omitempty"`
-	Prompt         string   `toml:"prompt" json:"prompt,omitempty"`
-	PacketTemplate string   `toml:"packet_template" json:"packet_template,omitempty"`
-	PrecedentsCmd  []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
+	BatchChores         bool     `toml:"batch_chores" json:"batch_chores,omitempty"`
+	SubscribeDuplicates bool     `toml:"subscribe_duplicates" json:"subscribe_duplicates,omitempty"`
+	Extends             string   `toml:"extends" json:"extends,omitempty"`
+	Mode                string   `toml:"mode" json:"mode,omitempty"`
+	Prompt              string   `toml:"prompt" json:"prompt,omitempty"`
+	PacketTemplate      string   `toml:"packet_template" json:"packet_template,omitempty"`
+	PrecedentsCmd       []string `toml:"precedents_cmd" json:"precedents_cmd,omitempty"`
 	// PrecedentsTimeout (Go duration) bounds PrecedentsCmd execution. Default 5s.
 	PrecedentsTimeout string `toml:"precedents_timeout" json:"precedents_timeout,omitempty"`
 	// PrecedentsFailClosed upgrades auto_answer to escalate when PrecedentsCmd fails.
@@ -369,3 +371,16 @@ func ResolveMode(override *string, cfgMode string) string {
 	}
 }
 func (c ChannelConfig) IsDesk() bool { return c.Driver == "anx_desk" || c.Driver == "anx" }
+
+// GuardBatch keeps offline evaluation and live routing aligned before a
+// subscription target is checked against the live store.
+func (p ProjectConfig) GuardBatch(env types.Envelope, j *types.Judged) {
+	eligible := env.EffectiveKind() == types.DefaultKind && env.ApprovalRequirement == "" && !env.P0 && j.Urgency != types.UrgencyBlocking
+	if j.Outcome == types.OutcomeChore && (!eligible || !p.BatchChores || env.Callback == nil || env.Callback.Type != types.CallbackExec) {
+		j.Outcome = types.OutcomeEscalate
+		j.Guard = "batching unavailable"
+	}
+	if !eligible || !p.SubscribeDuplicates || j.Outcome != types.OutcomeEscalate {
+		j.DuplicateOf = ""
+	}
+}

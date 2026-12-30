@@ -162,7 +162,7 @@ func recordedGuard(entry types.CorpusEntry) string {
 
 func validOutcome(outcome types.Outcome) bool {
 	switch outcome {
-	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeBounce:
+	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeBounce, types.OutcomeChore:
 		return true
 	}
 	return false
@@ -174,7 +174,8 @@ func (matrix *Matrix) compare(delta Delta, routeKnown bool) {
 	if before.Guard != "" || after.Guard != "" {
 		matrix.Overrides = append(matrix.Overrides, delta)
 	}
-	if before.Outcome != types.OutcomeAutoAnswer && after.Outcome == types.OutcomeAutoAnswer {
+	if (before.Outcome != types.OutcomeAutoAnswer && after.Outcome == types.OutcomeAutoAnswer) ||
+		((before.Outcome == types.OutcomeEscalate || before.Outcome == types.OutcomeBounce) && after.Outcome == types.OutcomeChore) {
 		matrix.Leaks = append(matrix.Leaks, delta)
 	}
 	if before.Outcome == types.OutcomeAutoAnswer && after.Outcome == types.OutcomeEscalate {

@@ -16,6 +16,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
+	"github.com/Git-on-my-level/agent-condom/packs"
 )
 
 const (
@@ -58,8 +59,18 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 			precTimeout = d
 		}
 	}
+	prompt := project.Prompt
+	if prompt == "" && (project.BatchChores || project.SubscribeDuplicates) {
+		prompt = packs.DefaultJudgePrompt()
+		if project.BatchChores {
+			prompt += "\nAdditional allowed outcome: chore. Use it only for nonurgent hands-on steps with no new approval required. Supply the exact steps in recommendation."
+		}
+		if project.SubscribeDuplicates {
+			prompt += "\nOn escalate only, set duplicate_of to the exact original escalation ID supplied by the decision history hook for an identical decision, scope and time window. Never invent an ID. If unsure or history is absent, omit duplicate_of."
+		}
+	}
 	return ChainRunner{
-		Config: global, Prompt: project.Prompt,
+		Config: global, Prompt: prompt,
 		StaticPrecedents: project.Precedents, PrecedentsCmd: project.PrecedentsCmd,
 		PrecedentsTimeout: precTimeout, PrecedentsFailClosed: project.PrecedentsFailClosed,
 	}

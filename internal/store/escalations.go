@@ -174,6 +174,7 @@ func (s *Store) WorkQueue(ctx context.Context) ([]types.Escalation, error) {
 func (s *Store) Expired(ctx context.Context) ([]types.Escalation, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+escalationColumns+` FROM escalations
 		WHERE state<>'closed' AND expires_at<=?
+        AND json_extract(CAST(judged_json AS TEXT),'$.duplicate_of') IS NULL
         AND NOT (state='received' AND coalesce(json_extract(CAST(judged_json AS TEXT),'$.outcome'),'')='hold') ORDER BY expires_at, rowid`, stamp(s.clock.Now()))
 	if err != nil {
 		return nil, err
@@ -233,7 +234,7 @@ func (s *Store) RecentBounces(ctx context.Context, e types.Envelope) (int, error
 // ResolveEscalation so token validation and the first-answer check are atomic.
 func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.ClosedInfo) (Transition, error) {
 	switch closed.State {
-	case types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedWithdrawn, types.ClosedExpired,
+	case types.ClosedChore, types.ClosedDuplicate, types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedWithdrawn, types.ClosedExpired,
 		types.ClosedUndeliverable, types.ClosedShadowed, types.ClosedAnsweredElsewhere:
 	default:
 		return Transition{}, fmt.Errorf("invalid close state %q", closed.State)
@@ -403,7 +404,7 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 	}
 	e.State, e.Closed, e.UpdatedAt = types.StateClosed, &closed, closed.ClosedAt
 	switch closed.State {
-	case types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedResolved, types.ClosedExpired, types.ClosedUndeliverable:
+	case types.ClosedChore, types.ClosedDuplicate, types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedResolved, types.ClosedExpired, types.ClosedUndeliverable:
 		if err := enqueueCallback(ctx, tx, e, types.CallbackPhaseClosed, nil, closed.ClosedAt); err != nil {
 			return Transition{}, err
 		}
@@ -480,4 +481,10 @@ func autoPrecedentText(e types.Escalation, answer Resolution) string {
 	return fmt.Sprintf("Context, not a standing rule: on %s%s, asked %q, %s decided %q. "+
 		"Use it only for the same kind of request under the same circumstances; a time-bound or situational answer does not carry over.",
 		e.ID, topic, question, by, decision)
+}
+
+// ReleaseSubscription makes a pending subscriber independently routable again.
+func (s *Store) ReleaseSubscription(ctx context.Context, id string) error {
+	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations SET judged_json=json_remove(CAST(judged_json AS TEXT),'$.duplicate_of'),
+ expires_at=max(expires_at,?) WHERE id=? AND state='received'`, stamp(s.clock.Now().Add(24*time.Hour)), id))
 }

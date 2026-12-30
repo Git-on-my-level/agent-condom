@@ -283,6 +283,9 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 				return err
 			}
 		}
+		if err := e.prepareBatch(ctx, item, &judged); err != nil {
+			return err
+		}
 		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
 			judged.Route = chain[0]
 		}
@@ -298,7 +301,13 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 		_, err := e.close(ctx, item.ID, types.ClosedInfo{State: types.ClosedShadowed})
 		return err
 	}
+	if id := item.Judged.DuplicateOf; id != "" {
+		return e.followDecision(ctx, item, id)
+	}
 	switch item.Judged.Outcome {
+	case types.OutcomeChore:
+		_, err := e.close(ctx, item.ID, types.ClosedInfo{State: types.ClosedChore, Reason: "Awaiting hands-on work. No approval granted."})
+		return err
 	case types.OutcomeAutoAnswer:
 		_, err := e.close(ctx, item.ID, types.ClosedInfo{
 			State: types.ClosedAutoAnswered, Text: item.Judged.Decision,
@@ -361,7 +370,7 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 		return types.Judged{}, false, err
 	}
 	switch judged.Outcome {
-	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeHold:
+	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeHold, types.OutcomeChore:
 	case types.OutcomeBounce:
 		if item.Envelope.P0 || item.Envelope.EffectiveKind() != types.DefaultKind {
 			judged.Outcome = types.OutcomeEscalate

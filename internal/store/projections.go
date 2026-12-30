@@ -86,7 +86,7 @@ type count struct {
 func (s *Store) Status(ctx context.Context) (types.PeerStatus, error) {
 	status := types.PeerStatus{Node: s.node, Stock: make(map[types.EscalationState]int)}
 	err := transact(ctx, s.db, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT state,count(*) FROM escalations GROUP BY state")
+		rows, err := tx.QueryContext(ctx, `SELECT state,count(*) FROM escalations WHERE state='closed' OR json_extract(CAST(judged_json AS TEXT),'$.duplicate_of') IS NULL GROUP BY state`)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (s *Store) Status(ctx context.Context) (types.PeerStatus, error) {
 			status.Stock[types.EscalationState(c.key)] = c.n
 		}
 		var oldest scannedTime
-		if err := tx.QueryRowContext(ctx, `SELECT min(created_at) FROM escalations WHERE state<>'closed'`).Scan(&oldest); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT min(created_at) FROM escalations WHERE state<>'closed' AND json_extract(CAST(judged_json AS TEXT),'$.duplicate_of') IS NULL`).Scan(&oldest); err != nil {
 			return err
 		}
 		if oldest.value != nil {
