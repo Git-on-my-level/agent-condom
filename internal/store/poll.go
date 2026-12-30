@@ -73,6 +73,6 @@ func returned(e types.Escalation, c *types.ClosedInfo) bool {
 		return false
 	}
 	c.State = types.ClosedBounced
-	c.Choice, c.Text, c.Reason = "", "", opt
+	c.Choice, c.Text, c.Reason = "", opt, opt
 	return true
 }

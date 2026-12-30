@@ -96,7 +96,7 @@ func TestResolvePrecedentWriteGuardsAndProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	pollResult, err := db.ApplyPoll(t.Context(), d, types.PollResult{State: types.PollAnswered, Choice: "Return to sender", By: "reviewer"})
-	if err != nil || pollResult.Escalation.Closed.State != types.ClosedBounced || pollResult.Escalation.Closed.Choice != "" {
+	if err != nil || pollResult.Escalation.Closed.State != types.ClosedBounced || pollResult.Escalation.Closed.Text != "Return to sender" || pollResult.Escalation.Closed.Choice != "" {
 		t.Fatalf("poll: %+v %v", pollResult, err)
 	}
 	// @auto skips one-time tactical approvals without blocking human resolution.
