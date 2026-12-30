@@ -17,6 +17,7 @@ type Service interface {
 	Submit(context.Context, types.Envelope) (escalation types.Escalation, created bool, err error)
 	Get(context.Context, string) (types.Escalation, error)
 	Withdraw(context.Context, string, string) error
+	Reply(context.Context, string, ReplyRequest) error
 	// Decide verifies the token against an eligible delivery for this escalation
 	// and applies the first answer and optional precedent atomically. Return
 	// ErrForbidden for a credential mismatch, including an unknown delivery.
@@ -29,6 +30,11 @@ type Service interface {
 	SetMode(context.Context, string, string) error
 	RetryCallback(context.Context, string) error
 	DropCallback(context.Context, string) error
+}
+
+type ReplyRequest struct {
+	Body    string `json:"body"`
+	Version int64  `json:"version,omitempty"`
 }
 
 type WithdrawRequest struct {

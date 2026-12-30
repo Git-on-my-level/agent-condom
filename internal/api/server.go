@@ -96,6 +96,19 @@ func NewHandler(service Service) http.Handler {
 	}
 	mux.HandleFunc("POST /v1/escalations", h.submit)
 	mux.HandleFunc("GET /v1/escalations/{id}", h.get)
+	mux.HandleFunc("POST /v1/escalations/{id}/reply", func(w http.ResponseWriter, r *http.Request) {
+		var req ReplyRequest
+		if err := decodeBody(w, r, &req, false); err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		if strings.TrimSpace(req.Body) == "" || req.Version < 0 {
+			respond(w, 0, nil, ErrInvalid)
+			return
+		}
+		err := service.Reply(r.Context(), r.PathValue("id"), req)
+		respond(w, http.StatusOK, Health{OK: true}, err)
+	})
 	mux.HandleFunc("POST /v1/escalations/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
 		var req WithdrawRequest
 		if err := decodeBody(w, r, &req, true); err != nil {

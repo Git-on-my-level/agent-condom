@@ -39,7 +39,7 @@ type errorLine struct {
 
 // writes lists the commands that change node state over the API.
 var writes = map[string]bool{
-	"ask": true, "submit": true, "resolve": true, "withdraw": true, "mode": true,
+	"ask": true, "submit": true, "resolve": true, "reply": true, "withdraw": true, "mode": true,
 	"callback": true, "rule add": true, "rule expire": true,
 }
 
@@ -165,7 +165,7 @@ func (c *command) outputFlags(flags *flag.FlagSet) {
 		}
 	}
 	flags.BoolFunc("json", "", set("json"))
-	if c.topic != "resolve" && c.topic != "rule add" {
+	if c.topic != "reply" && c.topic != "resolve" && c.topic != "rule add" {
 		flags.BoolFunc("text", "", set("text"))
 	}
 	flags.Func("output", "", func(value string) error {

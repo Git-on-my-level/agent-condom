@@ -12,6 +12,7 @@ Usage: acdm <command> [options]
 Ask:
   ask       Submit a decision request and wait for the answer
   await     Wait for the answer to a pending ask
+  reply     Reply to a Desk follow-up without closing the ask
   withdraw  Cancel an open ask
 
 Answer (front-door agent only):
@@ -128,6 +129,16 @@ Wait for a pending ask to close. Exit codes match acdm ask.
 
 Example:
   acdm await my-node-01J9Z --wait 25s
+`,
+	"reply": `Usage: acdm reply ID --text TEXT [--version N]
+
+Post an agent reply to the open Desk thread and return it to the human.
+
+  --version N  require this thread version from the follow-up callback
+  --url URL    node URL (default $ACDM_URL, else the local node)
+
+Example:
+  acdm reply my-node-01J9Z --text "The change is reversible." --version 2
 `,
 	"withdraw": `Usage: acdm withdraw ID [--reason TEXT]
 

@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -29,6 +30,16 @@ func anxWake(secret string, wake func()) http.HandlerFunc {
 		mac.Write(body)
 		if !ok || err != nil || readErr != nil || !hmac.Equal(sig, mac.Sum(nil)) {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// Authenticate the exact bytes first. Neither the hinted sequence nor
+		// request_state is authoritative for advancing the stored cursor.
+		var hint struct {
+			Schema string `json:"schema"`
+			Type   string `json:"type"`
+		}
+		if json.Unmarshal(body, &hint) != nil || (hint.Schema != "anx.desk.wake.v2" && !(hint.Schema == "" && hint.Type == "agent_wakeup")) {
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		wake()

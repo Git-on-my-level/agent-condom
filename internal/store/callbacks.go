@@ -25,12 +25,16 @@ func enqueueCallback(ctx context.Context, tx *sql.Tx, e types.Escalation, phase 
 		return nil
 	}
 	id := e.ID + ":" + string(phase)
-	payload, err := json.Marshal(types.CallbackPayload{CallbackID: id, Phase: phase, Escalation: e, Delivery: delivery})
+	return insertCallback(ctx, tx, types.CallbackPayload{CallbackID: id, Phase: phase, Escalation: e, Delivery: delivery}, now)
+}
+
+func insertCallback(ctx context.Context, tx *sql.Tx, p types.CallbackPayload, now time.Time) error {
+	payload, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO callbacks (`+callbackColumns+`)
-		VALUES (?,?,?,'pending',0,?,'',?) ON CONFLICT(callback_id) DO NOTHING`, id, e.ID, phase, stamp(now), payload)
+		VALUES (?,?,?,'pending',0,?,'',?) ON CONFLICT(callback_id) DO NOTHING`, p.CallbackID, p.Escalation.ID, p.Phase, stamp(now), payload)
 	return err
 }
 

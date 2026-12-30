@@ -304,3 +304,33 @@ func writeFile(t *testing.T, dir, name, body string) string {
 	}
 	return path
 }
+
+type replyService struct {
+	api.Service
+	calls chan api.ReplyRequest
+}
+
+func (s *replyService) Reply(_ context.Context, id string, req api.ReplyRequest) error {
+	if id != "node-1" {
+		return api.ErrNotFound
+	}
+	s.calls <- req
+	return nil
+}
+
+func TestReplyThroughCLIAndHTTP(t *testing.T) {
+	s := &replyService{calls: make(chan api.ReplyRequest, 1)}
+	server := httptest.NewServer(api.NewHandler(s))
+	defer server.Close()
+	args := []string{"reply", "node-1", "--url", server.URL, "--version", "2"}
+	if code, _, _ := run(t, args, "", cli.Deps{}); code != 2 {
+		t.Fatalf("empty reply exit %d", code)
+	}
+	code, out, stderr := run(t, append(args, "--text", "Yes, reversible."), "", cli.Deps{})
+	if code != 0 || !strings.Contains(out, "replied") {
+		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+	if got := <-s.calls; got.Body != "Yes, reversible." || got.Version != 2 {
+		t.Fatal(got)
+	}
+}
