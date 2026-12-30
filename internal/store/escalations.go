@@ -173,7 +173,8 @@ func (s *Store) WorkQueue(ctx context.Context) ([]types.Escalation, error) {
 
 func (s *Store) Expired(ctx context.Context) ([]types.Escalation, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+escalationColumns+` FROM escalations
-		WHERE state<>'closed' AND expires_at<=? ORDER BY expires_at, rowid`, stamp(s.clock.Now()))
+		WHERE state<>'closed' AND expires_at<=?
+        AND NOT (state='received' AND coalesce(json_extract(CAST(judged_json AS TEXT),'$.outcome'),'')='hold') ORDER BY expires_at, rowid`, stamp(s.clock.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 	}
 	now := stamp(s.clock.Now())
 	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
-		SET judged_json=?, judged_at=?, updated_at=? WHERE id=? AND state='received' AND judged_json IS NULL`,
+		SET judged_json=?, judged_at=?, updated_at=? WHERE id=? AND state='received' AND (judged_json IS NULL OR json_extract(CAST(judged_json AS TEXT),'$.outcome')='hold')`,
 		body, now, now, id))
 }
 
