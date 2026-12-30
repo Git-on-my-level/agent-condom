@@ -141,9 +141,12 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	rec := strings.TrimSpace(cmp.Or(e.Recommendation, option(ev, "recommendation"), j.Recommendation))
 	// Desk renders the recommendation separately and returns the selected
 	// label as response_text. Keep labels lossless for Find and restart too.
+	if q.Notification {
+		j.ReturnOption = ""
+	}
 	choices := []map[string]string{}
 	seen := map[string]bool{rec: true, "": true}
-	for _, v := range append(evidenceValues[string](ev, "alternatives"), e.Default) {
+	for _, v := range append(evidenceValues[string](ev, "alternatives"), e.Default, j.ReturnOption) {
 		v = strings.TrimSpace(v)
 		if !seen[v] {
 			choices = append(choices, map[string]string{"label": v, "value": v})

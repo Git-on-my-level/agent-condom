@@ -64,7 +64,7 @@ func TestDeskDeliver(t *testing.T) {
 			}
 			if r.Method != "POST" || r.Header.Get("Idempotency-Key") != key || json.Unmarshal(b, &a) != nil || a.Key != key || a.Subject != "multica:SCA-123" || a.Webhook != "https://hook.example" ||
 				a.Title != "Merge?" || !strings.Contains(a.Body, "alert") || strings.Contains(string(b), "private") || a.Recommendation != "Hold" || a.Why != "QA" || a.Impact != "Risk" || a.Situation != "Pending" || !a.Approval ||
-				len(a.Options) != 1 || a.Options[0].Label != "Go" || a.Options[0].Value != "Go" || len(a.Links) != 1 || a.Links[0].URL != "https://review.example" {
+				len(a.Options) != 2 || a.Options[1].Label != "Return to sender" || a.Options[0].Label != "Go" || a.Options[0].Value != "Go" || len(a.Links) != 1 || a.Links[0].URL != "https://review.example" {
 				t.Errorf("request %s", b)
 			}
 			if posts.Add(1) == 1 {
@@ -78,7 +78,7 @@ func TestDeskDeliver(t *testing.T) {
 	if f, err := d.Find(ctx, types.FindRequest{DeliveryID: key}); err != nil || f.Handle != nil {
 		t.Fatal(f, err)
 	}
-	q := types.DeliverRequest{DeliveryID: key, AnswerToken: "private", RenderedPacket: "private", Notice: "alert", Envelope: types.Envelope{Kind: "human_gate", Question: "Merge?", SubjectRef: "multica:SCA-123", Recommendation: "Hold", Evidence: map[string]any{"alternatives": []string{"Go"}, "why": "QA", "impact": "Risk", "situation": "Pending", "review_links": []reviewLink{{"Review", "https://review.example"}}}}}
+	q := types.DeliverRequest{Judged: types.Judged{ReturnOption: "Return to sender"}, DeliveryID: key, AnswerToken: "private", RenderedPacket: "private", Notice: "alert", Envelope: types.Envelope{Kind: "human_gate", Question: "Merge?", SubjectRef: "multica:SCA-123", Recommendation: "Hold", Evidence: map[string]any{"alternatives": []string{"Go"}, "why": "QA", "impact": "Risk", "situation": "Pending", "review_links": []reviewLink{{"Review", "https://review.example"}}}}}
 	for range 2 {
 		got, err := d.Deliver(ctx, q)
 		if err != nil || got.Status != types.DeliveryDelivered || got.Handle != (receipt{"ask", "thread"}).handle() {

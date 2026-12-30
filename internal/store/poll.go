@@ -45,10 +45,12 @@ func (s *Store) ApplyPoll(ctx context.Context, observed types.Delivery, poll typ
 				// Only the queued callback snapshot changes. Keep the original intake intact.
 				e.Envelope.Callback = poll.FallbackCallback
 			}
-			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
+			closed := types.ClosedInfo{
 				State: types.ClosedResolved, Choice: poll.Choice, Text: poll.Text, By: poll.By,
 				Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
-			}, nil)
+			}
+			returned(e, &closed)
+			result, err = closeTx(ctx, tx, e, closed, nil)
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET status='dismissed',updated_at=? WHERE delivery_id=?", stamp(now), d.DeliveryID); err != nil {
@@ -59,4 +61,18 @@ func (s *Store) ApplyPoll(ctx context.Context, observed types.Delivery, poll typ
 		return err
 	})
 	return result, err
+}
+
+// Use the option captured when routing, even after a configuration change.
+func returned(e types.Escalation, c *types.ClosedInfo) bool {
+	if e.Judged == nil || e.Judged.ReturnOption == "" {
+		return false
+	}
+	opt := e.Judged.ReturnOption
+	if strings.TrimSpace(c.Choice) != opt && strings.TrimSpace(c.Text) != opt {
+		return false
+	}
+	c.State = types.ClosedBounced
+	c.Choice, c.Text, c.Reason = "", opt, opt
+	return true
 }

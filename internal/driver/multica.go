@@ -85,6 +85,9 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 		answer = strings.TrimSpace(e.Closed.Choice + "\n" + answer)
 	}
 	body := prefix + cmp.Or(e.Closed.By, "The reviewer") + " decided in ANX\n\n" + answer
+	if e.Closed.State == types.ClosedBounced {
+		body = prefix + "Returned to owner without authorization.\\n\\n" + answer
+	}
 	key := cmp.Or(e.Closed.DeliveryID, payload.CallbackID)
 	_, err = cmd.run(ctx, strings.NewReader(body), "issue", "comment", "add", id, "--content-stdin", "--idempotency-key", key)
 	return err
