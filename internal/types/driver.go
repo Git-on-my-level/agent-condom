@@ -2,6 +2,7 @@ package types
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -31,14 +32,15 @@ var (
 
 // DeliverRequest contains the packet and delivery identity given to a driver.
 type DeliverRequest struct {
-	DeliveryID     string         `json:"delivery_id"`
-	EscalationID   string         `json:"escalation_id"`
-	Envelope       Envelope       `json:"envelope"`
-	Judged         Judged         `json:"judged"`
-	RenderedPacket string         `json:"rendered_packet"`
-	Options        map[string]any `json:"options"`
-	AnswerToken    string         `json:"answer_token"`
-	ExistingHandle string         `json:"existing_handle"`
+	DeliveryID       string         `json:"delivery_id"`
+	EscalationID     string         `json:"escalation_id"`
+	Envelope         Envelope       `json:"envelope"`
+	Judged           Judged         `json:"judged"`
+	RenderedPacket   string         `json:"rendered_packet"`
+	Options          map[string]any `json:"options"`
+	AnswerToken      string         `json:"answer_token"`
+	SupersedesHandle string         `json:"-"`
+	ExistingHandle   string         `json:"existing_handle"`
 	// The owner sends notices separately so the home can render its own token.
 	Notice       string `json:"notice,omitempty"`
 	Notification bool   `json:"notification,omitempty"`
@@ -117,7 +119,11 @@ const (
 
 // PollResult includes answer details when State is PollAnswered.
 type PollResult struct {
-	Desk *DeskAnswer `json:"desk,omitempty"`
+	Version          int64         `json:"version,omitempty"`
+	ProposalRevision int64         `json:"proposal_revision,omitempty"`
+	Expired          bool          `json:"expired,omitempty"`
+	PendingFollowUp  *DeskFollowUp `json:"pending_follow_up,omitempty"`
+	Desk             *DeskAnswer   `json:"desk,omitempty"`
 	// Owner-only instructions. Neither can be supplied by an exec or peer driver.
 	ExternalClosure  string        `json:"-"`
 	FallbackCallback *CallbackSpec `json:"-"`
@@ -132,12 +138,45 @@ type RelayRequest struct {
 	Evidence string `json:"evidence"`
 }
 
-type DeskAnswer struct {
-	Text      string    `json:"response_text"`
-	Assurance int       `json:"assurance"`
-	Evidence  string    `json:"evidence"`
-	Relayer   string    `json:"relayer"`
-	Witness   string    `json:"witness"`
-	Human     string    `json:"human"`
+type DeskFollowUp struct {
+	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
+	Version   int64     `json:"version"`
+}
+
+type DeskEvents struct {
+	Events     []DeskEvent `json:"events"`
+	NextCursor int64       `json:"next_cursor"`
+	HasMore    bool        `json:"has_more"`
+	NextPollMS int64       `json:"next_poll_ms"`
+}
+
+type DeskEvent struct {
+	Seq              int64           `json:"seq"`
+	DeliveryID       string          `json:"delivery_id"`
+	WorkspaceID      string          `json:"workspace_id"`
+	AskID            string          `json:"ask_id"`
+	ThreadID         string          `json:"thread_id"`
+	Kind             string          `json:"kind"`
+	Version          int64           `json:"version"`
+	ProposalRevision int64           `json:"proposal_revision"`
+	Entry            *DeskFollowUp   `json:"entry"`
+	Answer           *DeskAnswer     `json:"answer"`
+	Expired          bool            `json:"expired,omitempty"`
+	RequestState     json.RawMessage `json:"request_state"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+type DeskAnswer struct {
+	OptionID         string    `json:"option_id,omitempty"`
+	Value            string    `json:"value,omitempty"`
+	Comment          string    `json:"comment,omitempty"`
+	ProposalRevision int64     `json:"proposal_revision,omitempty"`
+	Text             string    `json:"response_text"`
+	Assurance        int       `json:"assurance"`
+	Evidence         string    `json:"evidence"`
+	Relayer          string    `json:"relayer"`
+	Witness          string    `json:"witness"`
+	Human            string    `json:"human"`
+	CreatedAt        time.Time `json:"created_at"`
 }

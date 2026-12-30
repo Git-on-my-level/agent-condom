@@ -1,0 +1,305 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
+	"github.com/Git-on-my-level/agent-condom/internal/types"
+)
+
+func captureDeskCallbacks(t *testing.T, env *types.Envelope) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "out")
+	env.Callback = &types.CallbackSpec{Type: "exec", Argv: []string{"sh", "-c", `cat >> "$OUT"`}, Env: map[string]string{"OUT": out}}
+	return out
+}
+
+func TestDeskFollowUpAndDecisionAcrossRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	var stage atomic.Int32
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			if r.Method == "POST" {
+				io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+			} else {
+				io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","version":2,"pending_follow_up":{"body":"Why?","version":2}}]}`)
+			}
+		case "/v2/ws/events":
+			after := r.URL.Query().Get("after")
+			if r.URL.Query().Get("wait") != "0s" {
+				t.Error(r.URL)
+			}
+			switch stage.Load() {
+			case 0:
+				if after != "0" {
+					t.Error(after)
+				}
+				io.WriteString(w, `{"events":[],"next_cursor":0}`)
+			case 1:
+				if after != "0" {
+					t.Error(after)
+				}
+				io.WriteString(w, `{"events":[{"workspace_id":"ws","ask_id":"a","thread_id":"t","delivery_id":"event1","kind":"reply","seq":42,"version":2,"entry":{"body":"Why?"},"answer":{"response_text":"stale","assurance":3}}],"next_cursor":42}`)
+			case 2:
+				if after != "42" {
+					t.Error(after)
+				}
+				io.WriteString(w, `{"events":[],"next_cursor":42}`)
+			case 3:
+				if after != "42" {
+					t.Error(after)
+				}
+				io.WriteString(w, `{"events":[{"workspace_id":"ws","ask_id":"a","thread_id":"t","delivery_id":"event2","kind":"decide","seq":47,"version":4,"answer":{"response_text":"hold","option_id":"b","comment":"Later","proposal_revision":1,"assurance":3,"human":"h"}}],"next_cursor":47}`)
+			}
+		case "/v2/ws/asks/t/reply":
+			var body map[string]any
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["body"] != "Because" || body["request_key"] == "" {
+				t.Error(body)
+			}
+			if body["version"] != float64(2) {
+				w.WriteHeader(409)
+				return
+			}
+			stage.Store(3)
+		default:
+			t.Error(r.URL)
+		}
+	})
+	f := deskFixture(t, dir, cfg(), ch)
+	env := packet("two-way")
+	env.Evidence = map[string]any{"supports_replies": true, "alternatives": []string{"hold", "go"}}
+	out := captureDeskCallbacks(t, &env)
+	item := intake(t, f, env)
+	tick(t, f)
+	stage.Store(1)
+	tick(t, f)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f = deskFixture(t, dir, cfg(), ch)
+	stage.Store(2)
+	tick(t, f)
+	if got := escalation(t, f, item.ID); got.Closed != nil || got.State != types.StateDelivered {
+		t.Fatal(got)
+	}
+	if err := f.engine.Reply(ctx, item.ID, "Because", 1); !errors.Is(err, driver.ErrDeskConflict) {
+		t.Fatal(err)
+	}
+	if err := f.engine.Reply(ctx, item.ID, "Because", 2); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, f)
+	closed := assertClosed(t, f, item.ID, types.ClosedResolved)
+	if closed.Choice != "hold" || closed.Text != "hold" || closed.Desk.OptionID != "b" || closed.Desk.Comment != "Later" {
+		t.Fatal(closed)
+	}
+	if err := f.engine.Reply(ctx, item.ID, "Because", 2); err == nil {
+		t.Fatal("replied after closure")
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var first, last types.CallbackPayload
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[0]), &first) != nil || json.Unmarshal([]byte(lines[1]), &last) != nil ||
+		first.Event != "follow_up" || first.Body != "Why?" || first.DeliveryID != "event1" || first.Version != 2 || first.Escalation.Closed != nil ||
+		last.Phase != types.CallbackPhaseClosed || last.Escalation.Closed.Desk.Comment != "Later" {
+		t.Fatalf("callbacks: %s", data)
+	}
+}
+
+func TestDeskCorrectionAfterSiblingRelay(t *testing.T) {
+	var relayed atomic.Bool
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+		case "/v2/ws/asks/t/relay":
+			relayed.Store(true)
+		case "/v2/ws/events":
+			if !relayed.Load() {
+				io.WriteString(w, `{"events":[],"next_cursor":0}`)
+				return
+			}
+			if r.URL.Query().Get("after") == "6" {
+				io.WriteString(w, `{"events":[],"next_cursor":6}`)
+				return
+			}
+			io.WriteString(w, `{"events":[{"workspace_id":"ws","ask_id":"a","thread_id":"t","delivery_id":"fix","kind":"answer.corrected","seq":6,"version":3,"answer":{"response_text":"No","option_id":"stop","comment":"Not yet","proposal_revision":1,"assurance":3,"human":"h"}}],"next_cursor":6}`)
+		default:
+			t.Error(r.URL)
+		}
+	})
+	ctx := t.Context()
+	f := deskFixture(t, t.TempDir(), cfg(), ch)
+	env := packet("correct")
+	captureDeskCallbacks(t, &env)
+	item := intake(t, f, env)
+	tick(t, f)
+	source := types.Delivery{DeliveryID: "sibling", EscalationID: item.ID, Channel: "t3", ChainIndex: 1}
+	token, err := f.db.BeginDelivery(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Status, source.Handle = types.DeliveryDelivered, "t3"
+	if err := f.db.RecordDelivery(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Resolve(ctx, item.ID, store.Resolution{Token: token, Text: "Yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if !relayed.Load() {
+		t.Fatal("missing relay")
+	}
+	tick(t, f)
+	// Replay a committed event as if the process stopped before cursor commit.
+	if err := f.db.DeleteKV(ctx, "desk-cursor:operator"); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, f)
+	tick(t, f)
+	got := assertClosed(t, f, item.ID, types.ClosedResolved)
+	if got.Text != "No" || got.Desk.Comment != "Not yet" || got.Desk.OptionID != "stop" {
+		t.Fatal(got)
+	}
+	callbacks, err := f.db.ListCallbacks(ctx)
+	if err != nil || len(callbacks) != 2 || callbacks[0].Payload.Escalation.Closed.Text != "Yes" || callbacks[1].Payload.Event != "answer.corrected" || callbacks[1].Payload.DeliveryID != "fix" || callbacks[1].Status != types.CallbackDone {
+		t.Fatal(callbacks, err)
+	}
+}
+
+func TestDeskSupersessionAndExpiry(t *testing.T) {
+	var posts atomic.Int32
+	f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/ws/asks" {
+			t.Error(r.URL)
+			return
+		}
+		if r.Method == "POST" {
+			var a struct{ Supersedes string }
+			if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+				t.Error(err)
+			}
+			n := posts.Add(1)
+			if n == 1 && a.Supersedes != "" || n == 2 && a.Supersedes != "t1" {
+				t.Errorf("ask %d supersedes %q", n, a.Supersedes)
+			}
+			fmt.Fprintf(w, `{"workspace_id":"ws","ask_id":"a%d","thread_id":"t%d"}`, n, n)
+			return
+		}
+		io.WriteString(w, `{"asks":[{"ask_id":"a2","thread_id":"t2","expired":true}]}`)
+	})
+	old := intake(t, f, packet("old"))
+	tick(t, f)
+	env := packet("new")
+	env.Supersedes = old.IdempotencyKey
+	item := intake(t, f, env)
+	tick(t, f)
+	tick(t, f)
+	assertClosed(t, f, old.ID, types.ClosedWithdrawn)
+	// Desk's expired flag is display-only; acdm keeps the escalation open until
+	// its own human-response window expires and withdraws it.
+	got, err := f.db.GetEscalation(t.Context(), item.ID)
+	if err != nil || got.Closed != nil || got.State != types.StateDelivered || posts.Load() != 2 {
+		t.Fatal(got, err, posts.Load())
+	}
+}
+
+func TestDeskReopenDecideAndTellEventSkipped(t *testing.T) {
+	ctx := t.Context()
+	var step atomic.Int32
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			if r.Method == "POST" {
+				io.WriteString(w, `{"workspace_id":"ws","ask_id":"a1","thread_id":"t1"}`)
+				return
+			}
+			io.WriteString(w, `{"asks":[{"ask_id":"a1","thread_id":"t1"}]}`)
+		case "/v2/ws/events":
+			after := r.URL.Query().Get("after")
+			switch {
+			case after == "0" && step.Load() == 1:
+				io.WriteString(w, `{"events":[
+					{"seq":1,"delivery_id":"tell1","workspace_id":"ws","ask_id":"","thread_id":"fyi1","kind":"resolve","version":2},
+					{"seq":2,"delivery_id":"d1","workspace_id":"ws","ask_id":"a1","thread_id":"t1","kind":"decide","version":2,"proposal_revision":1,"answer":{"assurance":3,"option_id":"yes","response_text":"Yes"}}
+				],"next_cursor":2}`)
+			case after == "2" && step.Load() == 2:
+				io.WriteString(w, `{"events":[
+					{"seq":3,"delivery_id":"d2","workspace_id":"ws","ask_id":"a1","thread_id":"t1","kind":"decide","version":4,"proposal_revision":1,"answer":{"assurance":3,"option_id":"no","response_text":"No","comment":"Changed mind"}}
+				],"next_cursor":3}`)
+			default:
+				fmt.Fprintf(w, `{"events":[],"next_cursor":%s}`, after)
+			}
+		default:
+			t.Error(r.URL)
+		}
+	})
+	f := deskFixture(t, t.TempDir(), cfg(), ch)
+	env := packet("reopen-check")
+	captureDeskCallbacks(t, &env)
+	item := intake(t, f, env)
+	tick(t, f)
+	step.Store(1)
+	tick(t, f)
+	first := assertClosed(t, f, item.ID, types.ClosedResolved)
+	if first.Text != "Yes" {
+		t.Fatal(first)
+	}
+	step.Store(2)
+	tick(t, f)
+	tick(t, f)
+	second := assertClosed(t, f, item.ID, types.ClosedResolved)
+	if second.Text != "No" || second.Desk == nil || second.Desk.Comment != "Changed mind" {
+		t.Fatal(second)
+	}
+	callbacks, err := f.db.ListCallbacks(ctx)
+	if err != nil || len(callbacks) != 2 || callbacks[1].Payload.Phase != types.CallbackPhaseCorrected {
+		t.Fatal(callbacks, err)
+	}
+}
+
+func TestDeskWakeRunsImmediateSweep(t *testing.T) {
+	sweeps := make(chan struct{}, 2)
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/ws/events" {
+			t.Error(r.URL)
+		}
+		io.WriteString(w, `{"events":[],"next_cursor":0,"next_poll_ms":5000}`)
+		sweeps <- struct{}{}
+	})
+	f := deskFixture(t, t.TempDir(), cfg(), ch)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.engine.Run(ctx, time.Hour, nil) }()
+	for i := range 2 {
+		select {
+		case <-sweeps:
+			if i == 0 {
+				f.engine.WakeANX()
+			}
+		case <-ctx.Done():
+			t.Fatal("missing immediate sweep")
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}

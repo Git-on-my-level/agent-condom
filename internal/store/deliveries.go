@@ -99,7 +99,8 @@ func (s *Store) SentSince(ctx context.Context, channel string, since time.Time, 
 func listWithdrawals(ctx context.Context, db queryer, id string) ([]types.Delivery, error) {
 	where := `WHERE status IN ('delivered','pending','uncertain')
 		AND EXISTS (SELECT 1 FROM escalations e WHERE e.id=deliveries.escalation_id
-			AND e.state='closed' AND coalesce(json_extract(e.closed_json,'$.delivery_id'),'')<>deliveries.delivery_id)`
+			AND e.state='closed' AND coalesce(json_extract(e.closed_json,'$.delivery_id'),'')<>deliveries.delivery_id
+   AND coalesce(json_extract(e.closed_json,'$.relayed_from'),'')<>deliveries.delivery_id)`
 	if id != "" {
 		return queryDeliveries(ctx, db, where+" AND escalation_id=? ORDER BY rowid", id)
 	}
@@ -251,4 +252,21 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 func (s *Store) MarkDeliveryWithdrawn(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, `UPDATE deliveries SET status='withdrawn',next_retry_at=NULL,updated_at=?
 		WHERE delivery_id=?`, stamp(s.clock.Now()), id))
+}
+
+// DeliveryByHandle includes withdrawn receipts so a later human correction
+// can still be correlated to the Desk ask that received the relay.
+func (s *Store) DeliveryByHandle(ctx context.Context, channel, handle string) (types.Delivery, error) {
+	return scanDelivery(s.db.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE channel=? AND handle=? ORDER BY rowid DESC LIMIT 1", channel, handle))
+}
+
+// Intake closes only a previously open escalation in the same project.
+// The persisted replacement ID binds that exact predecessor to this ask.
+func (s *Store) SupersededHandle(ctx context.Context, e types.Escalation, channel string) (string, error) {
+	var handle string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce((SELECT d.handle FROM deliveries d JOIN escalations old ON old.id=d.escalation_id
+ WHERE old.project=? AND (old.id=? OR old.idempotency_key=?) AND json_extract(old.closed_json,'$.superseded_by')=?
+ AND d.channel=? AND d.status='delivered' AND d.handle<>'' AND d.handle NOT LIKE 'event:%' ORDER BY d.rowid DESC LIMIT 1),'')`,
+		e.Project, e.Envelope.Supersedes, e.Envelope.Supersedes, e.ID, channel).Scan(&handle)
+	return handle, err
 }

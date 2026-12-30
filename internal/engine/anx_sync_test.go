@@ -23,8 +23,13 @@ func anxFixture(t *testing.T, handler http.HandlerFunc) fixture {
 	t.Helper()
 	options := cfg()
 	ch := deskConfig(t, handler)
+	return deskFixture(t, t.TempDir(), options, ch)
+}
+
+func deskFixture(t *testing.T, dir string, options *config.Config, ch config.ChannelConfig) fixture {
+	t.Helper()
 	options.Channels = map[string]config.ChannelConfig{"operator": ch}
-	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f := setup(t, dir, options, judgment(types.OutcomeEscalate))
 	d, err := driver.NewDriver(ch, driver.Dependencies{})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +42,8 @@ func anxFixture(t *testing.T, handler http.HandlerFunc) fixture {
 	return f
 }
 
-func TestANXAnswerWakesMulticaOnce(t *testing.T) {
+func mockMultica(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("OUT", filepath.Join(dir, "comments"))
@@ -53,6 +59,10 @@ esac
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestANXAnswerWakesMulticaOnce(t *testing.T) {
+	mockMultica(t)
 	f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
@@ -76,6 +86,16 @@ esac
 }
 
 func deskConfig(t *testing.T, h http.HandlerFunc) config.ChannelConfig {
+	return feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/ws/events" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		h(w, r)
+	})
+}
+
+func feedConfig(t *testing.T, h http.HandlerFunc) config.ChannelConfig {
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	t.Setenv("ACDM_ANX_TOKEN", "test")
@@ -119,5 +139,34 @@ func TestT3Relay(t *testing.T) {
 	tick(t, f)
 	if calls.Load() != 2 {
 		t.Fatal(calls.Load())
+	}
+}
+
+func TestDeskSnapshotFollowUpWakesMulticaOnce(t *testing.T) {
+	mockMultica(t)
+	f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+			return
+		}
+		io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","version":4,"pending_follow_up":{"body":"Which hosts?","version":4}}]}`)
+	})
+	env := packet("anx-question")
+	env.ExternalRef = "multica:SCA-123"
+	env.Evidence = map[string]any{"supports_replies": true}
+	item := intake(t, f, env)
+	for range 4 {
+		tick(t, f)
+	}
+	if got := escalation(t, f, item.ID); got.Closed != nil {
+		t.Fatal(got)
+	}
+	data, err := os.ReadFile(os.Getenv("OUT"))
+	body := string(data)
+	if err != nil || strings.Count(body, "Which hosts?") != 1 || strings.Contains(body, "decided") ||
+		!strings.Contains(body, "[@Owner](mention://agent/owner-id)") ||
+		!strings.Contains(body, "acdm reply "+item.ID+" --version 4") ||
+		!strings.Contains(body, "--idempotency-key "+item.ID+":delivery:0:follow_up:4") {
+		t.Fatalf("callback %q, err %v", body, err)
 	}
 }

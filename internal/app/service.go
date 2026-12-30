@@ -9,6 +9,7 @@ import (
 
 	"github.com/Git-on-my-level/agent-condom/internal/api"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/engine"
 	"github.com/Git-on-my-level/agent-condom/internal/peer"
 	"github.com/Git-on-my-level/agent-condom/internal/policy"
@@ -36,6 +37,18 @@ func (s service) Submit(ctx context.Context, env types.Envelope) (types.Escalati
 func (s service) Get(ctx context.Context, id string) (types.Escalation, error) {
 	result, err := s.db.GetEscalation(ctx, id)
 	return result, apiError(err)
+}
+
+func (s service) Reply(ctx context.Context, id string, req api.ReplyRequest) error {
+	err := s.engine.Reply(ctx, id, req.Body, req.Version)
+	switch {
+	case errors.Is(err, driver.ErrDeskConflict):
+		return fmt.Errorf("%w: %w", api.ErrConflict, err)
+	case errors.Is(err, types.ErrRejected):
+		return fmt.Errorf("%w: %w", api.ErrInvalid, err)
+	default:
+		return apiError(err)
+	}
 }
 
 func (s service) Withdraw(ctx context.Context, id, reason string) error {

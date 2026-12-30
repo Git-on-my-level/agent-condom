@@ -50,7 +50,8 @@ func newDesk(options map[string]any, timeout time.Duration) (*Desk, error) {
 		client: http.Client{Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-var errConflict = errors.New("Desk conflict")
+var ErrDeskConflict = errors.New("Desk version conflict")
+var ErrNoDeskEvents = errors.New("Desk events unsupported")
 var errMissing = errors.New("Desk ask missing")
 
 func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
@@ -80,10 +81,12 @@ func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
 	defer res.Body.Close()
 	code := res.StatusCode
 	switch {
+	case (code == 404 || code == 405) && strings.HasPrefix(path, "/events?"):
+		return ErrNoDeskEvents
 	case code == 404 && strings.HasPrefix(path, "/asks?key="):
 		return errMissing
 	case code == 409 && method == "POST":
-		return errConflict
+		return ErrDeskConflict
 	case code == 429:
 		failure = types.ErrTransient
 	case code == 400 || code == 422:
@@ -138,21 +141,13 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	}
 	e, j := q.Envelope, q.Judged
 	ev := e.Evidence
-	rec := strings.TrimSpace(cmp.Or(e.Recommendation, option(ev, "recommendation"), j.Recommendation))
-	// Desk renders the recommendation separately and returns the selected
-	// label as response_text. Keep labels lossless for Find and restart too.
-	if q.Notification {
-		j.ReturnOption = ""
+	choices, rec, err := deskOptions(q)
+	if err != nil {
+		return out, err
 	}
-	choices := []map[string]string{}
-	seen := map[string]bool{rec: true, "": true}
-	for _, v := range append(evidenceValues[string](ev, "alternatives"), e.Default, j.ReturnOption) {
-		v = strings.TrimSpace(v)
-		if !seen[v] {
-			choices = append(choices, map[string]string{"label": v, "value": v})
-			seen[v] = true
-		}
-	}
+	facts, overflow := deskEvidence(ev)
+	details := cmp.Or(option(ev, "details"), option(ev, "body"))
+	supportsReplies, _ := ev["supports_replies"].(bool)
 	links := evidenceValues[reviewLink](ev, "review_links")
 	if e.Subject != nil && e.Subject.URL != "" {
 		links = append(links, reviewLink{"Subject", e.Subject.URL})
@@ -162,16 +157,30 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	}
 	ask := map[string]any{
 		"idempotency_key": q.DeliveryID, "title": cmp.Or(j.Topic, e.Question, q.Notice),
-		"body":        strings.TrimSpace(strings.Join([]string{q.Notice, e.Question, option(ev, "body"), option(ev, "details")}, "\n")),
+		"body":        strings.TrimSpace(strings.Join([]string{q.Notice, details, overflow}, "\n")),
 		"subject_ref": cmp.Or(e.SubjectRef, option(ev, "subject_ref"), externalKey(e), d.subject),
 		"situation":   cmp.Or(option(ev, "situation"), e.Question), "impact": option(ev, "impact"),
 		"approval": e.Kind == "human_gate" || e.Kind == "ui_approval", "recommendation": rec,
 		"why":     cmp.Or(option(ev, "recommendation_why"), option(ev, "why"), j.Reasoning),
 		"options": choices, "review_links": links, "webhook_url": d.webhook,
 	}
+	ask["if_no_answer"] = cmp.Or(option(ev, "if_no_answer"), option(ev, "proposed_default"), e.Default)
+	ask["supports_replies"] = supportsReplies
+	ask["request_state"] = map[string]string{"escalation_id": q.EscalationID, "delivery_id": q.DeliveryID}
+	ask["evidence"] = facts
+	if q.HumanBy != nil {
+		ask["expires_at"] = q.HumanBy
+	}
+	if q.SupersedesHandle != "" {
+		prior, err := parseHandle(q.SupersedesHandle)
+		if err != nil {
+			return out, err
+		}
+		ask["supersedes"] = prior.Thread
+	}
 	var r deskReceipt
-	err := d.call(ctx, "/asks", q.DeliveryID, ask, &r)
-	if errors.Is(err, errConflict) {
+	err = d.call(ctx, "/asks", q.DeliveryID, ask, &r)
+	if errors.Is(err, ErrDeskConflict) {
 		// Same-key replays return 200. A conflict is a different payload,
 		// so neither the old receipt nor its answer belongs to this request.
 		return out, fmt.Errorf("%w: Desk idempotency conflict", types.ErrRejected)
@@ -241,8 +250,12 @@ func (d *Desk) pollBatch(ctx context.Context, handles []string, results map[stri
 	var data struct {
 		Asks []struct {
 			receipt
-			Closed *time.Time        `json:"closed_at"`
-			Answer *types.DeskAnswer `json:"answer"`
+			Version          int64               `json:"version"`
+			ProposalRevision int64               `json:"proposal_revision"`
+			Expired          bool                `json:"expired"`
+			PendingFollowUp  *types.DeskFollowUp `json:"pending_follow_up"`
+			Closed           *time.Time          `json:"closed_at"`
+			Answer           *types.DeskAnswer   `json:"answer"`
 		}
 	}
 	if err := d.call(ctx, "/asks?ids="+url.QueryEscape(strings.Join(ids, ","))+"&wait=0s", "", nil, &data); err != nil {
@@ -256,14 +269,13 @@ func (d *Desk) pollBatch(ctx context.Context, handles []string, results map[stri
 		if !ok {
 			continue
 		}
-		result := types.PollResult{State: types.PollOpen}
-		if a := ask.Answer; a != nil {
-			if a.Assurance < 1 || a.Assurance > 3 || strings.TrimSpace(a.Text) == "" {
-				return types.ErrTransient
-			}
-			result = types.PollResult{State: types.PollAnswered, Choice: a.Text, Text: a.Text, By: cmp.Or(a.Human, a.Witness, a.Relayer), Desk: a}
-		} else if ask.Closed != nil {
+		result, err := deskResult(ask.Answer, ask.PendingFollowUp, ask.Version, ask.ProposalRevision, ask.Expired)
+		if err != nil {
+			return err
+		}
+		if ask.Closed != nil && ask.Answer == nil {
 			result.State = types.PollDismissed
+			result.PendingFollowUp = nil
 		}
 		results[h] = result
 	}
@@ -290,7 +302,7 @@ func (d *Desk) update(ctx context.Context, h, verb string, payload map[string]an
 	}
 	payload["version"] = 0
 	err = d.call(ctx, "/asks/"+url.PathEscape(r.Thread)+"/"+verb, "", payload, nil)
-	if errors.Is(err, errConflict) {
+	if errors.Is(err, ErrDeskConflict) {
 		if verb == "witness" {
 			// A different evidence reference also causes a conflict.
 			return fmt.Errorf("%w: Desk witness conflict", types.ErrRejected)

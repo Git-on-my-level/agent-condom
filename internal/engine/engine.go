@@ -9,13 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
-	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -84,6 +84,7 @@ type Engine struct {
 	router     ChannelRouter
 	opts       Options
 	wake       chan struct{}
+	deskAfter  map[string]time.Time
 	workerMu   sync.Mutex
 	deferredBy map[string]string // Admission decisions for the current tick, keyed by escalation.
 	withdrawMu sync.Mutex
@@ -101,7 +102,7 @@ func New(db *store.Store, evaluator JudgeEvaluator, router ChannelRouter, opts O
 	if opts.CallbackTimeout <= 0 {
 		opts.CallbackTimeout = 30 * time.Second
 	}
-	return &Engine{db: db, evaluator: evaluator, router: router, opts: opts, wake: make(chan struct{}, 1)}, nil
+	return &Engine{db: db, evaluator: evaluator, router: router, opts: opts, wake: make(chan struct{}, 1), deskAfter: make(map[string]time.Time)}, nil
 }
 
 func (e *Engine) IntakeJSON(ctx context.Context, body io.Reader) (store.IntakeResult, error) {
@@ -175,13 +176,15 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, reportError fu
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
+		wake := false
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
 		case <-e.wake:
+			wake = true
 		}
-		if err := e.Tick(ctx); err != nil && reportError != nil {
+		if err := e.tick(ctx, wake); err != nil && reportError != nil {
 			reportError(err)
 		}
 		timer.Reset(interval)
@@ -190,7 +193,9 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, reportError fu
 
 // Tick serializes worker side effects. The API's intake and answer transactions
 // can proceed during a slow judge, driver call, or callback exec.
-func (e *Engine) Tick(ctx context.Context) error {
+func (e *Engine) Tick(ctx context.Context) error { return e.tick(ctx, false) }
+
+func (e *Engine) tick(ctx context.Context, wake bool) error {
 	e.workerMu.Lock()
 	defer e.workerMu.Unlock()
 	e.deferredBy = make(map[string]string)
@@ -199,7 +204,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 	return errors.Join(
 		e.recoverWithdrawals(ctx),
 		e.expire(ctx),
-		e.poll(ctx),
+		e.poll(ctx, wake),
 		e.ageStale(ctx),
 		e.work(ctx),
 		e.runCallbacks(ctx),
@@ -411,36 +416,29 @@ func (e *Engine) escalationChain(envelope types.Envelope, judged types.Judged) [
 	return router.EscalationChain(e.opts.Config.Projects[envelope.Project].Routes, envelope, judged)
 }
 
-func (e *Engine) poll(ctx context.Context) error {
+func (e *Engine) poll(ctx context.Context, wake bool) error {
+	backlog, feedErr := e.deskEvents(ctx, wake)
 	poller, ok := e.router.(ChannelPoller)
 	if !ok {
-		return nil
+		return feedErr
 	}
 	active, err := e.db.ActiveDeliveries(ctx)
 	if err != nil || len(active) == 0 {
-		return err
+		return errors.Join(feedErr, err)
 	}
+	// Do not let a newer snapshot close a thread before its queued replies.
+	active = slices.DeleteFunc(active, func(d types.Delivery) bool { return backlog[d.Channel] })
 	results, err := poller.PollAll(ctx, active)
 	for _, d := range active {
 		poll, exists := results[d.DeliveryID]
 		if !exists {
 			continue
 		}
-		if poll.State == types.PollAnswered && e.opts.Config.Channels[d.Channel].IsDesk() {
-			item, readErr := e.db.GetEscalation(ctx, d.EscalationID)
-			if readErr != nil {
-				err = errors.Join(err, readErr)
-				continue
-			}
-			if e.opts.Config.Channels[d.Channel].Options["sync_external"] == true && driver.HasMulticaIssue(item.Envelope) {
-				poll.FallbackCallback = &types.CallbackSpec{Type: "multica"}
-			}
+		if !e.opts.Config.Channels[d.Channel].IsDesk() {
+			poll.Expired, poll.PendingFollowUp, poll.Desk, poll.Version = false, nil, nil, 0
 		}
-		transition, applyErr := e.db.ApplyPoll(ctx, d, poll)
-		if applyErr == nil {
-			e.tryWithdraw(ctx, transition.Withdraw, cmp.Or(poll.ExternalClosure, string(types.ClosedResolved)))
-		}
+		applyErr := e.applyResult(ctx, d, poll, nil)
 		err = errors.Join(err, ignoreClosed(applyErr))
 	}
-	return err
+	return errors.Join(feedErr, err)
 }

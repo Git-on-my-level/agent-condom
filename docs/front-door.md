@@ -268,7 +268,7 @@ worker in the same thread could otherwise resolve its own ask.
 
 ## ANX
 
-Use Decision Desk v2 over HTTPS. Set the bearer token in the daemon environment
+Use Decision Desk v2.1 over HTTPS. Set the bearer token in the daemon environment
 on the channel home. Use the workspace-scoped agent token (`anxd_…`) and keep
 the token itself out of TOML. Route the project to the channel named `anx`.
 
@@ -295,13 +295,39 @@ either default. The driver name `anx` also selects Desk. Drain old CLI
 deliveries before switching because they lack the thread ID needed by Desk.
 
 The envelope subject reference or external key overrides the configured default.
-Use evidence fields `situation`, `impact`, `recommendation_why`, `details`,
-`alternatives` (strings) and `review_links` (label and URL objects).
-For `human_gate` and `ui_approval`, include `impact`. The question supplies
-the situation when omitted. Desk displays the recommendation separately.
-The other choices use their full text as both label and value because the web
-client returns the selected label. Desk receives the question and notices
-without the rendered packet or answer token.
+Use evidence fields `situation`, `impact`, `recommendation_why`, `details` and
+`review_links` (label and URL objects). For `human_gate` and `ui_approval`,
+include `impact`. The question supplies a missing situation. Other evidence
+is visible on Desk, including short lists and objects. Keep private information
+out of evidence. Desk receives neither the answer token nor the rendered packet.
+
+Put structured choices in `evidence.options`. Each accepts `id`, `label`,
+`value`, `recommended`, `consequence` and `reversibility`. A recommendation
+matching an option's ID, label or value marks it recommended. Without
+`options`, the driver uses `alternatives` (strings) and the envelope default.
+The envelope deadline sets Desk expiry. `evidence.if_no_answer` falls back to
+`evidence.proposed_default`, then the envelope default. Expiry grants no
+approval. Typed answers keep the human comment separate in `closed.desk`.
+
+On a local Desk channel, acdm saves a per-channel event cursor in SQLite and
+continues receiving human corrections after relay. A correction updates the
+closed result and sends an `answer.corrected` callback. The original callback
+keeps its own receipt. Older Desk servers can still use snapshots.
+
+Set `evidence.supports_replies` to true when the owner handles follow-ups.
+An exec callback receives `event: "follow_up"`, `body`, `delivery_id` and
+`version` while the escalation stays open. Deduplicate retries by `callback_id`.
+Reply from the owning node with the callback version to detect stale writes.
+
+```sh
+acdm reply ESCALATION_ID --text "The change is reversible." --version 2
+```
+
+The local API accepts `POST /v1/escalations/{id}/reply` with JSON fields
+`body` and optional `version`. A version conflict returns HTTP 409.
+Set `ACDM_ANX_WAKE_SECRET` on the daemon to enable `POST /v1/anx/wake`.
+A signed `anx.desk.wake.v2` hint triggers an immediate sweep. Decisions and
+cursor positions come from authenticated Desk reads.
 
 Answers from T3 and other channels automatically relay with the winning
 delivery link or a channel handle reference. No evidence means withdrawal.

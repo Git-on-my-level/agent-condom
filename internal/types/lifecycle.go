@@ -124,14 +124,18 @@ const (
 
 // ClosedInfo captures the terminal result and, when applicable, its answer.
 type ClosedInfo struct {
-	State      ClosedState `json:"state"`
-	Choice     string      `json:"choice,omitempty"`
-	Text       string      `json:"text,omitempty"`
-	By         string      `json:"by,omitempty"`
-	Surface    string      `json:"surface,omitempty"`
-	DeliveryID string      `json:"delivery_id,omitempty"`
-	Reason     string      `json:"reason,omitempty"`
-	ClosedAt   time.Time   `json:"closed_at"`
+	SupersededBy string      `json:"superseded_by,omitempty"`
+	RelayedFrom  string      `json:"relayed_from,omitempty"`
+	DeskVersion  int64       `json:"desk_version,omitempty"`
+	Desk         *DeskAnswer `json:"desk,omitempty"`
+	State        ClosedState `json:"state"`
+	Choice       string      `json:"choice,omitempty"`
+	Text         string      `json:"text,omitempty"`
+	By           string      `json:"by,omitempty"`
+	Surface      string      `json:"surface,omitempty"`
+	DeliveryID   string      `json:"delivery_id,omitempty"`
+	Reason       string      `json:"reason,omitempty"`
+	ClosedAt     time.Time   `json:"closed_at"`
 }
 
 // Escalation is the canonical state stored by the intake node.
@@ -184,8 +188,10 @@ type Delivery struct {
 type CallbackPhase string
 
 const (
-	CallbackPhaseRouted CallbackPhase = "routed"
-	CallbackPhaseClosed CallbackPhase = "closed"
+	CallbackPhaseFollowUp  CallbackPhase = "follow_up"
+	CallbackPhaseCorrected CallbackPhase = "answer.corrected"
+	CallbackPhaseRouted    CallbackPhase = "routed"
+	CallbackPhaseClosed    CallbackPhase = "closed"
 )
 
 // CallbackStatus is the persisted status of an exec callback.
@@ -211,6 +217,10 @@ type CallbackRecord struct {
 // CallbackPayload is the exec callback's JSON input. Receivers use CallbackID
 // to deduplicate retries. Routed notifications carry the delivered surface.
 type CallbackPayload struct {
+	Event      string        `json:"event,omitempty"`
+	Body       string        `json:"body,omitempty"`
+	DeliveryID string        `json:"delivery_id,omitempty"`
+	Version    int64         `json:"version,omitempty"`
 	CallbackID string        `json:"callback_id"`
 	Phase      CallbackPhase `json:"phase"`
 	Escalation Escalation    `json:"escalation"`

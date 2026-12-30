@@ -68,7 +68,7 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 	if id == "" {
 		return fmt.Errorf("%w: multica callback requires a Multica issue reference", types.ErrPermanent)
 	}
-	if e.Closed == nil {
+	if e.Closed == nil && payload.Phase != types.CallbackPhaseFollowUp {
 		return fmt.Errorf("%w: multica callback requires a closed escalation", types.ErrPermanent)
 	}
 	cmd := newCommand([]string{"multica"}, nil, 10*time.Second)
@@ -80,15 +80,32 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 	if issue.AssigneeType == "agent" && issue.AssigneeID != "" {
 		prefix = "[@Owner](mention://agent/" + issue.AssigneeID + ") "
 	}
-	answer := e.Closed.Text
-	if e.Closed.Choice != "" && e.Closed.Choice != answer {
-		answer = strings.TrimSpace(e.Closed.Choice + "\n" + answer)
+	var body string
+	key := payload.CallbackID
+	switch {
+	case payload.Phase == types.CallbackPhaseFollowUp:
+		body = prefix + "Follow-up question in ANX (still open)\n\n" + payload.Body + "\n\nReply with acdm reply " + e.ID + " --version " + fmt.Sprint(payload.Version) + " --text ..."
+	case e.Closed.State == types.ClosedExpired:
+		body = prefix + "ANX ask expired without authorization."
+	default:
+		answer := e.Closed.Text
+		if e.Closed.Choice != "" && e.Closed.Choice != answer {
+			answer = strings.TrimSpace(e.Closed.Choice + "\n" + answer)
+		}
+		verb := " decided in ANX"
+		if payload.Phase == types.CallbackPhaseCorrected {
+			verb = " corrected the decision in ANX"
+		} else {
+			key = cmp.Or(e.Closed.DeliveryID, payload.CallbackID)
+		}
+		body = prefix + cmp.Or(e.Closed.By, "The reviewer") + verb + "\n\n" + answer
+		if e.Closed.State == types.ClosedBounced {
+			body = prefix + "Returned to owner without authorization.\n\n" + answer
+		}
+		if a := e.Closed.Desk; a != nil && a.Comment != "" {
+			body += "\n\nComment: " + a.Comment
+		}
 	}
-	body := prefix + cmp.Or(e.Closed.By, "The reviewer") + " decided in ANX\n\n" + answer
-	if e.Closed.State == types.ClosedBounced {
-		body = prefix + "Returned to owner without authorization.\\n\\n" + answer
-	}
-	key := cmp.Or(e.Closed.DeliveryID, payload.CallbackID)
 	_, err = cmd.run(ctx, strings.NewReader(body), "issue", "comment", "add", id, "--content-stdin", "--idempotency-key", key)
 	return err
 }

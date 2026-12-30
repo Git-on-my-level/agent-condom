@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -332,9 +333,9 @@ func TestDeskChoiceRoundTrip(t *testing.T) {
 		if r.Method == http.MethodPost {
 			var ask struct {
 				Recommendation string
-				Options        []struct{ Label, Value string }
+				Options        []deskOption
 			}
-			if err := json.NewDecoder(r.Body).Decode(&ask); err != nil || ask.Recommendation != "Ship" || len(ask.Options) != 1 || ask.Options[0].Label != choice || ask.Options[0].Value != choice {
+			if err := json.NewDecoder(r.Body).Decode(&ask); err != nil || ask.Recommendation != "Ship" || len(ask.Options) != 2 || ask.Options[0].Label != "Ship" || !ask.Options[0].Recommended || ask.Options[1].Label != choice || ask.Options[1].Value != choice {
 				t.Errorf("unexpected choices: %+v, %v", ask, err)
 			}
 			io.WriteString(w, `{"workspace_id":"team","thread_id":"t","ask_id":"a"}`)
@@ -375,5 +376,114 @@ func TestDeskIgnoresLegacyV1EventHandles(t *testing.T) {
 	}
 	if err := d.Withdraw(t.Context(), types.WithdrawRequest{Handle: legacyHandle, Reason: "moot"}); err != nil || calls.Load() != 1 {
 		t.Fatalf("legacy withdraw should no-op: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestDeskStructuredBrief(t *testing.T) {
+	deadline := time.Date(2026, 12, 31, 14, 0, 0, 0, time.UTC)
+	humanBy := deadline.Add(168 * time.Hour)
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		var a struct {
+			Title, Body, Situation, Recommendation, Supersedes string
+			IfNoAnswer                                         string            `json:"if_no_answer"`
+			ExpiresAt                                          time.Time         `json:"expires_at"`
+			SupportsReplies                                    bool              `json:"supports_replies"`
+			State                                              map[string]string `json:"request_state"`
+			Options                                            []deskOption
+			Evidence                                           []evidenceItem
+		}
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+			t.Error(err)
+		}
+		want := deskOption{ID: "b", Label: "Limit", Value: "lan", Recommended: true, Consequence: "Internal only", Reversibility: "easy"}
+		if a.Title != "Proceed?" || a.Body != "Details" || a.Situation != "Pending" || a.Recommendation != "lan" || a.Supersedes != "old" || a.IfNoAnswer != "Stop" || !a.ExpiresAt.Equal(humanBy) || !a.SupportsReplies || a.State["escalation_id"] != "e" || a.State["delivery_id"] != "d" || len(a.Options) != 1 || a.Options[0] != want ||
+			!reflect.DeepEqual(a.Evidence, []evidenceItem{{"blast_radius", "3"}, {"paths", `["a","b"]`}, {"requested_deadline", "today"}}) {
+			t.Errorf("%+v", a)
+		}
+		io.WriteString(w, `{"workspace_id":"team","ask_id":"a","thread_id":"t"}`)
+	})
+	q := types.DeliverRequest{DeliveryID: "d", EscalationID: "e", HumanBy: &humanBy, SupersedesHandle: receipt{"a0", "old"}.handle(), Envelope: types.Envelope{
+		Question: "Proceed?", Recommendation: "lan", Default: "Hold", Deadline: &deadline, Evidence: map[string]any{
+			"situation": "Pending", "details": "Details", "supports_replies": true, "if_no_answer": "Stop", "proposed_default": "Cancel",
+			"alternatives": []string{"ignore"}, "options": []any{map[string]any{"id": "b", "label": "Limit", "value": "lan", "consequence": "Internal only", "reversibility": "easy"}},
+			"blast_radius": 3, "paths": []string{"a", "b"}, "requested_deadline": "today",
+		},
+	}}
+	if _, err := d.Deliver(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	q.Envelope.Recommendation = ""
+	q.Envelope.Evidence["options"] = []deskOption{{Label: "Recommended choice", Recommended: true}}
+	if _, rec, err := deskOptions(q); err != nil || rec != "Recommended choice" {
+		t.Fatal(rec, err)
+	}
+}
+
+func TestDeskV21Poll(t *testing.T) {
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"asks":[
+ {"ask_id":"a","thread_id":"t","version":3,"proposal_revision":2,"answer":{"option_id":"opt_b","value":"lan","response_text":"LAN only","comment":"Later","proposal_revision":2,"assurance":3,"human":"h"}},
+ {"ask_id":"b","thread_id":"t","version":4,"pending_follow_up":{"body":"Why?","version":4}},
+ {"ask_id":"c","thread_id":"t","expired":true,"answer":{"assurance":3,"response_text":"Yes"}},
+ {"ask_id":"d","thread_id":"t","expired":true}]}`)
+	})
+	handles := []string{receipt{"a", "t"}.handle(), receipt{"b", "t"}.handle(), receipt{"c", "t"}.handle(), receipt{"d", "t"}.handle()}
+	p, err := d.Poll(t.Context(), types.PollRequest{Handles: handles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c, exp := p.Results[handles[0]], p.Results[handles[1]], p.Results[handles[2]], p.Results[handles[3]]
+	if a.Version != 3 || a.ProposalRevision != 2 || a.Choice != "lan" || a.Text != "LAN only" || a.Desk.OptionID != "opt_b" || a.Desk.Comment != "Later" || a.Desk.ProposalRevision != 2 ||
+		b.State != types.PollOpen || b.PendingFollowUp.Body != "Why?" || b.PendingFollowUp.Version != 4 ||
+		!c.Expired || c.State != types.PollAnswered || c.Text != "Yes" ||
+		!exp.Expired || exp.State != types.PollOpen || exp.Desk != nil {
+		t.Fatal(p)
+	}
+}
+
+func TestDeskConversation(t *testing.T) {
+	keys := make(chan string, 3)
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if r.URL.Path != "/v2/team/events" || r.URL.Query().Get("wait") != "30s" || r.URL.Query().Get("after") != "0" {
+				t.Error(r.URL)
+			}
+			io.WriteString(w, `{"events":[{"seq":1,"workspace_id":"team","ask_id":"a","thread_id":"t","kind":"answer.corrected","answer":{"assurance":3,"option_id":"b","response_text":"hold","comment":"wait","proposal_revision":1}}],"next_cursor":1,"has_more":true}`)
+			return
+		}
+		var v map[string]any
+		key := r.Header.Get("Idempotency-Key")
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&v) != nil || v["body"] != "Update" || v["version"] != float64(2) || key == "" || v["request_key"] != key {
+			t.Error(v)
+		}
+		keys <- key
+		switch r.URL.Path {
+		case "/v2/team/asks/t/reply":
+		case "/v2/team/asks/t/revise":
+			if v["title"] != "Changed" {
+				t.Error(v)
+			}
+			w.WriteHeader(409)
+		default:
+			t.Error(r.URL)
+		}
+	})
+	ctx := t.Context()
+	page, err := d.Events(ctx, 0, 30*time.Second)
+	if err != nil || page.NextCursor != 1 || !page.HasMore || len(page.Events) != 1 || page.Events[0].Answer.Comment != "wait" {
+		t.Fatal(page, err)
+	}
+	h := receipt{"a", "t"}.handle()
+	for range 2 {
+		if err := d.Reply(ctx, h, "Update", 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Revise(ctx, h, map[string]any{"body": "Update", "title": "Changed"}, 2); !errors.Is(err, ErrDeskConflict) {
+		t.Fatal(err)
+	}
+	a, b, c := <-keys, <-keys, <-keys
+	if a != b || a == c {
+		t.Fatal(a, b, c)
 	}
 }

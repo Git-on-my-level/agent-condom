@@ -28,6 +28,7 @@ const unreachableGuidance = "acdm node unreachable. Proceed only with a reversib
 type Client interface {
 	mcp.Client
 	WithdrawWithReason(context.Context, string, string) error
+	Reply(context.Context, string, api.ReplyRequest) error
 	Decide(context.Context, api.DecideRequest) (api.DecideResult, error)
 	ListRules(context.Context) ([]types.Precedent, error)
 	AddRule(context.Context, api.AddRuleRequest) (types.Precedent, error)
@@ -161,7 +162,7 @@ func (c *command) run(ctx context.Context, args []string) (int, error) {
 		return c.escalation(ctx, name, args)
 	case "resolve":
 		return c.resolve(ctx, args)
-	case "withdraw", "mode", "callback":
+	case "reply", "withdraw", "mode", "callback":
 		return c.action(ctx, name, args)
 	case "rule":
 		return c.rule(ctx, args)

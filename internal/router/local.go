@@ -172,3 +172,10 @@ func (r *Router) Withdraw(ctx context.Context, channel string, req types.Withdra
 func unavailable(channel string) error {
 	return fmt.Errorf("%w: channel %q has no driver", types.ErrPermanent, channel)
 }
+
+// Desk exposes the agent-scoped feed and reply routes only on the channel
+// home. Remote drivers retain the ordinary snapshot protocol.
+func (r *Router) Desk(channel string) *driver.Desk {
+	d, _ := r.drivers[channel].(*driver.Desk)
+	return d
+}

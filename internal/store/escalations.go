@@ -146,7 +146,7 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 			return err
 		}
 		closed, err := closeTx(ctx, tx, old, types.ClosedInfo{
-			State: types.ClosedWithdrawn, Reason: "superseded by " + id, ClosedAt: now,
+			State: types.ClosedWithdrawn, Reason: "superseded by " + id, SupersededBy: id, ClosedAt: now,
 		}, nil)
 		result.Withdraw = closed.Withdraw
 		return err

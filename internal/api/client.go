@@ -118,6 +118,10 @@ func (c *Client) Get(ctx context.Context, id string, wait time.Duration) (types.
 	return get[types.Escalation](ctx, c, path)
 }
 
+func (c *Client) Reply(ctx context.Context, id string, req ReplyRequest) error {
+	return c.action(ctx, "/v1/escalations/"+escapePathSegment(id)+"/reply", req)
+}
+
 func (c *Client) Withdraw(ctx context.Context, id string) error {
 	return c.WithdrawWithReason(ctx, id, "")
 }

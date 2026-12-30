@@ -262,6 +262,12 @@ func (c *command) action(ctx context.Context, name string, args []string) (int, 
 	}
 	count := 2
 	var reason string
+	var reply api.ReplyRequest
+	if name == "reply" {
+		count = 1
+		flags.StringVar(&reply.Body, "text", "", "agent reply")
+		flags.Int64Var(&reply.Version, "version", 0, "expected Desk thread version")
+	}
 	if name == "withdraw" {
 		count = 1
 		flags.StringVar(&reason, "reason", "", "why the ask is being withdrawn")
@@ -270,6 +276,9 @@ func (c *command) action(ctx context.Context, name string, args []string) (int, 
 		return 2, err
 	}
 	target, value := flags.Arg(0), flags.Arg(1)
+	if name == "reply" && (strings.TrimSpace(reply.Body) == "" || reply.Version < 0) {
+		return 2, errors.New("reply requires --text and a nonnegative --version")
+	}
 	if name == "mode" {
 		switch value {
 		case config.ModeOff, config.ModeShadow, config.ModeLive:
@@ -287,6 +296,10 @@ func (c *command) action(ctx context.Context, name string, args []string) (int, 
 	var result map[string]string
 	var text string
 	switch name {
+	case "reply":
+		err = client.Reply(ctx, target, reply)
+		result = map[string]string{"status": "replied", "id": target}
+		text = target + " reply sent"
 	case "mode":
 		err = client.SetMode(ctx, target, value)
 		result = map[string]string{"status": "mode_set", "project": target, "mode": value}

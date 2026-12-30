@@ -228,6 +228,14 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 			return status, err
 		}
 	}
+	var supersedes string
+	if channel.IsDesk() && item.Envelope.Supersedes != "" {
+		h, err := e.db.SupersededHandle(ctx, item, d.Channel)
+		if err != nil {
+			return "", err
+		}
+		supersedes = h
+	}
 	token, err := e.db.BeginDelivery(ctx, d)
 	if err != nil {
 		return "", err
@@ -238,7 +246,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 	result, err := e.router.Deliver(callCtx, d.Channel, RouteRequest{
 		DeliverRequest: types.DeliverRequest{
 			DeliveryID: d.DeliveryID, EscalationID: item.ID, Envelope: item.Envelope,
-			Judged: *item.Judged, Options: channel.Options, AnswerToken: token,
+			Judged: *item.Judged, Options: channel.Options, AnswerToken: token, SupersedesHandle: supersedes,
 		},
 		AlertCondition: condition,
 	})
@@ -437,6 +445,26 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 			item, err := e.db.GetEscalation(ctx, current.EscalationID)
 			if err != nil {
 				return err
+			}
+			if c := item.Closed; c != nil && c.SupersededBy != "" {
+				// Give Desk the opportunity to replace the open thread atomically.
+				// If routing is deferred or falls back, resume ordinary cleanup.
+				next, err := e.db.GetEscalation(ctx, c.SupersededBy)
+				if err != nil {
+					return err
+				}
+				if next.State == types.StateReceived || next.State == types.StateRouting {
+					return nil
+				}
+				replacements, err := e.db.ListDeliveries(ctx, next.ID)
+				if err != nil {
+					return err
+				}
+				for _, replacement := range replacements {
+					if replacement.Channel == current.Channel && replacement.Status == types.DeliveryDelivered {
+						return e.db.MarkDeliveryWithdrawn(ctx, current.DeliveryID)
+					}
+				}
 			}
 			if c := item.Closed; c != nil && c.State == types.ClosedResolved && c.DeliveryID != "" && !e.opts.Config.Channels[c.Surface].IsDesk() {
 				source, err := e.db.GetDelivery(ctx, c.DeliveryID)
