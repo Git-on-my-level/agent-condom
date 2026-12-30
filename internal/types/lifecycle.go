@@ -12,6 +12,7 @@ type Outcome string
 const (
 	OutcomeAutoAnswer Outcome = "auto_answer"
 	OutcomeBounce     Outcome = "bounce"
+	OutcomeHold       Outcome = "hold"
 	OutcomeEscalate   Outcome = "escalate"
 )
 

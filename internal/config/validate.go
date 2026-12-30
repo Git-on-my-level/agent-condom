@@ -57,6 +57,17 @@ func Validate(cfg *Config, localNodeName string) error {
 			return err
 		}
 	}
+	validFinal := func(final string) bool {
+		return slices.Contains([]string{"", "auto_answer", "bounce", "escalate", "hold"}, final)
+	}
+	if !validFinal(string(cfg.Judge.Final)) {
+		return fmt.Errorf("invalid judge.final %q", cfg.Judge.Final)
+	}
+	for name, project := range cfg.Projects {
+		if project.Judge != nil && !validFinal(string(project.Judge.Final)) {
+			return fmt.Errorf("project %s: invalid judge.final %q", name, project.Judge.Final)
+		}
+	}
 	if err := validateJudgeHooks(cfg.Judge); err != nil {
 		return err
 	}

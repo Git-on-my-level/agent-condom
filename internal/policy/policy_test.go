@@ -90,6 +90,8 @@ func TestDeterministicPhysics(t *testing.T) {
 		{"blocking now", routine, "", false, false, false, &types.JudgeOutput{Outcome: escalate, BlockingNow: true}, auto, escalate, types.UrgencyBlocking},
 		{"invalid output falls back", routine, "", false, false, false, &types.JudgeOutput{Outcome: "maybe"}, auto, auto, types.UrgencyAsync},
 		{"fallback escalate", routine, "", false, false, false, nil, escalate, escalate, types.UrgencyAsync},
+		{"hold includes class hints", "spend $900 one-time", "", false, false, false, nil, types.OutcomeHold, types.OutcomeHold, types.UrgencyAsync},
+		{"P0 bypasses hold", routine, "", true, false, false, nil, types.OutcomeHold, escalate, types.UrgencyBlocking},
 		{"fallback on a hint fails closed", "spend $900 one-time", "", false, false, false, nil, auto, escalate, types.UrgencyAsync},
 		{"fallback on P0 fails closed", routine, "", true, false, false, nil, auto, escalate, types.UrgencyBlocking},
 		{"fallback bounce on a gate", routine, "human_gate", false, false, false, nil, bounce, escalate, types.UrgencyAsync},

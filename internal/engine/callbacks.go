@@ -142,6 +142,21 @@ func (e *Engine) syncBreakerAlerts(ctx context.Context) error {
 	return all
 }
 
+// Derive the outage from durable receipts so a restart cannot lose a hold
+// or re-page the owner. Never include the question in an outage notification.
+func (e *Engine) syncJudgeOutage(ctx context.Context) error {
+	queue, err := e.db.WorkQueue(ctx)
+	if err != nil {
+		return err
+	}
+	for _, item := range queue {
+		if item.Judged != nil && item.Judged.Outcome == types.OutcomeHold {
+			return e.db.OpenAlert(ctx, types.AlertRecord{ID: store.AlertJudgeOutage, Condition: store.AlertJudgeOutage, ObjectIDs: []string{item.ID}})
+		}
+	}
+	return e.db.ClearAlert(ctx, store.AlertJudgeOutage)
+}
+
 func (e *Engine) runAlerts(ctx context.Context) error {
 	due, err := e.db.DueAlerts(ctx)
 	if err != nil {
@@ -151,6 +166,14 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 	for _, a := range due {
 		if ctx.Err() != nil {
 			return errors.Join(all, ctx.Err())
+		}
+		if a.Condition == store.AlertJudgeOutage {
+			err := e.notify(ctx, AlertNotification{ID: a.ID + ":" + strings.Join(a.ObjectIDs, ""), Condition: a.Condition, Error: "Judge unavailable. Requests held for automatic retry."})
+			if err == nil {
+				err = e.db.MarkAlertSent(ctx, a.ID)
+			}
+			all = errors.Join(all, err)
+			continue
 		}
 		if a.Condition == store.AlertBreaker {
 			if len(a.ObjectIDs) == 0 {

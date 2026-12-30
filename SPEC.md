@@ -138,12 +138,12 @@ To prevent humans from answering the same edge case repeatedly:
 
 The default prompt tells the judge to estimate both one-time and recurring daily USD costs when either is absent from an ask that changes billable resources. It uses the scope and commands in the envelope to classify spend above the configured limits, wholly unpriced operations, costs it cannot reliably bound, and storage migrations or restores without a stated price.
 
-If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). Without a judge, a P0 request or any class hint escalates regardless of `judge.final`, and `bounce` on a non-decision kind escalates.
+If a judge times out, exits non-zero, or returns no valid JSON object, it retries up to `attempts` (default 2), then falls through to the next judge in `[[judge.chain]]`. If the entire chain fails, `judge.final` applies (`"auto_answer"` | `"escalate"` | `"bounce"` | `"hold"`; configurable per project; default `"escalate"` in OSS starter configs, `"auto_answer"` in `swe-ops` parity mode). With `hold`, live requests awaiting judgment remain received in SQLite, including class hints. The worker retries after one minute, suspends expiry while held and allows at least 24 hours after recovery. The alerts chain receives one outage notification until the last hold clears. Only P0 bypasses this fallback. Independent approvals and explicit no-judge routes never enter this chain. With other fallback settings a P0 request or any class hint escalates, and `bounce` on a non-decision kind escalates.
 
 **Deterministic Guard Matrix** (applied in strict order to raw judge output):
 0. Nonempty `approval_requirement` → `escalate`, `urgency = blocking`. The engine skips the judge, precedent hooks, and verifier; standing precedents cannot waive the requirement. In live mode the ask routes to a human. Operator `off` and `shadow` modes retain their existing behavior and do not deliver the ask.
 1. Route has `judge = false` → `escalate`, `urgency = blocking` (judge is skipped).
-2. No valid judge output → `judge.final`, escalating instead on P0, on any class hint, or for a `bounce` on a non-decision kind.
+2. No valid judge output → `judge.final`, escalating instead on P0, on any class hint unless holding, or for a `bounce` on a non-decision kind.
 3. Judge returned `bounce` on a P0 request → `escalate`.
 4. Judge returned `bounce` on a non-decision kind or with empty `missing` → `escalate`.
 5. Otherwise the judge's outcome stands, including `auto_answer` on a hinted class and `escalate` with no class.

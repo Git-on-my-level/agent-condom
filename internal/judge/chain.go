@@ -71,6 +71,9 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 func (r ChainRunner) Run(ctx context.Context, e types.Envelope, p policy.Policy, now time.Time, local []types.Precedent, routeSkipJudge bool) (types.Judged, error) {
 	a := policy.Analyze(e, p, now)
 	final := r.Config.Final
+	if final == types.OutcomeHold && len(r.Config.Chain) == 0 && e.ApprovalRequirement == "" && !routeSkipJudge {
+		return r.fallback(e, a, final, false, errors.New("no judge configured"))
+	}
 	if e.ApprovalRequirement != "" || routeSkipJudge || len(r.Config.Chain) == 0 {
 		return policy.Normalize(e, nil, a, final, routeSkipJudge), nil
 	}

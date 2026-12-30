@@ -100,6 +100,8 @@ func judgeCheck(cfg *config.Config) cli.Check {
 		}
 		consequence := "every ask without a reserved class escalates"
 		switch final {
+		case types.OutcomeHold:
+			consequence = "non-P0 judged requests wait for a judge"
 		case types.OutcomeAutoAnswer:
 			consequence = "every ask without a reserved class is auto-answered with no judge review"
 		case types.OutcomeBounce:

@@ -66,6 +66,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	}
 	canBounce := e.EffectiveKind() == types.DefaultKind && !p0
 	switch {
+	case !judged && !p0 && finalFallback == types.OutcomeHold:
+		// Hold is a local fallback only. A model cannot request it.
+		j.Outcome, j.Guard = types.OutcomeHold, "judge unavailable"
 	case !judged:
 		j.Outcome = finalFallback
 		if !validOutcome(j.Outcome) || p0 || len(j.Classes) > 0 ||

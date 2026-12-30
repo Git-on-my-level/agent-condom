@@ -10,6 +10,7 @@ import (
 
 const (
 	AlertDeadCallback = "dead_callback"
+	AlertJudgeOutage  = "judge_outage"
 	AlertBreaker      = "breaker"
 )
 
@@ -70,6 +71,9 @@ func (s *Store) DueAlerts(ctx context.Context) ([]types.AlertRecord, error) {
 	var due []types.AlertRecord
 	now := s.clock.Now()
 	for _, a := range alerts {
+		if a.Condition == AlertJudgeOutage && a.LastAlertAt != nil {
+			continue
+		}
 		if a.LastAlertAt == nil || !now.Before(a.LastAlertAt.Add(time.Duration(a.RepeatH)*time.Hour)) {
 			due = append(due, a)
 		}

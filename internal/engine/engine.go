@@ -204,6 +204,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 		e.work(ctx),
 		e.runCallbacks(ctx),
 		e.syncBreakerAlerts(ctx),
+		e.syncJudgeOutage(ctx),
 		e.runAlerts(ctx),
 		e.db.AppendCorpus(ctx),
 	)
@@ -259,7 +260,11 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 		return err
 	}
 	bypass := e.bypassRoute(item.Envelope)
-	if item.Judged == nil {
+	retry := item.Judged != nil && item.Judged.Outcome == types.OutcomeHold
+	if retry && e.opts.Clock.Now().Before(item.UpdatedAt.Add(time.Minute)) {
+		return nil
+	}
+	if item.Judged == nil || retry {
 		judged, skipped, err := e.evaluate(ctx, item, bypass != nil)
 		if err != nil {
 			return err
@@ -269,6 +274,14 @@ func (e *Engine) process(ctx context.Context, item types.Escalation) error {
 				State: types.ClosedShadowed, Reason: "daily shadow budget exhausted",
 			})
 			return err
+		}
+		if judged.Outcome == types.OutcomeHold && item.Mode == config.ModeLive {
+			return e.db.SaveJudgment(ctx, item.ID, judged)
+		}
+		if retry {
+			if err := e.db.ExtendExpiry(ctx, item.ID, e.opts.Clock.Now().Add(24*time.Hour)); err != nil {
+				return err
+			}
 		}
 		if chain := e.escalationChain(item.Envelope, judged); len(chain) > 0 {
 			judged.Route = chain[0]
@@ -348,7 +361,7 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 		return types.Judged{}, false, err
 	}
 	switch judged.Outcome {
-	case types.OutcomeAutoAnswer, types.OutcomeEscalate:
+	case types.OutcomeAutoAnswer, types.OutcomeEscalate, types.OutcomeHold:
 	case types.OutcomeBounce:
 		if item.Envelope.P0 || item.Envelope.EffectiveKind() != types.DefaultKind {
 			judged.Outcome = types.OutcomeEscalate

@@ -118,3 +118,14 @@ func TestReplayGuard(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 }
+
+func TestHistoricalFailureCanHold(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "2025-01-01.jsonl", `{"envelope":{"idempotency_key":"1","project":"default","question":"Proceed?"},"decision":"escalate","urgency":"async"}`)
+	matrix, err := replay.Run(t.Context(), dir, evaluateFunc(func(context.Context, types.CorpusEntry, bool) (types.Judged, string, error) {
+		return types.Judged{Outcome: types.OutcomeHold, Guard: "judge unavailable"}, "", nil
+	}), false)
+	if err != nil || matrix.Evaluated != 1 || len(matrix.Leaks) != 0 {
+		t.Fatalf("hold: %+v %v", matrix, err)
+	}
+}

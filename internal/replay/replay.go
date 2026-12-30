@@ -120,7 +120,8 @@ func (matrix *Matrix) read(ctx context.Context, path string, evaluator Evaluator
 		if err != nil {
 			return fmt.Errorf("%s:%d: %w", path, line, err)
 		}
-		if !validOutcome(judged.Outcome) {
+		// A historical failure can now hold. Only terminal outcomes belong in the baseline.
+		if judged.Outcome != types.OutcomeHold && !validOutcome(judged.Outcome) {
 			return fmt.Errorf("%s:%d: invalid candidate outcome %q", path, line, judged.Outcome)
 		}
 		delta := Delta{
