@@ -33,6 +33,7 @@ func (s *Store) AppendCorpus(ctx context.Context) error {
 		var offset sql.NullInt64
 		err := s.db.QueryRowContext(ctx, `SELECT id,judged_at,corpus_offset FROM escalations
 			WHERE corpus_written=0 AND judged_at IS NOT NULL
+            AND json_extract(CAST(judged_json AS TEXT),'$.outcome') <> 'hold'
 			ORDER BY corpus_offset IS NULL, judged_at, rowid LIMIT 1`).Scan(&id, &at, &offset)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
