@@ -61,7 +61,9 @@ func TestBatchChores(t *testing.T) {
 	c.Projects["default"] = p
 	f := setup(t, t.TempDir(), c, judgment(types.OutcomeChore))
 	for i := range 10 {
-		id := intake(t, f, packet(fmt.Sprint(i))).ID
+		env := packet(fmt.Sprint(i))
+		env.Callback = &types.CallbackSpec{Type: types.CallbackExec, Argv: []string{"/bin/sh", "-c", "exit 0"}}
+		id := intake(t, f, env).ID
 		tick(t, f)
 		assertClosed(t, f, id, types.ClosedChore)
 	}

@@ -397,3 +397,12 @@ printf '%s' '[{"id":"r-20260108-d28d23","project":"example","words":"Postgres on
 		t.Fatalf("fail-closed fallback result: %+v, %v", got, err)
 	}
 }
+
+func TestDefaultBatchPrompt(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		runner := judge.NewChainRunner(config.JudgeConfig{}, config.ProjectConfig{BatchChores: flag, SubscribeDuplicates: flag})
+		if strings.Contains(runner.Prompt, "duplicate_of") != flag || strings.Contains(runner.Prompt, "chore") != flag {
+			t.Fatal("wrong batching prompt")
+		}
+	}
+}

@@ -174,7 +174,8 @@ func (matrix *Matrix) compare(delta Delta, routeKnown bool) {
 	if before.Guard != "" || after.Guard != "" {
 		matrix.Overrides = append(matrix.Overrides, delta)
 	}
-	if before.Outcome != types.OutcomeAutoAnswer && after.Outcome == types.OutcomeAutoAnswer {
+	if (before.Outcome != types.OutcomeAutoAnswer && after.Outcome == types.OutcomeAutoAnswer) ||
+		((before.Outcome == types.OutcomeEscalate || before.Outcome == types.OutcomeBounce) && after.Outcome == types.OutcomeChore) {
 		matrix.Leaks = append(matrix.Leaks, delta)
 	}
 	if before.Outcome == types.OutcomeAutoAnswer && after.Outcome == types.OutcomeEscalate {

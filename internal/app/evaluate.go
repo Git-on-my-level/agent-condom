@@ -16,6 +16,7 @@ import (
 )
 
 type projectEvaluator struct {
+	batch  config.ProjectConfig
 	policy policy.Policy
 	judge  judge.ChainRunner
 	routes []config.Route
@@ -40,7 +41,7 @@ func newEvaluator(cfg *config.Config, clock types.Clock) (*evaluator, error) {
 			return nil, fmt.Errorf("project %s: %w", name, err)
 		}
 		project := cfg.Projects[name]
-		projects[name] = projectEvaluator{pack, judge.NewChainRunner(cfg.Judge, project), project.Routes}
+		projects[name] = projectEvaluator{project, pack, judge.NewChainRunner(cfg.Judge, project), project.Routes}
 	}
 	return &evaluator{projects: projects, clock: clock}, nil
 }
@@ -78,6 +79,7 @@ func (e *evaluator) run(ctx context.Context, env types.Envelope, now time.Time, 
 	if err := ctx.Err(); err != nil {
 		return types.Judged{}, err
 	}
+	project.batch.GuardBatch(env, &judged)
 	if chain := router.EscalationChain(project.routes, env, judged); len(chain) > 0 {
 		judged.Route = chain[0]
 	}

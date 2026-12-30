@@ -82,7 +82,7 @@ Limits & Idempotency:
 | `deferred` | Channel reports `deferred` (at `max_open` cap) | `delivered` when slot opens, `closed` (`expired` / `withdrawn`) | Breaker alert repeats every `alerts.repeat_h` (default 6h); expiry still applies. |
 | `delivered` | Channel reports `delivered` | `closed` (`resolved` / `withdrawn` / `expired`), `parked` | Expiry: the later of `deadline + 24h` (or `intake + 7d` with no deadline) and `intake + min_human_ttl`; each delivery extends it to at least `delivered_at + channel min_human_ttl`. |
 | `parked` | Human dismissed surface without answering | `closed` (`resolved` / `withdrawn` / `expired`) | Same expiry rule. |
-| `closed` | Terminal transition | — | Terminal. `closed.state` ∈ `auto_answered`, `bounced`, `resolved`, `withdrawn`, `expired`, `undeliverable`, `shadowed`, `answered_elsewhere`. |
+| `closed` | Terminal transition | — | Terminal. `closed.state` ∈ `duplicate`, `chore`, `auto_answered`, `bounced`, `resolved`, `withdrawn`, `expired`, `undeliverable`, `shadowed`, `answered_elsewhere`. |
 
 Lifecycle invariants:
 - **Mode is fixed at intake:** A `live` escalation finishes even if the project later switches to `shadow` or `off`.
@@ -136,8 +136,8 @@ To prevent humans from answering the same edge case repeatedly:
 
 Two per-project options default to false. They apply to nonblocking ordinary decisions only. Independent human requirements and P0 requests retain their normal routes.
 
-- `batch_chores = true` accepts judge outcome `chore` for hands-on work. The terminal callback records pending work without granting approval. A project enabling it must consume those receipts. Disabled projects escalate instead.
-- `subscribe_duplicates = true` accepts an optional `duplicate_of` escalation ID on an escalation judgment. A same-project live original must be open or resolved within 30 days. Invalid, nested or withdrawn matches route independently. Each subscriber waits for the original, retains its own callback and receives a `duplicate` receipt pointing to the decision. It gets no authority to act. Pending subscriptions are excluded from open stock. Turning the option off restores independent routing on the next tick.
+- `batch_chores = true` accepts judge outcome `chore` for hands-on work. The terminal callback records pending work without granting approval. A project enabling it must consume those receipts through an exec callback. Missing callbacks escalate. Disabled projects escalate instead.
+- `subscribe_duplicates = true` accepts an optional `duplicate_of` escalation ID on an escalation judgment. A same-project live original must be open or resolved within 30 days. Invalid, nested or withdrawn matches route independently. Each subscriber waits for the original, retains its own callback and receives a `duplicate` receipt pointing to the decision. It gets no authority to act. Pending subscriptions are excluded from open stock. Turning the option off restores independent routing on the next tick. Supply candidate IDs through the project judge runner or a project `precedents_cmd` hook returning original IDs with scoped decision summaries in the precedent text. The worker checks IDs against its live store. Offline evaluation cannot verify live membership. No history is exported by default.
 
 `[[judge.chain]]` lists judge runners in priority order (overridable per project). Each entry runs an external command with the rendered prompt on stdin and parses the **last valid JSON object** containing a valid `outcome` from stdout. `{request_file}` in `argv` expands to a per-attempt temp file containing `request` + a unique `request_key`.
 
@@ -226,7 +226,7 @@ Instead of replicating full event logs across nodes, **a remote channel is simpl
 
 ### 6.1 Callbacks
 
-One terminal callback fires on `auto_answered`, `bounced`, `resolved`, `expired`, or `undeliverable` (plus optional `notify_routed = true` informational callback when routed to a human surface):
+One terminal callback fires on `chore`, `duplicate`, `auto_answered`, `bounced`, `resolved`, `expired`, or `undeliverable` (plus optional `notify_routed = true` informational callback when routed to a human surface):
 - **`wait`**: No outbox; result served to `acdm ask --wait`, `acdm await <id>`, or idempotent resubmit for 14 days.
 - **`exec`**: Transactional outbox row written atomically with `closed`. JSON on stdin includes `callback_id` (`<esc>:<phase>`) for receiver idempotency. Exit `0` done, `10` transient (backoff `30s, 2m, 10m, 30m, 2h`), other = permanent. After 5 failures or permanent error → `dead` + alert carrying the full decision text; manageable via `acdm callback retry|drop <id>`.
 
@@ -278,7 +278,7 @@ When `corpus_dir` is enabled, `acdm serve` appends each judged item (`{envelope,
 Running `acdm replay --corpus DIR --config candidate.toml`:
 - Replays deterministic policy + guard matrix using stored `judge_raw` (exact, zero LLM cost), or re-runs the candidate judge chain with `--rejudge`.
 - Outputs a 4-quadrant risk matrix:
-  - **LEAKS (critical / exit 2 with `--fail-on-leak`):** previously `escalate`/`bounce` → now `auto_answer`.
+  - **LEAKS (critical / exit 2 with `--fail-on-leak`):** previously `escalate`/`bounce` → now `auto_answer` or `chore`, or previously `chore` → now `auto_answer`.
   - **NOISE DELTA:** previously `auto_answer` → now `escalate`.
   - **BOUNCE DELTA:** previously `escalate` → now `bounce` (or vice versa).
   - **URGENCY / ROUTE DELTA:** `blocking ↔ async` or target channel changes.

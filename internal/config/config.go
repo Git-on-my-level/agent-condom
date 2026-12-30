@@ -371,3 +371,16 @@ func ResolveMode(override *string, cfgMode string) string {
 	}
 }
 func (c ChannelConfig) IsDesk() bool { return c.Driver == "anx_desk" || c.Driver == "anx" }
+
+// GuardBatch keeps offline evaluation and live routing aligned before a
+// subscription target is checked against the live store.
+func (p ProjectConfig) GuardBatch(env types.Envelope, j *types.Judged) {
+	eligible := env.EffectiveKind() == types.DefaultKind && env.ApprovalRequirement == "" && !env.P0 && j.Urgency != types.UrgencyBlocking
+	if j.Outcome == types.OutcomeChore && (!eligible || !p.BatchChores || env.Callback == nil || env.Callback.Type != types.CallbackExec) {
+		j.Outcome = types.OutcomeEscalate
+		j.Guard = "batching unavailable"
+	}
+	if !eligible || !p.SubscribeDuplicates || j.Outcome != types.OutcomeEscalate {
+		j.DuplicateOf = ""
+	}
+}

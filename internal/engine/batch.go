@@ -13,11 +13,8 @@ import (
 // Treat a match as a subscription, never as authority to resolve the new request.
 func (e *Engine) prepareBatch(ctx context.Context, item types.Escalation, j *types.Judged) error {
 	p := e.opts.Config.Projects[item.Project]
+	p.GuardBatch(item.Envelope, j)
 	eligible := item.Envelope.EffectiveKind() == types.DefaultKind && item.Envelope.ApprovalRequirement == "" && !item.Envelope.P0 && j.Urgency != types.UrgencyBlocking
-	if j.Outcome == types.OutcomeChore && (!eligible || !p.BatchChores) {
-		j.Outcome = types.OutcomeEscalate
-		j.Guard = "batching unavailable"
-	}
 	id := j.DuplicateOf
 	j.DuplicateOf = ""
 	if !eligible || !p.SubscribeDuplicates || id == "" || id == item.ID || j.Outcome != types.OutcomeEscalate || item.Mode != config.ModeLive {
