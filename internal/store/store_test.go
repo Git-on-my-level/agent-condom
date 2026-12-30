@@ -289,9 +289,10 @@ func TestApprovalRequirementAnswers(t *testing.T) {
 						_, err := s.ResolveEscalation(ctx, id, Resolution{Token: token, Choice: choice, Text: "decision", By: by})
 						return err
 					case "peer":
-						return s.ResolvePeerAnswer(ctx, types.PendingAnswer{
+						_, err := s.ResolvePeerAnswer(ctx, types.PendingAnswer{
 							EscalationID: id, DeliveryID: d.DeliveryID, Surface: d.Channel, Choice: choice, Text: "decision", By: by,
 						})
+						return err
 					default:
 						_, err := s.ApplyPoll(ctx, d, types.PollResult{
 							State: types.PollAnswered, Choice: choice, Text: "decision", By: by,
@@ -417,7 +418,7 @@ func TestApprovalRequirementAnswerCompatibility(t *testing.T) {
 			case "token":
 				_, err = s.ResolveEscalation(ctx, id, Resolution{Token: token, Choice: "approve"})
 			case "peer":
-				err = s.ResolvePeerAnswer(ctx, types.PendingAnswer{EscalationID: id, DeliveryID: d.DeliveryID, Surface: d.Channel, Choice: "approve"})
+				_, err = s.ResolvePeerAnswer(ctx, types.PendingAnswer{EscalationID: id, DeliveryID: d.DeliveryID, Surface: d.Channel, Choice: "approve"})
 			default:
 				_, err = s.ApplyPoll(ctx, d, tc.poll)
 			}

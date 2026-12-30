@@ -245,7 +245,7 @@ func TestIndependentApprovalSkipsAllCommandsAndReplayDecisions(t *testing.T) {
 			Chain: []config.JudgeRunner{{Argv: command}}, Final: types.OutcomeAutoAnswer,
 			VerifyAutoAnswer: &config.VerifyConfig{Argv: command},
 		},
-		PrecedentsCmd: command, OverridesCmd: command,
+		PrecedentsCmd: command,
 	}
 	e := types.Envelope{Question: "Approve this sample?", ApprovalRequirement: "The task requires a fresh human response."}
 	got, err := r.Run(t.Context(), e, policy.Policy{}, now, nil, false)
