@@ -36,7 +36,8 @@ class ToolJudgeTests(unittest.TestCase):
 
     def test_no_second_pass_on_bounce_or_escalation(self):
         for original in ({"outcome": "bounce", "missing": ["scope"]},
-                         {"outcome": "escalate", "blocking_now": True}):
+                         {"outcome": "escalate", "blocking_now": True},
+                         {"outcome": "chore", "recommendation": "Run the offline sign-in step."}):
             with self.subTest(original=original):
                 self.assertEqual(self.invoke([original], VERIFY, "--verify-cmd", ""), original)
                 self.assertEqual(len(self.calls), 1)
