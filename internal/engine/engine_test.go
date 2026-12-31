@@ -433,6 +433,7 @@ func TestWithdrawSupersedeAndRetryWithdrawal(t *testing.T) {
 		t.Fatalf("supersede attempted %v", f.router.withdrawn)
 	}
 	f.router.withdrawErr = nil
+	f.clock.Advance(30 * time.Second)
 	tick(t, f)
 	if len(f.router.withdrawn) != 2 || f.router.withdrawn[0] != f.router.withdrawn[1] {
 		t.Fatalf("failed withdrawal not retried: %v", f.router.withdrawn)
@@ -451,6 +452,100 @@ func TestWithdrawSupersedeAndRetryWithdrawal(t *testing.T) {
 	callbacks, err := f.db.ListCallbacks(t.Context())
 	if err != nil || len(callbacks) != 0 {
 		t.Fatalf("unexpected callbacks: %+v, %v", callbacks, err)
+	}
+}
+
+func TestWithdrawalBackoffSurvivesRestartAndStops(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	f := setup(t, dir, cfg(), judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("retry-withdraw"))
+	tick(t, f)
+	id := f.router.delivered[0].request.DeliveryID
+	f.router.withdrawErr = fmt.Errorf("%w: exec withdraw exited 10", types.ErrTransient)
+	if _, err := f.engine.Withdraw(ctx, item.ID); err != nil || len(f.router.withdrawn) != 1 {
+		t.Fatalf("first withdrawal = %v, err = %v", f.router.withdrawn, err)
+	}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f = setup(t, dir, cfg(), judgment(types.OutcomeEscalate))
+	f.router.withdrawErr = types.ErrUncertain
+	delays := []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute}
+	for attempt := 1; attempt < 12; attempt++ {
+		delay := time.Hour
+		if attempt <= len(delays) {
+			delay = delays[attempt-1]
+		}
+		d, err := f.db.GetDelivery(ctx, id)
+		if err != nil || d.Attempts != attempt || d.NextRetryAt == nil || !d.NextRetryAt.Equal(f.clock.Now().Add(delay)) {
+			t.Fatalf("after attempt %d: delivery = %+v, err = %v", attempt, d, err)
+		}
+		f.clock.Advance(delay - time.Nanosecond)
+		if pending, err := f.db.PendingWithdrawals(ctx); err != nil || len(pending) != 0 {
+			t.Fatalf("before deadline: pending = %+v, err = %v", pending, err)
+		}
+		tick(t, f)
+		if len(f.router.withdrawn) != attempt-1 {
+			t.Fatalf("early retry after attempt %d: %v", attempt, f.router.withdrawn)
+		}
+		f.clock.Advance(time.Nanosecond)
+		tick(t, f)
+		if len(f.router.withdrawn) != attempt {
+			t.Fatalf("expected retry at deadline after attempt %d: %v", attempt, f.router.withdrawn)
+		}
+		f.router.withdrawErr = errors.New("unclassified withdrawal failure")
+	}
+	f.clock.Advance(24 * time.Hour)
+	tick(t, f)
+	d, err := f.db.GetDelivery(ctx, id)
+	if err != nil || d.Status != types.DeliveryWithdrawn || d.NextRetryAt != nil || d.Attempts != 12 || len(f.router.withdrawn) != 11 {
+		t.Fatalf("after exhaustion: delivery = %+v, retries = %v, err = %v", d, f.router.withdrawn, err)
+	}
+}
+
+func TestWithdrawalRetryKeepsRecoveredHandle(t *testing.T) {
+	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("recover-withdraw"))
+	d := types.Delivery{DeliveryID: item.ID + ":delivery:0", EscalationID: item.ID, Channel: "operator"}
+	if _, err := f.db.BeginDelivery(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.router.findHandle = map[string]string{"operator": "recovered"}
+	f.router.withdrawErr = types.ErrTransient
+	tick(t, f)
+	f.router.findHandle, f.router.withdrawErr = nil, nil
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	if !slices.Equal(f.router.withdrawn, []string{"recovered", "recovered"}) {
+		t.Fatalf("withdrawals = %v", f.router.withdrawn)
+	}
+}
+
+func TestUncertainDeliveryWithdrawsImmediatelyWithoutWaitingForSendDeadline(t *testing.T) {
+	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	f.router.deliverErr = map[string]error{"operator": types.ErrUncertain}
+	item := intake(t, f, packet("uncertain-withdraw"))
+	tick(t, f)
+
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryUncertain || d.Handle != "" || d.NextRetryAt == nil {
+		t.Fatalf("expected uncertain delivery with send deadline: %+v, %v", d, err)
+	}
+	if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Must reconcile via Find and withdraw immediately without advancing the clock past the 10m send deadline.
+	f.router.findHandle = map[string]string{"operator": "remote-uncertain-handle"}
+	tick(t, f)
+	if !slices.Equal(f.router.withdrawn, []string{"remote-uncertain-handle"}) {
+		t.Fatalf("expected immediate withdrawal of uncertain delivery, got %v", f.router.withdrawn)
+	}
+	d, err = f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryWithdrawn {
+		t.Fatalf("expected withdrawn delivery: %+v, %v", d, err)
 	}
 }
 

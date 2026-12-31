@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/driver"
@@ -136,6 +137,10 @@ func TestT3Relay(t *testing.T) {
 		t.Fatal(err)
 	}
 	tick(t, f)
+	if calls.Load() != 1 {
+		t.Fatalf("relay retried before backoff: %d calls", calls.Load())
+	}
+	f.clock.Advance(30 * time.Second)
 	tick(t, f)
 	if calls.Load() != 2 {
 		t.Fatal(calls.Load())

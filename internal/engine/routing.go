@@ -16,6 +16,8 @@ import (
 
 var deliveryBackoff = [...]time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute}
 
+const maxWithdrawalAttempts = 12
+
 func (e *Engine) route(ctx context.Context, item types.Escalation, chain []string, condition string) error {
 	if item.State == types.StateReceived {
 		if err := e.db.StartRouting(ctx, item.ID); err != nil {
@@ -388,7 +390,7 @@ func (e *Engine) Notify(ctx context.Context, alert AlertNotification) error {
 func (e *Engine) tryWithdraw(ctx context.Context, list []types.Delivery, reason string) {
 	for _, d := range list {
 		if d.Handle != "" {
-			// The durable record stays pending for the next tick on failure.
+			// Recovery picks up any scheduled retry.
 			_ = e.withdrawDelivery(ctx, d, reason, false)
 		}
 	}
@@ -426,6 +428,19 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 	}
 	if err != nil || current.Status == types.DeliveryWithdrawn {
 		return err
+	}
+	// A concurrent close or recovery may have scheduled a withdrawal retry since
+	// the caller selected this row. Only skip when a handle is already known
+	// (rows with an empty handle carry send-reconciliation deadlines, not
+	// withdrawal backoff, and must reconcile immediately).
+	if current.Handle != "" && current.NextRetryAt != nil && e.opts.Clock.Now().Before(*current.NextRetryAt) {
+		return nil
+	}
+	// A retry with a handle belongs to withdrawal. Earlier attempts (including
+	// an uncertain send awaiting Find) count against the send budget only.
+	attempt := 1
+	if current.Handle != "" && current.NextRetryAt != nil {
+		attempt += current.Attempts
 	}
 	channel := e.opts.Config.Channels[current.Channel]
 	if find && current.Handle == "" && (current.NextRetryAt == nil || current.Status == types.DeliveryUncertain) {
@@ -488,8 +503,33 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		err = e.router.Withdraw(callCtx, current.Channel, req)
 		cancel()
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return e.withdrawalFailed(ctx, current, attempt, err)
 		}
 	}
 	return e.db.MarkDeliveryWithdrawn(ctx, current.DeliveryID)
+}
+
+func (e *Engine) withdrawalFailed(ctx context.Context, d types.Delivery, attempt int, cause error) error {
+	permanent := errors.Is(cause, types.ErrPermanent)
+	if !permanent && attempt < maxWithdrawalAttempts {
+		delay := time.Hour
+		if attempt <= len(deliveryBackoff) {
+			delay = deliveryBackoff[attempt-1]
+		}
+		retry := e.opts.Clock.Now().Add(delay)
+		return e.db.RecordWithdrawalFailure(ctx, d, attempt, &retry)
+	}
+	if err := e.db.RecordWithdrawalFailure(ctx, d, attempt, nil); err != nil {
+		return err
+	}
+	// Driver errors may include user-supplied text. Log only the failure class.
+	reason := "retry limit reached"
+	if permanent {
+		reason = types.ErrPermanent.Error()
+	}
+	log.Printf("acdm: stopping withdrawal of %s on %s after %d attempt(s): %s", d.DeliveryID, d.Channel, attempt, reason)
+	return nil
 }

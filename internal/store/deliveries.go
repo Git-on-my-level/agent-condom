@@ -96,16 +96,10 @@ func (s *Store) SentSince(ctx context.Context, channel string, since time.Time, 
 	return count, err
 }
 
-func listWithdrawals(ctx context.Context, db queryer, id string) ([]types.Delivery, error) {
-	where := `WHERE status IN ('delivered','pending','uncertain')
+const withdrawalWhere = `WHERE status IN ('delivered','pending','uncertain')
 		AND EXISTS (SELECT 1 FROM escalations e WHERE e.id=deliveries.escalation_id
 			AND e.state='closed' AND coalesce(json_extract(e.closed_json,'$.delivery_id'),'')<>deliveries.delivery_id
-   AND coalesce(json_extract(e.closed_json,'$.relayed_from'),'')<>deliveries.delivery_id)`
-	if id != "" {
-		return queryDeliveries(ctx, db, where+" AND escalation_id=? ORDER BY rowid", id)
-	}
-	return queryDeliveries(ctx, db, where+" ORDER BY rowid")
-}
+			AND coalesce(json_extract(e.closed_json,'$.relayed_from'),'')<>deliveries.delivery_id)`
 
 func (s *Store) ListDeferredByChannel(ctx context.Context) (map[string][]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT d.channel, d.escalation_id
@@ -128,10 +122,12 @@ func (s *Store) ListDeferredByChannel(ctx context.Context) (map[string][]string,
 	return out, rows.Err()
 }
 
-// PendingWithdrawals is durable cleanup work. Pending or uncertain attempts
-// without a handle must be reconciled with the driver before marking withdrawn.
+// PendingWithdrawals returns due cleanup work. Pending or uncertain attempts
+// without a handle must be reconciled immediately even if a send-retry deadline
+// is set; withdrawal backoff only applies once a handle has failed Withdraw.
 func (s *Store) PendingWithdrawals(ctx context.Context) ([]types.Delivery, error) {
-	return listWithdrawals(ctx, s.db, "")
+	return queryDeliveries(ctx, s.db, withdrawalWhere+
+		" AND (handle='' OR next_retry_at IS NULL OR next_retry_at<=?) ORDER BY rowid", stamp(s.clock.Now()))
 }
 
 // MintAnswerToken produces 32 random bytes encoded as base64url, and a hash
@@ -252,6 +248,18 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 func (s *Store) MarkDeliveryWithdrawn(ctx context.Context, id string) error {
 	return requireRow(s.db.ExecContext(ctx, `UPDATE deliveries SET status='withdrawn',next_retry_at=NULL,updated_at=?
 		WHERE delivery_id=?`, stamp(s.clock.Now()), id))
+}
+
+// RecordWithdrawalFailure retains a handle recovered by Find across retries.
+// Keep the original delivery time for stale aging until cleanup is terminal.
+func (s *Store) RecordWithdrawalFailure(ctx context.Context, d types.Delivery, attempts int, retry *time.Time) error {
+	status, updated := d.Status, d.UpdatedAt
+	if retry == nil {
+		status, updated = types.DeliveryWithdrawn, s.clock.Now()
+	}
+	return requireRow(s.db.ExecContext(ctx, `UPDATE deliveries SET status=?,handle=?,attempts=?,next_retry_at=?,updated_at=?
+		WHERE delivery_id=? AND status=? AND (handle='' OR handle=?)`,
+		status, d.Handle, attempts, nullableStamp(retry), stamp(updated), d.DeliveryID, d.Status, d.Handle))
 }
 
 // DeliveryByHandle includes withdrawn receipts so a later human correction

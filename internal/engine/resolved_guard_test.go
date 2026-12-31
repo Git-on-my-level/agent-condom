@@ -20,7 +20,15 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
+func TestANXWithdrawalSettlement(t *testing.T) {
+	for _, code := range []int{403, 404, 409, 410} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			testANXWithdrawalSettlement(t, code)
+		})
+	}
+}
+
+func testANXWithdrawalSettlement(t *testing.T, code int) {
 	options := cfg()
 	options.Channels = map[string]config.ChannelConfig{"operator": {Home: "*"}}
 	dir := t.TempDir()
@@ -43,7 +51,7 @@ func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
 			t.Error(r.URL)
 		}
 		withdrawals.Add(1)
-		w.WriteHeader(409)
+		w.WriteHeader(code)
 	})
 	anx, err := driver.NewDriver(ch, driver.Dependencies{})
 	if err != nil {
@@ -75,14 +83,28 @@ func TestANXResolvedConflictSettlesWithdrawal(t *testing.T) {
 		if err := eng.Tick(ctx); err != nil {
 			t.Fatal(err)
 		}
-		clock.Advance(time.Minute)
+		clock.Advance(24 * time.Hour)
 	}
 	delivery, err = db.GetDelivery(ctx, delivery.DeliveryID)
-	if err != nil || delivery.Status != types.DeliveryWithdrawn || withdrawals.Load() != 1 {
+	if err != nil || delivery.Status != types.DeliveryWithdrawn || delivery.NextRetryAt != nil || withdrawals.Load() != 1 {
 		t.Fatalf("delivery = %+v, withdrawals = %d, error = %v", delivery, withdrawals.Load(), err)
 	}
-	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), strconv.Quote(handle)+`: already resolved elsewhere`) {
-		t.Fatalf("expected one settlement log, got %q", logs.String())
+	if pending, err := db.PendingWithdrawals(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending withdrawals = %+v, error = %v", pending, err)
+	}
+	switch code {
+	case 403:
+		if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), types.ErrPermanent.Error()) {
+			t.Fatalf("expected one permanent failure log, got %q", logs.String())
+		}
+	case 409:
+		if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), strconv.Quote(handle)+`: already resolved elsewhere`) {
+			t.Fatalf("expected one settlement log, got %q", logs.String())
+		}
+	default:
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected failure for already gone ask: %q", logs.String())
+		}
 	}
 }
 
