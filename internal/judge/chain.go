@@ -202,25 +202,21 @@ func writeRequest(path string, e types.Envelope) error {
 }
 
 func (r ChainRunner) precedents(ctx context.Context, e types.Envelope, a policy.Analysis, now time.Time, local []types.Precedent) ([]types.Precedent, error) {
-	// Order: query-ranked external precedents first, then static config rules,
-	// then local SQLite precedents newest-first so relevance-ranked external
-	// rulings are never evicted by recent local context notes.
-	var all []types.Precedent
+	var external []types.Precedent
 	var err error
 	if len(r.PrecedentsCmd) > 0 {
-		var external []types.Precedent
 		external, err = r.externalPrecedents(ctx, e, a.Classes)
-		all = append(all, external...)
 	}
+	standing := make([]types.Precedent, 0, len(r.StaticPrecedents)+len(local))
 	for _, rule := range r.StaticPrecedents {
-		all = append(all, types.Precedent{
+		standing = append(standing, types.Precedent{
 			ID: rule.ID, Project: e.Project, Classes: rule.Classes, RuleText: rule.RuleText, Active: true,
 		})
 	}
-	localSorted := slices.Clone(local)
+	standing = append(standing, local...)
+	localSorted := standing[len(r.StaticPrecedents):]
 	slices.SortStableFunc(localSorted, func(a, b types.Precedent) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	all = append(all, localSorted...)
-	return activePrecedents(all, e.Project, a.Classes, now), err
+	return selectPrecedents(e, a.Classes, now, external, standing), err
 }
 
 func (r ChainRunner) externalPrecedents(ctx context.Context, e types.Envelope, classes []string) ([]types.Precedent, error) {

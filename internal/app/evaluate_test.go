@@ -1,11 +1,10 @@
 package app
 
 import (
-	"time"
-
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/cli"
 	"github.com/Git-on-my-level/agent-condom/internal/config"
@@ -48,3 +47,40 @@ func TestRejudgeSkipsVerifyAutoAnswer(t *testing.T) {
 }
 
 var testNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func TestConcurrentReplayEvaluator(t *testing.T) {
+	cfg := &config.Config{
+		Projects: map[string]config.ProjectConfig{"default": {
+			Extends:    "builtin:swe-ops",
+			Precedents: []config.StaticPrecedent{{ID: "rule", RuleText: "Check the release."}},
+			Routes:     []config.Route{{Chain: []string{"desk"}}},
+		}},
+		Judge: config.JudgeConfig{Chain: []config.JudgeRunner{{
+			Argv: []string{"/bin/sh", "-c", `test -s "$1" && grep -q "Check the release" && printf '%s' "$RESULT"`, "judge", "{request_file}"},
+			Env:  map[string]string{"RESULT": `{"outcome":"escalate","reasoning":"live","precedent_ids":["rule"]}`},
+		}}},
+	}
+	e, err := (Runtime{}).ReplayEvaluator(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := types.CorpusEntry{
+		Envelope: types.Envelope{Project: "default", Question: "Proceed with the release?"},
+		JudgeRaw: []byte(`{"outcome":"escalate","reasoning":"recorded","precedent_ids":["rule"]}`),
+	}
+	for i := range 16 {
+		t.Run("shared", func(t *testing.T) {
+			t.Parallel()
+			rejudge := i%2 == 0
+			want := "recorded"
+			if rejudge {
+				want = "live"
+			}
+			j, route, err := e.Evaluate(t.Context(), entry, rejudge)
+			if err != nil || j.JudgeError != "" || route != "desk" || j.Reasoning != want ||
+				len(j.PrecedentsCited) != 1 || j.PrecedentsCited[0] != "rule" {
+				t.Fatalf("rejudge=%v: %+v route=%s err=%v", rejudge, j, route, err)
+			}
+		})
+	}
+}

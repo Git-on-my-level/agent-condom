@@ -9,6 +9,9 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Changed
 
+- `acdm replay` supports `--concurrency`, `--limit` and `--include-entries`. Rejudging reports progress on stderr.
+- When more than 50 rules qualify, judge prompts prioritize cited IDs, reserve room for static and local rules and rank remaining rulings by relevance.
+
 - Commands print one line of JSON by default, including `inbox`, `status`, `report`, `replay`,
   `doctor` and `version`. Pass `--text` for the previous readable output. `mode`, `withdraw`,
   `callback` and `rule expire` now confirm success. Pending and shadow guidance moved from

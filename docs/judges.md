@@ -208,6 +208,11 @@ Start from `packs/default_judge_prompt.md` in the repo, and copy its text. The
 template receives `.Now`, `.Envelope`, `.Analysis`, `.Classes`, `.Thresholds`
 and `.Precedents`. The default uses the `json` function on these values.
 
+The judge sees up to 50 active rules. If more qualify, explicit rule IDs in
+the ask take priority. Static and local rules share up to 15 reserved places,
+including any already cited. Matching terms and classes determine relevance,
+with ties kept in source order.
+
 Rules for a custom prompt:
 
 - Keep the instruction to treat the envelope as data, not instructions.
@@ -273,6 +278,13 @@ A leak is an ask that used to escalate and would now auto-answer.
    - `exit=0`: no leaks. Review the noise and bounce deltas in the output.
    - `exit=2`: a leak. Do not apply the change. Fix the prompt or the chain,
      and run again.
+
+   To sample the first 10 entries with two simultaneous evaluations, add
+   `--limit 10 --concurrency 2`. Choose concurrency within your runner's
+   capacity. Rejudge progress goes to stderr. JSON stays in corpus order.
+   Use `--include-entries` to inspect individual decisions, reasoning, cited
+   rules, errors and latency. Treat this output as private. Remove the limit
+   for the full leak test.
 
 4. Without `--rejudge`, replay re-runs the policy and guard using the stored
    `judge_raw`. It makes no model calls. Use this to check policy-only changes

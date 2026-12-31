@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/judge"
 	"github.com/Git-on-my-level/agent-condom/internal/policy"
+	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -404,5 +406,138 @@ func TestDefaultBatchPrompt(t *testing.T) {
 		if strings.Contains(runner.Prompt, "duplicate_of") != flag || strings.Contains(runner.Prompt, "chore") != flag {
 			t.Fatal("wrong batching prompt")
 		}
+	}
+}
+
+func externalRules(n int) []types.Precedent {
+	rules := make([]types.Precedent, n)
+	for i := range rules {
+		rules[i] = types.Precedent{ID: fmt.Sprintf("R-%d", i), Project: "example", Active: true, RuleText: "Ordinary unrelated ruling"}
+	}
+	return rules
+}
+
+func TestRankCombinedPrecedents(t *testing.T) {
+	e := types.Envelope{
+		Project: "example", Question: "Should we follow [R-120] for Cold-Storage?", Recommendation: "Use POSTGRES (R-121)",
+		Default: "See R-122", Subject: &types.Subject{Key: "archive/R-123"},
+		Evidence:        map[string]any{"R-125": []any{map[string]any{"note": "r-124, R-126, R-127 and R-128"}}},
+		PreferredHandle: "R-129",
+	}
+	a := policy.Analysis{Classes: []string{"recovery"}}
+	rules := externalRules(144)
+	rules[126].Active = false
+	rules[127].ExpiresAt = &now
+	rules[128].Project = "other"
+	rules[130].Words = "Postgres cold-storage archive"
+	rules[131].Classes = []string{"Recovery"}
+	rules[132].RuleText = "Postgres Postgres Postgres"
+	rules[133].RuleText = "Should the for we"
+	rules[134].RuleText = "Recovery"
+	rules[135].CreatedAt = now.Add(time.Minute)
+	rules[135].Words = rules[130].Words
+	rules[136] = rules[130]
+	const prompt = "{{range .Precedents}}{{.ID}} {{end}}"
+	out, err := judge.RenderPromptWithError(prompt, e, a, policy.Policy{}, now, rules, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(out)
+	want := []string{"R-120", "R-121", "R-122", "R-123", "R-124", "R-130", "R-131", "R-132", "R-134"}
+	for i := 0; len(want) < 50; i++ {
+		want = append(want, fmt.Sprintf("R-%d", i))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("selected %v, want %v", got, want)
+	}
+	if rules[0].ID != "R-0" || rules[120].ID != "R-120" {
+		t.Fatal("ranking mutated caller's rules")
+	}
+	// More explicit references than slots still respect the hard prompt cap.
+	e.Question = ""
+	for i := 70; i < 125; i++ {
+		e.Question += fmt.Sprintf("R-%d ", i)
+	}
+	out, err = judge.RenderPrompt(prompt, e, a, policy.Policy{}, now, rules)
+	got = strings.Fields(out)
+	if err != nil || len(got) != 50 || got[0] != "R-70" || got[49] != "R-119" {
+		t.Fatalf("capped prompt: %v, %v", got, err)
+	}
+}
+
+func TestChainPrecedentSources(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := store.Open(ctx, store.Options{Node: "test", DataDir: dir, Clock: types.NewFakeClock(now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := range 17 {
+		if err := db.AddPrecedent(ctx, types.Precedent{
+			ID: fmt.Sprintf("local-%d", i), Project: "example", RuleText: "Remembered policy",
+			CreatedAt: now.Add(time.Duration(i-17) * time.Hour), SourceEscalationID: "source", Question: "private provenance",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local, err := db.ActivePrecedents(ctx, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook, capture := filepath.Join(dir, "hook.json"), filepath.Join(dir, "prompt")
+	r := judge.ChainRunner{
+		Prompt:           "{{range .Precedents}}{{.ID}} {{.Question}} {{end}}",
+		PrecedentsCmd:    []string{"cat", hook},
+		StaticPrecedents: []config.StaticPrecedent{{ID: "static", RuleText: "Configured policy"}},
+		Config: config.JudgeConfig{Chain: []config.JudgeRunner{{
+			Argv: []string{"/bin/sh", "-c", `cat > "$1"
+printf '%s' '{"outcome":"auto_answer","decision":"yes","precedent_ids":["R-120","R-143","local-0","local-16","static","local-1"]}'`, "judge", capture},
+		}}},
+	}
+	run := func(n int) ([]string, []string) {
+		t.Helper()
+		external := externalRules(n)
+		external[n-1].RuleText = "Retention schedule"
+		data, err := json.Marshal(external)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hook, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		e := types.Envelope{Project: "example", Question: "Apply R-120 and local-0 for retention?"}
+		j, err := r.Run(ctx, e, policy.Policy{}, now, local, false)
+		if err != nil || j.JudgeError != "" {
+			t.Fatalf("judge: %+v, %v", j, err)
+		}
+		return strings.Fields(read(t, capture)), j.PrecedentsCited
+	}
+	got, cited := run(144)
+	want := []string{"R-120", "local-0", "static"}
+	for i := 16; i >= 4; i-- {
+		want = append(want, fmt.Sprintf("local-%d", i))
+	}
+	want = append(want, "R-143")
+	for i := 0; len(want) < 50; i++ {
+		want = append(want, fmt.Sprintf("R-%d", i))
+	}
+	if !slices.Equal(got, want) || !slices.Equal(cited, []string{"R-120", "R-143", "local-0", "local-16", "static"}) {
+		t.Fatalf("prompt=%v citations=%v, want prompt=%v", got, cited, want)
+	}
+
+	// Exactly 50 eligible rules retain hook order, config order, then newest
+	// SQLite rules, even when a cited or highly relevant rule comes last.
+	got, _ = run(32)
+	want = nil
+	for i := range 32 {
+		want = append(want, fmt.Sprintf("R-%d", i))
+	}
+	want = append(want, "static")
+	for i := 16; i >= 0; i-- {
+		want = append(want, fmt.Sprintf("local-%d", i))
+	}
+	if !slices.Equal(got, want) || local[0].ID != "local-0" || local[0].Question != "private provenance" {
+		t.Fatalf("prompt=%v, want %v, first input=%+v", got, want, local[0])
 	}
 }

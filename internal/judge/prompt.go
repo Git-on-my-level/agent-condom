@@ -2,11 +2,15 @@ package judge
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agent-condom/internal/policy"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -43,7 +47,7 @@ func RenderPromptWithError(prompt string, e types.Envelope, a policy.Analysis, p
 		Analysis:        a,
 		Classes:         p.Classes(),
 		Thresholds:      p.Thresholds(),
-		Precedents:      activePrecedents(precedents, e.Project, a.Classes, now),
+		Precedents:      selectPrecedents(e, a.Classes, now, precedents, nil),
 		PrecedentsError: strings.TrimSpace(precedentsErr),
 	}
 	var out bytes.Buffer
@@ -83,15 +87,146 @@ func judgeEnvelope(e types.Envelope) types.Envelope {
 	return e
 }
 
-// maxPrecedents bounds the precedents shown to the judge, newest first.
-const maxPrecedents = 50
+const (
+	maxPrecedents = 50
+	standingFloor = 15
+)
 
-// activePrecedents keeps the project's live precedents. Class scopes are
-// shown to the judge, which decides whether a precedent applies; class
-// hints no longer filter them out.
-func activePrecedents(precedents []types.Precedent, project string, _ []string, now time.Time) []types.Precedent {
-	active := make([]types.Precedent, 0, len(precedents))
+// A single slice from RenderPrompt has no source metadata. The chain passes
+// static and newest-first SQLite rules separately so they can share a floor.
+func selectPrecedents(e types.Envelope, classes []string, now time.Time, external, standing []types.Precedent) []types.Precedent {
 	seen := make(map[string]bool)
+	external = activePrecedents(external, e.Project, now, seen)
+	standing = activePrecedents(standing, e.Project, now, seen)
+	if len(external)+len(standing) <= maxPrecedents {
+		return append(external, standing...)
+	}
+
+	ask := e.Question + "\n" + e.Recommendation + "\n" + e.SubjectKey
+	if e.Subject != nil {
+		ask += "\n" + e.Subject.Key
+	}
+	citations := strings.ToLower(ask + "\n" + e.Default + "\n" + evidenceText(e.Evidence))
+	query := tokens(ask + "\n" + strings.Join(classes, " "))
+
+	// Explicit citations take precedence even over the floor. Count cited
+	// standing rules toward it, and keep source order for equal scores.
+	selected := make([]types.Precedent, 0, maxPrecedents)
+	type match struct {
+		rule  *types.Precedent
+		score int
+	}
+	rank := func(rules []types.Precedent) []match {
+		remaining := make([]match, 0, len(rules))
+		for i := range rules {
+			rule := &rules[i]
+			if mentionsID(citations, strings.ToLower(rule.ID)) {
+				if len(selected) < maxPrecedents {
+					selected = append(selected, *rule)
+				}
+				continue
+			}
+			remaining = append(remaining, match{rule, relevance(*rule, query, classes)})
+		}
+		slices.SortStableFunc(remaining, func(a, b match) int { return cmp.Compare(b.score, a.score) })
+		return remaining
+	}
+	rankedExternal := rank(external)
+	rankedStanding := rank(standing)
+	citedStanding := len(standing) - len(rankedStanding)
+	reserve := min(len(rankedStanding), max(0, standingFloor-citedStanding))
+	for _, tier := range [][]match{rankedStanding[:reserve], rankedExternal, rankedStanding[reserve:]} {
+		for _, m := range tier {
+			if len(selected) == maxPrecedents {
+				return selected
+			}
+			selected = append(selected, *m.rule)
+		}
+	}
+	return selected
+}
+
+// Only string values in evidence can cite a rule. Object keys, callback
+// credentials and routing handles never influence selection.
+func evidenceText(evidence map[string]any) string {
+	var text strings.Builder
+	var visit func(any)
+	visit = func(value any) {
+		switch v := value.(type) {
+		case string:
+			text.WriteString(v)
+			text.WriteByte('\n')
+		case map[string]any:
+			for _, child := range v {
+				visit(child)
+			}
+		case []any:
+			for _, child := range v {
+				visit(child)
+			}
+		case []string:
+			for _, child := range v {
+				visit(child)
+			}
+		}
+	}
+	visit(evidence)
+	return text.String()
+}
+
+// Match whole identifiers so a reference to R-120 does not also pin R-1.
+func mentionsID(text, id string) bool {
+	for {
+		before, after, found := strings.Cut(text, id)
+		if !found {
+			return false
+		}
+		left, _ := utf8.DecodeLastRuneInString(before)
+		right, _ := utf8.DecodeRuneInString(after)
+		if !tokenChar(left) && left != '_' && !tokenChar(right) && right != '_' {
+			return true
+		}
+		text = after
+	}
+}
+
+func tokenChar(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-'
+}
+
+func tokens(text string) map[string]bool {
+	words := make(map[string]bool)
+	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !tokenChar(r) }) {
+		if utf8.RuneCountInString(word) < 3 {
+			continue
+		}
+		switch word {
+		case "and", "are", "can", "for", "from", "has", "have", "how", "our", "should", "that", "the", "this", "was", "what", "when", "will", "with", "would", "you":
+			continue
+		}
+		words[word] = true
+	}
+	return words
+}
+
+func relevance(rule types.Precedent, query map[string]bool, classes []string) int {
+	score := 0
+	for word := range tokens(rule.RuleText + " " + rule.Words + " " + rule.Question + " " + rule.Condition) {
+		if query[word] {
+			score++
+		}
+	}
+	for _, class := range rule.Classes {
+		if slices.ContainsFunc(classes, func(c string) bool { return strings.EqualFold(c, class) }) {
+			score += 2
+			break
+		}
+	}
+	return score
+}
+
+func activePrecedents(precedents []types.Precedent, project string, now time.Time, seen map[string]bool) []types.Precedent {
+	active := make([]types.Precedent, 0, len(precedents))
 	for _, rule := range precedents {
 		hasText := strings.TrimSpace(rule.RuleText) != "" || strings.TrimSpace(rule.Words) != ""
 		if !rule.Active || rule.Project != project || rule.ID == "" || seen[rule.ID] ||
@@ -108,9 +243,6 @@ func activePrecedents(precedents []types.Precedent, project string, _ []string, 
 		}
 		active = append(active, rule)
 		seen[rule.ID] = true
-	}
-	if len(active) > maxPrecedents {
-		active = active[:maxPrecedents]
 	}
 	return active
 }

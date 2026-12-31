@@ -136,6 +136,8 @@ acdm replay --corpus DIR --config FILE --fail-on-leak
 
 Replay runs recorded judgments through the candidate policy (add `--rejudge` to re-run a candidate judge too) and exits `2` if anything that was escalated would now be auto-answered. Shadow mode gives you the same view on live traffic before acdm acts on it.
 
+Use `--concurrency N` to run up to N evaluations at once (default 1) and `--limit N` to sample the first N entries across files. Add `--include-entries` for per-entry JSON with decisions, reasoning, citations, errors and latency. Keep that output private. Rejudging reports progress on stderr.
+
 <details>
 <summary>Lifecycle</summary>
 
