@@ -67,6 +67,8 @@ and this project uses semantic versioning once it reaches v1.
 
 ### Added
 
+- `acdm mine` reads the local SQLite database alongside a running node and
+  reports weekly usage, decision latency, delivery retries and active alerts.
 - `acdm ask --template` prints a valid envelope; `acdm ask --no-wait` returns on admission.
 - `--url` and `ACDM_URL` select the node for commands that call its API.
 

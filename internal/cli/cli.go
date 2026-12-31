@@ -142,7 +142,7 @@ func (c *command) run(ctx context.Context, args []string) (int, error) {
 		return 2, fmt.Errorf("unknown command %q", name)
 	}
 	c.topic = name
-	if name != "version" && name != "update" {
+	if name != "version" && name != "update" && name != "mine" {
 		if m, err := update.New(c.Version); err == nil {
 			stderr, _ := c.Err.(*os.File)
 			if notice := m.Schedule(name, args, stderr); notice != "" {
@@ -174,6 +174,8 @@ func (c *command) run(ctx context.Context, args []string) (int, error) {
 		return c.replay(ctx, args)
 	case "report":
 		return c.report(ctx, args)
+	case "mine":
+		return c.mine(ctx, args)
 	case "status":
 		return c.status(ctx, args)
 	case "init":

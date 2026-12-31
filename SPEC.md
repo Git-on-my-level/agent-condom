@@ -249,6 +249,7 @@ For an ask with a nonempty `approval_requirement`, token, peer, and poll resolut
 | `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
 | `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
 | `acdm report [--date YYYY-MM-DD] [--limit N \| --all]` | Daily audit summary and the newest 20 auto-answers for the selected UTC date; `--all` lists full records. |
+| `acdm mine [--days N] [--project NAME] [--db PATH] [--text \| --json]` | Read-only SQLite snapshot of asks and their deliveries by intake time (rolling 30 days by default, 0 for all time), with UTC ISO weeks and node-wide active alerts. Uses the local node's data directory unless given a database path. |
 | `acdm status [--fleet]` / `acdm doctor [--all]` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). `doctor` lists only warnings and failures unless `--all` is given. |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
 | `acdm init` | Generate node ed25519 key + self-signed mTLS cert & starter config (inbox channel, shadow mode, commented judge blocks for detected CLIs). |

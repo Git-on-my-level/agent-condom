@@ -122,6 +122,7 @@ Procedure detail, item fields and failure handling: `references/front-door.md`.
 acdm doctor --text                           # config and executable checks; exit 1 only on failed
 acdm status                                  # queue stock and dwell ages
 acdm report --text [--date YYYY-MM-DD]       # daily audit: auto-answered, bounced, escalated
+acdm mine --text [--days 30] [--project NAME] [--db PATH]  # local read-only trends and retries
 acdm mode default shadow|live                # per-project mode; set live only with the human's OK
 acdm rule list                               # standing precedents
 acdm rule add --text "RULE" [--project default] [--classes a,b] [--expires YYYY-MM-DD]

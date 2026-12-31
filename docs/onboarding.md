@@ -589,6 +589,19 @@ Expected: today's date, `shadow_judged=2`, and the outcome counts (`shadowed  2`
 Without `--text` the report is one line of JSON.
 Look at each shadowed ask in `acdm report` for what acdm would have decided.
 
+For a longer view on the node host, run `acdm mine --project default --days 30 --text`.
+Weekly counts include shadow judgments. The live funnel shows the share of
+escalations resolved by a human, including open asks in the denominator.
+Judge latency runs from intake to judgment. Human and withdrawal waits run
+from judgment to close. Percentiles use nearest rank.
+
+Use `--days 0` to include older asks whose deliveries might still be retrying.
+Stuck withdrawals include outstanding deliveries on closed asks except the
+answering delivery. Check attempts and next retry to distinguish a new closure
+from repeated failures. Active alerts always cover the whole node. Use
+`--db PATH` to inspect a specific SQLite file without loading node config.
+Keep reports private because they include identifiers and judge error excerpts.
+
 ## 11. Shadow to live
 
 **Shadow review, 3 to 7 days.** Run `acdm report` each day. Look for:
