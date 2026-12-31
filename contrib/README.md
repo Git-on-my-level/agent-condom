@@ -1,5 +1,7 @@
 # Channel and callback presets
 
+See the [read-only tool judge](tool-judge/README.md) for a standalone judge with optional adversarial verification of auto-answers.
+
 ## Built-in inbox channel
 
 The built-in `inbox` driver is the default human surface. It writes one file per
