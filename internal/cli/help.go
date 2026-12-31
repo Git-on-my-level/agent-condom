@@ -22,6 +22,7 @@ Answer (front-door agent only):
 Observe:
   status    Show queue counts and the oldest open ask
   report    Summarize one day's asks and auto-answers
+  mine      Inspect usage trends and delivery health in local SQLite
   doctor    Check config, executables and node health
   version   Print the acdm version
 
@@ -192,6 +193,23 @@ Show queue counts, the age of the oldest open ask and dead callbacks.
 
 Example:
   acdm status
+`,
+	"mine": `Usage: acdm mine [--days 30] [--project NAME] [--db PATH] [--text | --json]
+
+Read a local SQLite snapshot, even while the node is running. No network
+connection is needed. The default output is one JSON object.
+
+  --days N        rolling days since intake (default 30, 0 for all time)
+  --project NAME  restrict asks and deliveries to one project
+  --db PATH       use this database instead of data_dir/acdm.sqlite from node.toml
+  --text          print summary tables
+
+Weeks use UTC intake dates. The funnel counts live escalations. Judge latency
+runs from intake to judgment, human and withdrawal waits from judgment to close.
+Active alerts are always node-wide.
+
+Example:
+  acdm mine --days 60 --project default --text
 `,
 	"report": `Usage: acdm report [--date YYYY-MM-DD] [--limit N | --all]
 

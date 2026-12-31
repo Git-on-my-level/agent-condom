@@ -107,6 +107,11 @@ The asker then branches on the exit code of `acdm ask`:
 
 Cancel an open ask with `acdm withdraw ID --reason "superseded by a new revision"`. Look up its ID under `withdrawals` in `acdm report`.
 
+On the node host, run `acdm mine --text` for 30 days of weekly trends, judge
+latency, frequent askers and delivery retries. It reads local SQLite while the
+node runs. Use `--project NAME` to narrow the results or `--days 0` for all
+history. Omit `--text` for JSON.
+
 Exit `5` (node unreachable) and `1` (withdrawn, expired or undeliverable) are also possible. SPEC.md has the full list.
 
 ## Who answers?
