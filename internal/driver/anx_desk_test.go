@@ -290,6 +290,27 @@ func TestDeskHTTPFailures(t *testing.T) {
 	}
 }
 
+func TestDeskWithdrawHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{404, nil}, {409, nil}, {410, nil},
+		{400, types.ErrPermanent}, {403, types.ErrPermanent}, {422, types.ErrPermanent},
+		{429, types.ErrTransient}, {503, types.ErrUncertain},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			})
+			err := d.Withdraw(t.Context(), types.WithdrawRequest{Handle: receipt{"a", "t"}.handle()})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("withdraw HTTP %d: got %v, want %v", tc.status, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDeskPollBatches(t *testing.T) {
 	var calls atomic.Int32
 	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {

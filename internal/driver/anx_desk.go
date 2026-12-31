@@ -80,7 +80,11 @@ func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
 	}
 	defer res.Body.Close()
 	code := res.StatusCode
+	withdraw := method == http.MethodPost && strings.HasSuffix(path, "/withdraw")
 	switch {
+	case withdraw && (code == http.StatusNotFound || code == http.StatusGone):
+		// The target is already gone. There is nothing left to withdraw.
+		return nil
 	case (code == 404 || code == 405) && strings.HasPrefix(path, "/events?"):
 		return ErrNoDeskEvents
 	case code == 404 && strings.HasPrefix(path, "/asks?key="):
@@ -89,7 +93,7 @@ func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
 		return ErrDeskConflict
 	case code == 429:
 		failure = types.ErrTransient
-	case code == 400 || code == 422:
+	case !withdraw && (code == 400 || code == 422):
 		failure = types.ErrRejected
 	case code >= 300 && code < 500 && code != 408:
 		failure = types.ErrPermanent

@@ -418,7 +418,7 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 			return Transition{}, err
 		}
 	}
-	withdraw, err := listWithdrawals(ctx, tx, e.ID)
+	withdraw, err := queryDeliveries(ctx, tx, withdrawalWhere+" AND escalation_id=? ORDER BY rowid", e.ID)
 	return Transition{Escalation: e, Withdraw: withdraw, Precedent: precedent}, err
 }
 
