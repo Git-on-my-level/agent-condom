@@ -524,6 +524,31 @@ func TestWithdrawalRetryKeepsRecoveredHandle(t *testing.T) {
 	}
 }
 
+func TestUncertainDeliveryWithdrawsImmediatelyWithoutWaitingForSendDeadline(t *testing.T) {
+	f := setup(t, t.TempDir(), cfg(), judgment(types.OutcomeEscalate))
+	f.router.deliverErr = map[string]error{"operator": types.ErrUncertain}
+	item := intake(t, f, packet("uncertain-withdraw"))
+	tick(t, f)
+
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryUncertain || d.Handle != "" || d.NextRetryAt == nil {
+		t.Fatalf("expected uncertain delivery with send deadline: %+v, %v", d, err)
+	}
+	if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Must reconcile via Find and withdraw immediately without advancing the clock past the 10m send deadline.
+	f.router.findHandle = map[string]string{"operator": "remote-uncertain-handle"}
+	tick(t, f)
+	if !slices.Equal(f.router.withdrawn, []string{"remote-uncertain-handle"}) {
+		t.Fatalf("expected immediate withdrawal of uncertain delivery, got %v", f.router.withdrawn)
+	}
+	d, err = f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryWithdrawn {
+		t.Fatalf("expected withdrawn delivery: %+v, %v", d, err)
+	}
+}
+
 func TestResolveTokenFirstAnswerWinsAndRemember(t *testing.T) {
 	var injected []types.Precedent
 	f := setup(t, t.TempDir(), cfg(), func(ctx context.Context, req engine.EvaluationRequest) (types.Judged, error) {

@@ -429,9 +429,11 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 	if err != nil || current.Status == types.DeliveryWithdrawn {
 		return err
 	}
-	// A concurrent close or recovery may have scheduled a retry since the
-	// caller selected this row. Recheck under withdrawMu, including stale handoffs.
-	if current.NextRetryAt != nil && e.opts.Clock.Now().Before(*current.NextRetryAt) {
+	// A concurrent close or recovery may have scheduled a withdrawal retry since
+	// the caller selected this row. Only skip when a handle is already known
+	// (rows with an empty handle carry send-reconciliation deadlines, not
+	// withdrawal backoff, and must reconcile immediately).
+	if current.Handle != "" && current.NextRetryAt != nil && e.opts.Clock.Now().Before(*current.NextRetryAt) {
 		return nil
 	}
 	// A retry with a handle belongs to withdrawal. Earlier attempts (including

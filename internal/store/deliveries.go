@@ -123,10 +123,11 @@ func (s *Store) ListDeferredByChannel(ctx context.Context) (map[string][]string,
 }
 
 // PendingWithdrawals returns due cleanup work. Pending or uncertain attempts
-// without a handle must be reconciled with the driver before marking withdrawn.
+// without a handle must be reconciled immediately even if a send-retry deadline
+// is set; withdrawal backoff only applies once a handle has failed Withdraw.
 func (s *Store) PendingWithdrawals(ctx context.Context) ([]types.Delivery, error) {
 	return queryDeliveries(ctx, s.db, withdrawalWhere+
-		" AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY rowid", stamp(s.clock.Now()))
+		" AND (handle='' OR next_retry_at IS NULL OR next_retry_at<=?) ORDER BY rowid", stamp(s.clock.Now()))
 }
 
 // MintAnswerToken produces 32 random bytes encoded as base64url, and a hash
