@@ -127,6 +127,7 @@ To prevent humans from answering the same edge case repeatedly:
 - `precedents_cmd` receives `{"project": ..., "classes": [...], "question": ..., "envelope": ...}` (callback and `preferred_handle` stripped) on stdin, bounded by `precedents_timeout` (default `5s`), and returns a JSON array of `Precedent` objects. External precedents may supply verbatim `question`, `words`, `options`, `status` (`in_force` | `conditional`), `condition`, and `surviving_excerpts` alongside `rule_text`.
 - If `precedents_cmd` fails, the error is surfaced to the judge prompt (`PrecedentsError`) so a broken lookup is never mistaken for "no prior ruling exists". Setting `precedents_fail_closed = true` on a project upgrades any `auto_answer` to `escalate` (`guard = "precedents_unavailable"`) when `precedents_cmd` fails.
 - Active precedents for the project (up to 50) are injected into the judge prompt as prior human rulings, with their class scopes; the judge decides whether one applies.
+- At 50 or fewer, preserve external order, then static configuration order, then newest local rules. Above 50, take explicitly cited IDs first in that same order, up to the cap. Reserve up to 15 slots total for static and local rules, counting those already cited. Fill remaining places with external rules, then any leftover static and local rules. Rank uncited rules within each source group by distinct matching terms and class matches, preserving source order on ties.
 - When the judge relies on a precedent, it cites `precedent_ids: [...]` in its JSON output and on the receipt.
 - `acdm resolve <id> --decision "..." --remember "<standing rule>" [--remember-days 90]` records the answer and creates a precedent with verbatim `question`, `words`, `options`, and `source_escalation_id` in one step. Explicit precedent writes refuse secrets and common one-time tactical approvals (`--allow-one-time` overrides the one-time check; secrets are always refused). Automatic `@auto` context notes skip one-time approvals silently without blocking resolution.
 - Optional `on_precedent_cmd` on a project runs asynchronously with each newly created explicit standing precedent JSON on stdin, allowing write-back to an external ledger (`contrib/precedents/`).
@@ -247,7 +248,7 @@ For an ask with a nonempty `approval_requirement`, token, peer, and poll resolut
 | `acdm withdraw <id> [--reason TEXT]` | Asker cancels open escalation & withdraws all deliveries. |
 | `acdm rule add\|list\|expire` | Manage local standing precedents. |
 | `acdm eval --file ask.json [--no-judge] [--judge-raw FILE]` | Dry-run single judgment; writes nothing. |
-| `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
+| `acdm replay --corpus DIR --config FILE [--rejudge] [--fail-on-leak] [--concurrency N] [--limit N] [--include-entries]` | **Leak test:** replay historical corpus against candidate policy/model and report risk-asymmetric diff matrix. |
 | `acdm report [--date YYYY-MM-DD] [--limit N \| --all]` | Daily audit summary and the newest 20 auto-answers for the selected UTC date; `--all` lists full records. |
 | `acdm status [--fleet]` / `acdm doctor [--all]` | Queue stock, dwell ages, peer health/skew, config validation (R2, executables, templates). `doctor` lists only warnings and failures unless `--all` is given. |
 | `acdm mode <project> <off\|shadow\|live>` | Host-local mode override (unreadable/unknown fails safe to `shadow`). |
@@ -277,6 +278,8 @@ The HTTP gateway authenticates one trusted single-owner worker pool, not individ
 When `corpus_dir` is enabled, `acdm serve` appends each judged item (`{envelope, judge_raw, decision, classes, urgency, missing}`) once to `<corpus_dir>/YYYY-MM-DD.jsonl`.
 Running `acdm replay --corpus DIR --config candidate.toml`:
 - Replays deterministic policy + guard matrix using stored `judge_raw` (exact, zero LLM cost), or re-runs the candidate judge chain with `--rejudge`.
+- Evaluates up to `--concurrency N` entries at a time (default 1) and keeps every output list in file and line order. A positive `--limit N` stops after the first N entries across files. Zero means all. Rejudge progress goes to stderr.
+- With `--include-entries`, JSON includes each comparison, subject key, candidate decision, reasoning, cited IDs, judge error and elapsed milliseconds.
 - Outputs a 4-quadrant risk matrix:
   - **LEAKS (critical / exit 2 with `--fail-on-leak`):** previously `escalate`/`bounce` → now `auto_answer` or `chore`, or previously `chore` → now `auto_answer`.
   - **NOISE DELTA:** previously `auto_answer` → now `escalate`.

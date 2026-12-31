@@ -128,6 +128,7 @@ acdm rule add --text "RULE" [--project default] [--classes a,b] [--expires YYYY-
 acdm rule expire ID
 acdm eval --file ask.json [--no-judge]       # dry-run one judgment; writes nothing
 acdm replay --corpus DIR --config FILE --fail-on-leak   # leak test before a policy or judge change
+acdm replay --corpus DIR --config FILE --rejudge --limit 10 --concurrency 2 --include-entries  # sample with private judge details, may incur model costs
 acdm withdraw ID --reason "superseded head"  # cancel an open ask you no longer need
 acdm mcp config --client claude-code|codex|amp|cursor|opencode|gemini|json
 acdm mcp serve --origin https://acdm.example.com --token-file /private/worker-token

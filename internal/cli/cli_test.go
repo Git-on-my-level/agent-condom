@@ -334,3 +334,28 @@ func TestReplyThroughCLIAndHTTP(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReplayOptions(t *testing.T) {
+	dir := t.TempDir()
+	row := `{"envelope":` + envelope + `,"decision":"escalate"}` + "\n"
+	corpus := writeFile(t, dir, "corpus.jsonl", strings.Repeat(row, 7))
+	cfg := writeFile(t, dir, "candidate.toml", "[judge]\nfinal = \"escalate\"\n")
+	args := []string{"replay", "--corpus", corpus, "--config", cfg, "--json"}
+	deps := cli.Deps{Runtime: replayRuntime{}}
+	code, out, stderr := run(t, append(args, "--rejudge", "--limit", "6", "--concurrency", "8", "--include-entries"), "", deps)
+	var m replay.Matrix
+	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 0 || m.Evaluated != 6 || len(m.Entries) != 6 ||
+		m.Entries[5].Line != 6 || !strings.Contains(out, `"latency_ms":`) || stderr != "replay: 5/6\nreplay: 6/6\n" {
+		t.Fatalf("parallel replay: %d %s %s %v", code, out, stderr, err)
+	}
+	code, out, stderr = run(t, append(args, "--limit=0", "--concurrency=1"), "", deps)
+	if code != 0 || stderr != "" || strings.Contains(out, `"entries"`) || !strings.Contains(out, `"evaluated":7`) {
+		t.Fatalf("default replay: %d %s %s", code, out, stderr)
+	}
+	for _, flag := range []string{"--concurrency=0", "--concurrency=-1", "--limit=-1", "--include-entries=maybe"} {
+		code, out, stderr = run(t, append(args, flag), "", deps)
+		if code != 2 || out != "" || !strings.Contains(stderr, strings.Split(flag, "=")[0][2:]) {
+			t.Errorf("%s: %d %s %s", flag, code, out, stderr)
+		}
+	}
+}

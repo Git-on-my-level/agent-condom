@@ -363,14 +363,18 @@ Example:
   acdm eval --file ask.json
 `,
 	"replay": `Usage: acdm replay [--corpus PATH] [--config FILE] [--rejudge] [--fail-on-leak]
+                   [--concurrency N] [--limit N] [--include-entries]
 
 Compare a candidate policy with recorded decisions.
 
-  --corpus PATH   JSONL file or directory (default: corpus_dir in node.toml)
-  --config FILE   candidate config (default: the current config)
-  --rejudge       run the candidate's judge
-  --fail-on-leak  exit 2 when a leak is found
-  --text          print a table
+  --corpus PATH      JSONL file or directory (default: corpus_dir in node.toml)
+  --config FILE      candidate config (default: the current config)
+  --rejudge          run the candidate's judge and report progress on stderr
+  --concurrency N    maximum simultaneous evaluations (default: 1)
+  --limit N          replay the first N entries across files (default: 0 for all)
+  --include-entries  include per-entry decisions, reasoning and latency in JSON
+  --fail-on-leak     exit 2 when a leak is found
+  --text             print a table
 
 Example:
   acdm replay --corpus corpus/ --config candidate.toml --fail-on-leak

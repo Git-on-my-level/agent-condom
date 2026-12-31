@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/replay"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -138,5 +144,141 @@ func TestChoreLeak(t *testing.T) {
 	}), false)
 	if err != nil || len(matrix.Leaks) != 1 {
 		t.Fatalf("chore: %+v %v", matrix, err)
+	}
+}
+
+func TestParallelReplayOrderAndDetails(t *testing.T) {
+	dir := t.TempDir()
+	const total = 24
+	for file := range 2 {
+		var body strings.Builder
+		for i := range total / 2 {
+			key := file*total/2 + i
+			outcome := []string{"bounce", "auto_answer"}[i%2]
+			fmt.Fprintf(&body, `{"envelope":{"idempotency_key":"%d","project":"default","question":"Proceed?","subject":{"key":"work-%d"}},"guard":"original","decision":"%s","route":"old"}`+"\n", key, key, outcome)
+		}
+		write(t, dir, fmt.Sprintf("%d.jsonl", file), body.String())
+	}
+
+	eval := evaluateFunc(func(_ context.Context, entry types.CorpusEntry, rejudge bool) (types.Judged, string, error) {
+		if !rejudge {
+			return types.Judged{}, "", errors.New("lost rejudge")
+		}
+		outcome := types.OutcomeEscalate
+		if entry.Decision == types.OutcomeBounce {
+			outcome = types.OutcomeAutoAnswer
+		}
+		return types.Judged{Outcome: outcome, Decision: entry.Envelope.IdempotencyKey, Reasoning: "reason", PrecedentsCited: []string{"R-1"}, JudgeError: "warning"}, "new", nil
+	})
+	want, err := replay.Run(t.Context(), dir, eval, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := json.Marshal(want); err != nil || bytes.Contains(data, []byte(`"entries"`)) {
+		t.Fatalf("default JSON: %s, %v", data, err)
+	}
+
+	// Force all workers into Evaluate and make the very first record finish last.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var active atomic.Int32
+	ready, last := make(chan struct{}), make(chan struct{})
+	var started atomic.Int32
+	parallel := evaluateFunc(func(ctx context.Context, entry types.CorpusEntry, rejudge bool) (types.Judged, string, error) {
+		defer active.Add(-1)
+		if active.Add(1) > 8 {
+			return types.Judged{}, "", errors.New("concurrency exceeded")
+		}
+		if started.Add(1) == 8 {
+			close(ready)
+		}
+		wait := ready
+		if entry.Envelope.IdempotencyKey == "0" {
+			wait = last
+		}
+		select {
+		case <-wait:
+			return eval(ctx, entry, rejudge)
+		case <-ctx.Done():
+			return types.Judged{}, "", ctx.Err()
+		}
+	})
+	progress := 0
+	got, err := replay.RunWithOptions(ctx, dir, parallel, replay.Options{
+		Rejudge: true, Concurrency: 8, IncludeEntries: true,
+		OnProgress: func(done, n int) {
+			progress++
+			if done != progress || n != total {
+				t.Errorf("progress %d/%d at %d", done, n, progress)
+			}
+			if done == total-1 {
+				close(last)
+			}
+		},
+	})
+	if err != nil || progress != total || len(got.Entries) != total {
+		t.Fatalf("entries=%d progress=%d err=%v", len(got.Entries), progress, err)
+	}
+	for i, result := range got.Entries {
+		if result.Delta != want.Overrides[i] || result.SubjectKey != fmt.Sprintf("work-%d", i) ||
+			result.Decision != result.IdempotencyKey || result.Reasoning != "reason" || result.JudgeError != "warning" ||
+			!slices.Equal(result.PrecedentsCited, []string{"R-1"}) || result.LatencyMS < 0 {
+			t.Fatalf("entry %d: %+v", i, result)
+		}
+	}
+	got.Entries = nil
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("parallel matrix differs from serial replay")
+	}
+}
+
+func TestLimitAcrossFiles(t *testing.T) {
+	dir := t.TempDir()
+	const row = `{"envelope":{"idempotency_key":"1","project":"default","question":"Proceed?","subject_key":"legacy"},"decision":"escalate"}`
+	write(t, dir, "a.jsonl", "\n"+row+"\n")
+	write(t, dir, "b.jsonl", "\n\n"+row+"\ninvalid\n")
+	write(t, dir, "c.jsonl", "invalid")
+	eval := evaluateFunc(func(context.Context, types.CorpusEntry, bool) (types.Judged, string, error) {
+		return types.Judged{Outcome: types.OutcomeEscalate}, "", nil
+	})
+	for _, concurrency := range []int{-1, 0, 1, 8} {
+		got, err := replay.RunWithOptions(t.Context(), dir, eval, replay.Options{Limit: 2, Concurrency: concurrency, IncludeEntries: true})
+		if err != nil || got.Evaluated != 2 || len(got.Entries) != 2 || got.Entries[0].Line != 2 ||
+			got.Entries[1].File != "b.jsonl" || got.Entries[1].Line != 3 || got.Entries[1].SubjectKey != "legacy" {
+			t.Fatalf("concurrency %d: %+v, %v", concurrency, got, err)
+		}
+	}
+	if _, err := replay.RunWithOptions(t.Context(), dir, eval, replay.Options{Limit: 3, Concurrency: 8}); err == nil || !strings.Contains(err.Error(), "b.jsonl:4") {
+		t.Fatalf("malformed row inside limit: %v", err)
+	}
+}
+
+func TestParallelReplayCancelsAndJoinsWorkers(t *testing.T) {
+	const row = `{"envelope":{"idempotency_key":"1","project":"default","question":"Proceed?"},"decision":"escalate"}`
+	path := write(t, t.TempDir(), "cancel.jsonl", "\n"+strings.Repeat(row+"\n", 10))
+	for _, failure := range []error{context.Canceled, errors.New("judge failed")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var started, finished atomic.Int32
+			eval := evaluateFunc(func(ctx context.Context, _ types.CorpusEntry, _ bool) (types.Judged, string, error) {
+				defer finished.Add(1)
+				if started.Add(1) == 2 {
+					if failure == context.Canceled {
+						cancel()
+					}
+					return types.Judged{}, "", failure
+				}
+				<-ctx.Done()
+				return types.Judged{}, "", ctx.Err()
+			})
+			m, err := replay.RunWithOptions(ctx, path, eval, replay.Options{Concurrency: 2})
+			if !errors.Is(err, failure) || m.Evaluated != 0 || finished.Load() != 2 {
+				t.Fatalf("matrix=%+v err=%v finished=%d", m, err, finished.Load())
+			}
+			if failure != context.Canceled && !strings.Contains(err.Error(), "cancel.jsonl:") {
+				t.Fatalf("missing source location: %v", err)
+			}
+		})
 	}
 }

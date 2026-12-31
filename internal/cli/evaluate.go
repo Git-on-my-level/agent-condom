@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -61,10 +62,20 @@ func (c *command) replay(ctx context.Context, args []string) (int, error) {
 	flags := c.flags("replay")
 	corpus := flags.String("corpus", "", "JSONL file or corpus directory")
 	candidate := flags.String("config", c.ConfigPath, "candidate policy config")
-	rejudge := flags.Bool("rejudge", false, "run the candidate's judge chain")
+	var opts replay.Options
+	flags.BoolVar(&opts.Rejudge, "rejudge", false, "run the candidate's judge chain")
+	flags.IntVar(&opts.Concurrency, "concurrency", 1, "maximum simultaneous evaluations")
+	flags.IntVar(&opts.Limit, "limit", 0, "maximum entries across all files (0 for all)")
+	flags.BoolVar(&opts.IncludeEntries, "include-entries", false, "include per-entry details in JSON")
 	fail := flags.Bool("fail-on-leak", false, "exit 2 when a leak is detected")
 	if err := c.parse(flags, args, 0, 0); err != nil {
 		return 2, err
+	}
+	if opts.Concurrency < 1 {
+		return 2, errors.New("--concurrency must be at least 1")
+	}
+	if opts.Limit < 0 {
+		return 2, errors.New("--limit must be nonnegative")
 	}
 	if *corpus == "" {
 		node, err := config.LoadNode(c.NodePath)
@@ -87,7 +98,14 @@ func (c *command) replay(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	matrix, err := replay.Run(ctx, *corpus, evaluator, *rejudge)
+	if opts.Rejudge && c.Err != nil {
+		opts.OnProgress = func(done, total int) {
+			if done%5 == 0 || done == total {
+				fmt.Fprintf(c.Err, "replay: %d/%d\n", done, total)
+			}
+		}
+	}
+	matrix, err := replay.RunWithOptions(ctx, *corpus, evaluator, opts)
 	if err != nil {
 		return 0, err
 	}
