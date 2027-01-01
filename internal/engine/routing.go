@@ -24,10 +24,15 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 		if err := e.db.StartRouting(ctx, item.ID); err != nil {
 			return err
 		}
+		item.State = types.StateRouting
+	}
+	prefix := item.ID + ":delivery:"
+	if condition != "" {
+		prefix = item.ID + ":" + condition + ":delivery:"
 	}
 	rejected := false
 	for i, channel := range chain {
-		id := item.ID + ":delivery:" + strconv.Itoa(i)
+		id := prefix + strconv.Itoa(i)
 		d, err := e.db.GetDelivery(ctx, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -58,7 +63,7 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			// A rejected suffix is permanently unavailable for this packet.
 			next := i + 1
 			for ; next < len(chain); next++ {
-				later, err := e.db.GetDelivery(ctx, item.ID+":delivery:"+strconv.Itoa(next))
+				later, err := e.db.GetDelivery(ctx, prefix+strconv.Itoa(next))
 				if errors.Is(err, store.ErrNotFound) {
 					break
 				}

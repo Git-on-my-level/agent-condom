@@ -190,9 +190,12 @@ func dispatch[Request, Response any](w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	out, err := action(r.Context(), *req)
+	var bounce *types.BounceError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, out)
+	case errors.As(err, &bounce):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "bounce", "missing": bounce.Missing})
 	case errors.Is(err, types.ErrRejected):
 		writeError(w, http.StatusUnprocessableEntity, "rejected")
 	case errors.Is(err, types.ErrPermanent):

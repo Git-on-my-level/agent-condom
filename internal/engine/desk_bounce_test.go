@@ -24,3 +24,39 @@ func TestDriverBounceClosesEscalationAsBounced(t *testing.T) {
 		t.Fatalf("missing items not persisted on bounce: %+v", got.Judged.Missing)
 	}
 }
+
+func TestDriverBounceLoopRoutesAlertChainWithoutDeliveryIDCollision(t *testing.T) {
+	options := cfg()
+	options.Alerts.Chain = []string{"alert_chan"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	f.router.deliverErr["operator"] = &types.BounceError{
+		Missing: []string{"include at least 2 concrete clickable options"},
+	}
+
+	env := packet("loop")
+	env.Subject = &types.Subject{Key: "SCA-123"}
+	env.Asker = &types.Asker{ID: "agent-1", Kind: "agent"}
+	for _, key := range []string{"loop-1", "loop-2"} {
+		env.IdempotencyKey = key
+		item := intake(t, f, env)
+		tick(t, f)
+		assertClosed(t, f, item.ID, types.ClosedBounced)
+	}
+	// Third bounce for the same subject hits the bounce-loop alert chain.
+	env.IdempotencyKey = "loop-3"
+	third := intake(t, f, env)
+	tick(t, f)
+	got := escalation(t, f, third.ID)
+	if got.Closed != nil {
+		t.Fatalf("third bounce should route to alert chain, not close bounced: %+v", got.Closed)
+	}
+	deliveredAlert := false
+	for _, d := range f.router.delivered {
+		if d.channel == "alert_chan" && d.request.EscalationID == third.ID && d.request.AlertCondition == "bounce_loop" {
+			deliveredAlert = true
+		}
+	}
+	if !deliveredAlert {
+		t.Fatalf("expected bounce_loop delivery on alert_chan, got %+v", f.router.delivered)
+	}
+}

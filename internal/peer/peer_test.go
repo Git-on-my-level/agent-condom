@@ -284,6 +284,8 @@ func (d *testDriver) Deliver(ctx context.Context, req types.DeliverRequest) (typ
 		return types.DeliverResponse{}, types.ErrTransient
 	case "rejected":
 		return types.DeliverResponse{}, fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
+	case "bounce":
+		return types.DeliverResponse{}, &types.BounceError{Missing: []string{"include at least 2 concrete clickable options"}}
 	case "permanent":
 		return types.DeliverResponse{}, types.ErrPermanent
 	case "uncertain":
@@ -439,6 +441,10 @@ func TestRemoteDriverContractAndSkew(t *testing.T) {
 		if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: tc.id, EscalationID: "owner-example"}); !errors.Is(err, tc.want) {
 			t.Fatalf("%s mapping got %v, want %v", tc.id, err, tc.want)
 		}
+	}
+	var bounceErr *types.BounceError
+	if _, err := driver.Deliver(ctx, types.DeliverRequest{DeliveryID: "bounce", EscalationID: "owner-example"}); !errors.As(err, &bounceErr) || len(bounceErr.Missing) != 1 || bounceErr.Missing[0] != "include at least 2 concrete clickable options" {
+		t.Fatalf("bounce mapping got %v", err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
