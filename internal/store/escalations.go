@@ -193,6 +193,19 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 		body, now, now, id))
 }
 
+// RecordDeliveryBounce updates the judgment when a channel rejects an open
+// delivery back to the asker for missing structured fields.
+func (s *Store) RecordDeliveryBounce(ctx context.Context, id string, judged types.Judged) error {
+	body, err := json.Marshal(judged)
+	if err != nil {
+		return err
+	}
+	now := stamp(s.clock.Now())
+	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
+		SET judged_json=?, updated_at=? WHERE id=? AND state<>'closed'`,
+		body, now, id))
+}
+
 // ExtendExpiry moves an open escalation's expiry to until when that is later.
 func (s *Store) ExtendExpiry(ctx context.Context, id string, until time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE escalations SET expires_at=?
