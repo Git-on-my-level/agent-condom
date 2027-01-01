@@ -193,17 +193,52 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 		body, now, now, id))
 }
 
-// RecordDeliveryBounce updates the judgment when a channel rejects an open
-// delivery back to the asker for missing structured fields.
-func (s *Store) RecordDeliveryBounce(ctx context.Context, id string, judged types.Judged) error {
-	body, err := json.Marshal(judged)
-	if err != nil {
-		return err
-	}
-	now := stamp(s.clock.Now())
-	return requireRow(s.db.ExecContext(ctx, `UPDATE escalations
-		SET judged_json=?, updated_at=? WHERE id=? AND state<>'closed'`,
-		body, now, id))
+// CompleteDeliveryBounce atomically records a rejected delivery, updates the
+// escalation's judgment with the bounce reasons, and either closes the
+// escalation as bounced (when under the 24h bounce cap) or leaves it open in
+// routing state so the caller routes a bounce-loop alert.
+func (s *Store) CompleteDeliveryBounce(ctx context.Context, d types.Delivery, judged types.Judged) (bounced bool, result Transition, err error) {
+	err = transact(ctx, s.db, func(tx *sql.Tx) error {
+		now := s.clock.Now().UTC()
+		d.Status = types.DeliveryRejected
+		if err := requireRow(tx.ExecContext(ctx, `UPDATE deliveries SET status=?,handle=?,url=?,attempts=?,next_retry_at=?,updated_at=?
+			WHERE delivery_id=? AND escalation_id=?`,
+			d.Status, d.Handle, d.URL, d.Attempts, nullableStamp(d.NextRetryAt), stamp(now), d.DeliveryID, d.EscalationID)); err != nil {
+			return err
+		}
+		e, err := getEscalation(ctx, tx, d.EscalationID)
+		if err != nil {
+			return err
+		}
+		if e.Closed != nil {
+			return &AlreadyClosedError{Closed: *e.Closed}
+		}
+		body, err := json.Marshal(judged)
+		if err != nil {
+			return err
+		}
+		at := stamp(now)
+		if err := requireRow(tx.ExecContext(ctx, `UPDATE escalations
+			SET judged_json=?, judged_at=coalesce(judged_at, ?), updated_at=? WHERE id=? AND state<>'closed'`,
+			body, at, at, e.ID)); err != nil {
+			return err
+		}
+		e.Judged = &judged
+		count, err := recentBouncesTx(ctx, tx, e.Envelope, now)
+		if err != nil {
+			return err
+		}
+		if count < 2 {
+			bounced = true
+			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
+				State: types.ClosedBounced, Text: judged.Decision, ClosedAt: now,
+			}, nil)
+			return err
+		}
+		result = Transition{Escalation: e}
+		return nil
+	})
+	return bounced, result, err
 }
 
 // ExtendExpiry moves an open escalation's expiry to until when that is later.
@@ -231,12 +266,19 @@ func (s *Store) StartRouting(ctx context.Context, id string) error {
 // RecentBounces counts only actual bounces. Routed loop alerts do not wake the
 // asker and do not extend the bounce window.
 func (s *Store) RecentBounces(ctx context.Context, e types.Envelope) (int, error) {
+	return recentBouncesTx(ctx, s.db, e, s.clock.Now())
+}
+
+type queryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func recentBouncesTx(ctx context.Context, q queryRower, e types.Envelope, now time.Time) (int, error) {
 	if e.Asker == nil || e.Asker.ID == "" || e.Subject == nil || e.Subject.Key == "" {
 		return 0, nil
 	}
-	now := s.clock.Now()
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM escalations
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM escalations
 		WHERE project=? AND subject_key=? AND asker_id=? AND closed_at>? AND closed_at<=?
 		AND json_extract(closed_json,'$.state')='bounced'`,
 		e.Project, e.Subject.Key, e.Asker.ID, stamp(now.Add(-24*time.Hour)), stamp(now)).Scan(&n)

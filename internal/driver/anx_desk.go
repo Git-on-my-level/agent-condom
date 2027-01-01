@@ -158,7 +158,7 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 		requireOptions = v
 	}
 	var flagNotice string
-	if requireOptions && !q.Notification {
+	if requireOptions && !q.Notification && j.Outcome != types.OutcomeBounce {
 		if missing := validateStructuredDesk(q, choices, rec); len(missing) > 0 {
 			urgent := e.P0 || j.Urgency == types.UrgencyBlocking || e.EffectiveKind() != types.DefaultKind
 			if !urgent {
@@ -166,8 +166,17 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 			}
 			summary := strings.Join(missing, "; ")
 			flagNotice = "[Flagged: delivered urgently with incomplete options/recommendation — " + summary + "]"
-			if len(facts) < 12 {
-				facts = append(facts, evidenceItem{Label: "unstructured_urgent", Value: shortenRunes(summary, 512)})
+			flagItem := evidenceItem{Label: "unstructured_urgent", Value: shortenRunes(summary, 512)}
+			if len(facts) >= 12 {
+				evicted := facts[len(facts)-1]
+				if overflow != "" {
+					overflow = evicted.Label + ": " + evicted.Value + "\n" + overflow
+				} else {
+					overflow = evicted.Label + ": " + evicted.Value
+				}
+				facts[len(facts)-1] = flagItem
+			} else {
+				facts = append(facts, flagItem)
 			}
 			if utf8.RuneCountInString(rec) > maxDeskRecommendation {
 				rec = shortenRunes(rec, maxDeskRecommendation)

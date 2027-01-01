@@ -48,12 +48,16 @@ func shortenRunes(s string, limit int) string {
 	return s
 }
 
+func isPlaceholderOption(v string) bool {
+	return isPlaceholderDefault(v) || strings.EqualFold(strings.TrimSpace(v), "not mine")
+}
+
 func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec string) []string {
 	ret := strings.TrimSpace(q.Judged.ReturnOption)
 	var realChoices []deskOption
 	for _, o := range choices {
 		label := strings.TrimSpace(o.Label)
-		if label == "" || isPlaceholderDefault(label) || (ret != "" && strings.EqualFold(label, ret)) {
+		if label == "" || isPlaceholderOption(label) || (ret != "" && strings.EqualFold(label, ret)) {
 			continue
 		}
 		realChoices = append(realChoices, o)

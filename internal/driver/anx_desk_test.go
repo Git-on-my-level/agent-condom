@@ -685,4 +685,62 @@ func TestDeskDeliverStructuredOptionsGate(t *testing.T) {
 			t.Fatalf("expected flagged urgent body and <=160 rec, got body=%q rec_len=%d", body, len([]rune(rec)))
 		}
 	})
+
+	t.Run("bounces non-urgent decision when Not mine is one of only 2 options even without ReturnOption", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "b3",
+			Envelope: types.Envelope{
+				Question:       "Approve?",
+				Recommendation: "Proceed",
+				Evidence: map[string]any{
+					"options": []map[string]any{
+						{"label": "Proceed", "consequence": "Runs now", "recommended": true},
+						{"label": "Not mine", "consequence": "Returns ask"},
+					},
+				},
+			},
+			Judged: types.Judged{Urgency: types.UrgencyAsync},
+		}
+		_, err := d.Deliver(t.Context(), q)
+		var bounce *types.BounceError
+		if !errors.As(err, &bounce) || len(bounce.Missing) != 1 {
+			t.Fatalf("expected bounce when Not mine is counted out, got err=%v", err)
+		}
+	})
+
+	t.Run("skips gate on bounce-loop notifications and preserves unstructured_urgent even with 12 facts", func(t *testing.T) {
+		lastBody = nil
+		ev := map[string]any{}
+		for i := range 12 {
+			ev[fmt.Sprintf("k%02d", i)] = "v"
+		}
+		q := types.DeliverRequest{
+			DeliveryID: "u2",
+			Envelope:   types.Envelope{Question: "Outage?", P0: true, Evidence: ev},
+			Judged:     types.Judged{Urgency: types.UrgencyBlocking},
+		}
+		if got, err := d.Deliver(t.Context(), q); err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
+		facts, _ := lastBody["evidence"].([]any)
+		hasFlag := false
+		for _, raw := range facts {
+			if m, ok := raw.(map[string]any); ok && m["label"] == "unstructured_urgent" {
+				hasFlag = true
+			}
+		}
+		if !hasFlag || len(facts) != 12 {
+			t.Fatalf("expected unstructured_urgent in 12 facts, got %+v", facts)
+		}
+
+		loop := types.DeliverRequest{
+			DeliveryID:   "loop-alert",
+			Notification: true,
+			Envelope:     types.Envelope{Question: "Repeated bounce?"},
+			Judged:       types.Judged{Outcome: types.OutcomeBounce, Urgency: types.UrgencyAsync},
+		}
+		if got, err := d.Deliver(t.Context(), loop); err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatalf("expected bounce-loop alert to bypass gate, got=%+v err=%v", got, err)
+		}
+	})
 }
