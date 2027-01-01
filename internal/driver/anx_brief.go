@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -23,8 +24,60 @@ func (o deskOption) matches(s string) bool {
 	return s != "" && (s == o.ID || s == o.Label || s == o.Value)
 }
 
+const maxDeskRecommendation = 160
+
 func isPlaceholderDefault(v string) bool {
 	return strings.EqualFold(strings.TrimSpace(v), "hold pending answer")
+}
+
+func shortenRunes(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if limit <= 0 || utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	if limit == 1 {
+		return "…"
+	}
+	cut := limit - 1
+	for i := range s {
+		if cut == 0 {
+			return strings.TrimSpace(s[:i]) + "…"
+		}
+		cut--
+	}
+	return s
+}
+
+func isPlaceholderOption(v string) bool {
+	return isPlaceholderDefault(v) || strings.EqualFold(strings.TrimSpace(v), "not mine")
+}
+
+func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec string) []string {
+	ret := strings.TrimSpace(q.Judged.ReturnOption)
+	var realChoices []deskOption
+	for _, o := range choices {
+		label := strings.TrimSpace(o.Label)
+		if label == "" || isPlaceholderOption(label) || (ret != "" && strings.EqualFold(label, ret)) {
+			continue
+		}
+		realChoices = append(realChoices, o)
+	}
+	var missing []string
+	if len(realChoices) < 2 {
+		missing = append(missing, "include at least 2 concrete clickable options (each with a one-line consequence)")
+	} else {
+		for _, o := range realChoices {
+			if strings.TrimSpace(o.Consequence) == "" {
+				missing = append(missing, "include a one-line consequence for each option")
+				break
+			}
+		}
+	}
+	trimmedRec := strings.TrimSpace(rec)
+	if trimmedRec == "" || utf8.RuneCountInString(trimmedRec) > maxDeskRecommendation {
+		missing = append(missing, "keep recommendation concise (1 sentence, <= 160 characters)")
+	}
+	return missing
 }
 
 func deskOptions(q types.DeliverRequest) ([]deskOption, string, error) {
@@ -38,11 +91,24 @@ func deskOptions(q types.DeliverRequest) ([]deskOption, string, error) {
 		}
 	}
 	if raw, ok := e.Evidence["options"]; ok {
+		var parsed []deskOption
 		data, err := json.Marshal(raw)
-		if err != nil || json.Unmarshal(data, &choices) != nil || choices == nil {
+		if err != nil || json.Unmarshal(data, &parsed) != nil || parsed == nil {
 			return nil, "", types.ErrRejected
 		}
-		for _, o := range choices {
+		for _, o := range parsed {
+			label := strings.TrimSpace(o.Label)
+			if label == "" || isPlaceholderDefault(label) {
+				continue
+			}
+			o.Label = label
+			if strings.TrimSpace(o.Value) == "" {
+				o.Value = label
+			}
+			if slices.ContainsFunc(choices, func(c deskOption) bool { return c.matches(o.Label) || c.matches(o.Value) }) {
+				continue
+			}
+			choices = append(choices, o)
 			if o.Recommended && rec == "" {
 				rec = cmp.Or(o.Label, o.Value, o.ID)
 			}

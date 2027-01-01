@@ -129,9 +129,17 @@ func (c *Client) request(ctx context.Context, node, method, path string, input, 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusUnprocessableEntity {
-			var failure struct{ Error string }
-			if decodeJSON(io.LimitReader(resp.Body, 1024), &failure) == nil && failure.Error == "rejected" {
-				return fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
+			var failure struct {
+				Error   string   `json:"error"`
+				Missing []string `json:"missing"`
+			}
+			if decodeJSON(io.LimitReader(resp.Body, 4096), &failure) == nil {
+				if failure.Error == "bounce" {
+					return &types.BounceError{Missing: failure.Missing}
+				}
+				if failure.Error == "rejected" {
+					return fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
+				}
 			}
 		}
 		return &responseError{status: resp.StatusCode}
@@ -227,7 +235,8 @@ func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) er
 		channel = strings.ReplaceAll(channel, ".", "%2e")
 	}
 	err := d.client.request(ctx, d.node, http.MethodPost, "/v1/driver/"+channel+"/"+verb, req, out)
-	if err == nil || errors.Is(err, types.ErrPermanent) {
+	var bounce *types.BounceError
+	if err == nil || errors.Is(err, types.ErrPermanent) || errors.As(err, &bounce) {
 		return err
 	}
 	readOnly := verb == "open_count" || verb == "find" || verb == "poll"

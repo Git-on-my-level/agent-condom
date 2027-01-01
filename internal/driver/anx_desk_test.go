@@ -581,4 +581,166 @@ func TestDeskOptionsFromJudgeAndNoPlaceholderDefault(t *testing.T) {
 			t.Fatalf("choices = %+v, want %+v", choices, want)
 		}
 	})
+
+	t.Run("caller-supplied evidence options filter out placeholder default", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "d4",
+			Envelope: types.Envelope{
+				Question: "Ship?",
+				Evidence: map[string]any{
+					"options": []map[string]any{
+						{"label": "Hold pending answer"},
+						{"label": "Ship now", "consequence": "Deploys immediately", "recommended": true},
+						{"label": "Wait", "consequence": "Keeps current build"},
+					},
+				},
+			},
+		}
+		choices, rec, err := deskOptions(q)
+		if err != nil || rec != "Ship now" || len(choices) != 2 || choices[0].Label != "Ship now" || choices[1].Label != "Wait" {
+			t.Fatalf("choices = %+v rec = %q err = %v", choices, rec, err)
+		}
+	})
+}
+
+func TestDeskDeliverStructuredOptionsGate(t *testing.T) {
+	var posts atomic.Int32
+	var lastBody map[string]any
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		io.WriteString(w, `{"workspace_id":"team","thread_id":"t","ask_id":"a"}`)
+	})
+	d.requireOptions = true
+
+	t.Run("bounces non-urgent decision with fewer than 2 real options", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "b1",
+			Envelope:   types.Envelope{Question: "Approve?", Default: "Hold pending answer"},
+			Judged:     types.Judged{Urgency: types.UrgencyAsync, ReturnOption: "Not mine", Recommendation: "Approve"},
+		}
+		_, err := d.Deliver(t.Context(), q)
+		var bounce *types.BounceError
+		if !errors.As(err, &bounce) || len(bounce.Missing) != 1 || posts.Load() != 0 {
+			t.Fatalf("err=%v posts=%d", err, posts.Load())
+		}
+	})
+
+	t.Run("bounces non-urgent decision missing option consequences or long recommendation", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "b2",
+			Envelope:   types.Envelope{Question: "Approve?", Recommendation: strings.Repeat("x", 161)},
+			Judged: types.Judged{
+				Urgency: types.UrgencyAsync,
+				Options: []types.DecisionOption{
+					{Label: "Approve", Recommended: true},
+					{Label: "Reject"},
+				},
+			},
+		}
+		_, err := d.Deliver(t.Context(), q)
+		var bounce *types.BounceError
+		if !errors.As(err, &bounce) || len(bounce.Missing) != 2 || posts.Load() != 0 {
+			t.Fatalf("err=%v missing=%v posts=%d", err, bounce, posts.Load())
+		}
+	})
+
+	t.Run("delivers valid non-urgent decision with 2+ options, consequences, and <=160 rec", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "ok1",
+			Envelope:   types.Envelope{Question: "Approve?"},
+			Judged: types.Judged{
+				Urgency:      types.UrgencyAsync,
+				ReturnOption: "Not mine",
+				Options: []types.DecisionOption{
+					{Label: "Approve", Recommended: true, Consequence: "Publishes PR"},
+					{Label: "Keep in draft", Consequence: "Leaves PR untouched"},
+				},
+			},
+		}
+		got, err := d.Deliver(t.Context(), q)
+		if err != nil || got.Status != types.DeliveryDelivered || posts.Load() != 1 {
+			t.Fatalf("got=%+v err=%v posts=%d", got, err, posts.Load())
+		}
+	})
+
+	t.Run("delivers urgent decision flagged when structure is incomplete", func(t *testing.T) {
+		lastBody = nil
+		q := types.DeliverRequest{
+			DeliveryID: "u1",
+			Envelope:   types.Envelope{Question: "Outage fix?", P0: true},
+			Judged: types.Judged{
+				Urgency:        types.UrgencyBlocking,
+				ReturnOption:   "Not mine",
+				Recommendation: strings.Repeat("long ", 40),
+			},
+		}
+		got, err := d.Deliver(t.Context(), q)
+		if err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
+		body, _ := lastBody["body"].(string)
+		rec, _ := lastBody["recommendation"].(string)
+		if !strings.Contains(body, "[Flagged: delivered urgently") || len([]rune(rec)) > 160 {
+			t.Fatalf("expected flagged urgent body and <=160 rec, got body=%q rec_len=%d", body, len([]rune(rec)))
+		}
+	})
+
+	t.Run("bounces non-urgent decision when Not mine is one of only 2 options even without ReturnOption", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "b3",
+			Envelope: types.Envelope{
+				Question:       "Approve?",
+				Recommendation: "Proceed",
+				Evidence: map[string]any{
+					"options": []map[string]any{
+						{"label": "Proceed", "consequence": "Runs now", "recommended": true},
+						{"label": "Not mine", "consequence": "Returns ask"},
+					},
+				},
+			},
+			Judged: types.Judged{Urgency: types.UrgencyAsync},
+		}
+		_, err := d.Deliver(t.Context(), q)
+		var bounce *types.BounceError
+		if !errors.As(err, &bounce) || len(bounce.Missing) != 1 {
+			t.Fatalf("expected bounce when Not mine is counted out, got err=%v", err)
+		}
+	})
+
+	t.Run("skips gate on bounce-loop notifications and preserves unstructured_urgent even with 12 facts", func(t *testing.T) {
+		lastBody = nil
+		ev := map[string]any{}
+		for i := range 12 {
+			ev[fmt.Sprintf("k%02d", i)] = "v"
+		}
+		q := types.DeliverRequest{
+			DeliveryID: "u2",
+			Envelope:   types.Envelope{Question: "Outage?", P0: true, Evidence: ev},
+			Judged:     types.Judged{Urgency: types.UrgencyBlocking},
+		}
+		if got, err := d.Deliver(t.Context(), q); err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
+		facts, _ := lastBody["evidence"].([]any)
+		hasFlag := false
+		for _, raw := range facts {
+			if m, ok := raw.(map[string]any); ok && m["label"] == "unstructured_urgent" {
+				hasFlag = true
+			}
+		}
+		if !hasFlag || len(facts) != 12 {
+			t.Fatalf("expected unstructured_urgent in 12 facts, got %+v", facts)
+		}
+
+		loop := types.DeliverRequest{
+			DeliveryID:   "loop-alert",
+			Notification: true,
+			Envelope:     types.Envelope{Question: "Repeated bounce?"},
+			Judged:       types.Judged{Outcome: types.OutcomeBounce, Urgency: types.UrgencyAsync},
+		}
+		if got, err := d.Deliver(t.Context(), loop); err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatalf("expected bounce-loop alert to bypass gate, got=%+v err=%v", got, err)
+		}
+	})
 }

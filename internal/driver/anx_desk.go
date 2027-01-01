@@ -15,12 +15,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
 type Desk struct {
 	base, workspace, token, webhook, subject string
+	requireOptions                           bool
 	client                                   http.Client
 }
 
@@ -46,7 +48,8 @@ func newDesk(options map[string]any, timeout time.Duration) (*Desk, error) {
 	if token == "" {
 		return nil, fmt.Errorf("missing Desk bearer token in %s", env)
 	}
-	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), workspace: workspace, token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"),
+	reqOpts, _ := options["require_options"].(bool)
+	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), workspace: workspace, token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"), requireOptions: reqOpts,
 		client: http.Client{Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
@@ -150,6 +153,36 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 		return out, err
 	}
 	facts, overflow := deskEvidence(ev)
+	requireOptions := d.requireOptions
+	if v, ok := q.Options["require_options"].(bool); ok {
+		requireOptions = v
+	}
+	var flagNotice string
+	if requireOptions && !q.Notification && j.Outcome != types.OutcomeBounce {
+		if missing := validateStructuredDesk(q, choices, rec); len(missing) > 0 {
+			urgent := e.P0 || j.Urgency == types.UrgencyBlocking || e.EffectiveKind() != types.DefaultKind
+			if !urgent {
+				return out, &types.BounceError{Missing: missing}
+			}
+			summary := strings.Join(missing, "; ")
+			flagNotice = "[Flagged: delivered urgently with incomplete options/recommendation — " + summary + "]"
+			flagItem := evidenceItem{Label: "unstructured_urgent", Value: shortenRunes(summary, 512)}
+			if len(facts) >= 12 {
+				evicted := facts[len(facts)-1]
+				if overflow != "" {
+					overflow = evicted.Label + ": " + evicted.Value + "\n" + overflow
+				} else {
+					overflow = evicted.Label + ": " + evicted.Value
+				}
+				facts[len(facts)-1] = flagItem
+			} else {
+				facts = append(facts, flagItem)
+			}
+			if utf8.RuneCountInString(rec) > maxDeskRecommendation {
+				rec = shortenRunes(rec, maxDeskRecommendation)
+			}
+		}
+	}
 	details := cmp.Or(option(ev, "details"), option(ev, "body"))
 	supportsReplies, _ := ev["supports_replies"].(bool)
 	links := evidenceValues[reviewLink](ev, "review_links")
@@ -161,7 +194,7 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	}
 	ask := map[string]any{
 		"idempotency_key": q.DeliveryID, "title": cmp.Or(j.Topic, e.Question, q.Notice),
-		"body":        strings.TrimSpace(strings.Join([]string{q.Notice, details, overflow}, "\n")),
+		"body":        strings.TrimSpace(strings.Join([]string{flagNotice, q.Notice, details, overflow}, "\n")),
 		"subject_ref": cmp.Or(e.SubjectRef, option(ev, "subject_ref"), externalKey(e), d.subject),
 		"situation":   cmp.Or(option(ev, "situation"), e.Question), "impact": option(ev, "impact"),
 		"approval": e.Kind == "human_gate" || e.Kind == "ui_approval", "recommendation": rec,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,10 +24,15 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 		if err := e.db.StartRouting(ctx, item.ID); err != nil {
 			return err
 		}
+		item.State = types.StateRouting
+	}
+	prefix := item.ID + ":delivery:"
+	if condition != "" {
+		prefix = item.ID + ":" + condition + ":delivery:"
 	}
 	rejected := false
 	for i, channel := range chain {
-		id := item.ID + ":delivery:" + strconv.Itoa(i)
+		id := prefix + strconv.Itoa(i)
 		d, err := e.db.GetDelivery(ctx, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -57,7 +63,7 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			// A rejected suffix is permanently unavailable for this packet.
 			next := i + 1
 			for ; next < len(chain); next++ {
-				later, err := e.db.GetDelivery(ctx, item.ID+":delivery:"+strconv.Itoa(next))
+				later, err := e.db.GetDelivery(ctx, prefix+strconv.Itoa(next))
 				if errors.Is(err, store.ErrNotFound) {
 					break
 				}
@@ -78,6 +84,12 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			continue
 		}
 		status, err := e.attemptDelivery(ctx, item, d, condition)
+		var bounce *types.BounceError
+		if errors.As(err, &bounce) {
+			d.Attempts++
+			d.NextRetryAt = nil
+			return e.bounceDelivery(ctx, item, d, bounce.Missing)
+		}
 		if err == nil && status == types.DeliveryRejected {
 			rejected = true
 			continue
@@ -249,6 +261,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		DeliverRequest: types.DeliverRequest{
 			DeliveryID: d.DeliveryID, EscalationID: item.ID, Envelope: item.Envelope,
 			Judged: *item.Judged, Options: channel.Options, AnswerToken: token, SupersedesHandle: supersedes,
+			Notification: condition != "",
 		},
 		AlertCondition: condition,
 	})
@@ -258,9 +271,13 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		// Keep the durable pending row for Find on the next startup.
 		return "", ctx.Err()
 	}
+	var bounce *types.BounceError
 	switch {
 	case err == nil && result.Status == types.DeliverySettled:
 		d.Status = types.DeliverySettled
+	case errors.As(err, &bounce) && condition == "":
+		// Commit the rejected delivery, bounce judgment, and close atomically in bounceDelivery.
+		return types.DeliveryRejected, bounce
 	case errors.Is(err, types.ErrUncertain) || (!errors.Is(err, types.ErrTransient) && errors.Is(ctxErr, context.DeadlineExceeded)):
 		// Keep pending until Find succeeds so the same token remains valid.
 		// Explicit ErrTransient (such as a read-only OpenCount timeout) cannot
@@ -300,6 +317,31 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		return d.Status, e.recordDelivered(ctx, d)
 	}
 	return d.Status, e.db.RecordDelivery(ctx, d)
+}
+
+func (e *Engine) bounceDelivery(ctx context.Context, item types.Escalation, d types.Delivery, missing []string) error {
+	judged := types.Judged{Outcome: types.OutcomeBounce, Source: types.SourceRules}
+	if item.Judged != nil {
+		judged = *item.Judged
+	}
+	judged.Outcome = types.OutcomeBounce
+	judged.Guard = "desk_structured_options"
+	for _, m := range missing {
+		m = strings.TrimSpace(m)
+		if m != "" && !slices.ContainsFunc(judged.Missing, func(old string) bool { return strings.EqualFold(old, m) }) {
+			judged.Missing = append(judged.Missing, m)
+		}
+	}
+	judged.Decision = "Returned for structured options: " + strings.Join(judged.Missing, "; ")
+	bounced, transition, err := e.db.CompleteDeliveryBounce(ctx, d, judged)
+	if err != nil {
+		return err
+	}
+	if bounced {
+		e.tryWithdraw(ctx, transition.Withdraw, cmp.Or(judged.Decision, string(types.ClosedBounced)))
+		return nil
+	}
+	return e.route(ctx, transition.Escalation, e.opts.Config.Alerts.Chain, "bounce_loop")
 }
 
 // recordDelivered records a delivery that reached the human and starts the

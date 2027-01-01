@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -29,6 +30,16 @@ var (
 	// a timeout. The caller should reconcile it with Find before retrying.
 	ErrUncertain = errors.New("uncertain driver result")
 )
+
+// BounceError is returned by a channel driver when a non-urgent decision fails
+// structural delivery requirements and should be returned to the asker.
+type BounceError struct {
+	Missing []string
+}
+
+func (e *BounceError) Error() string {
+	return "decision missing required fields: " + strings.Join(e.Missing, "; ")
+}
 
 // DeliverRequest contains the packet and delivery identity given to a driver.
 type DeliverRequest struct {
