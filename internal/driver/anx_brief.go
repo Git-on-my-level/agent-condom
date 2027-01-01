@@ -23,6 +23,10 @@ func (o deskOption) matches(s string) bool {
 	return s != "" && (s == o.ID || s == o.Label || s == o.Value)
 }
 
+func isPlaceholderDefault(v string) bool {
+	return strings.EqualFold(strings.TrimSpace(v), "hold pending answer")
+}
+
 func deskOptions(q types.DeliverRequest) ([]deskOption, string, error) {
 	e := q.Envelope
 	rec := strings.TrimSpace(cmp.Or(e.Recommendation, option(e.Evidence, "recommendation")))
@@ -43,10 +47,40 @@ func deskOptions(q types.DeliverRequest) ([]deskOption, string, error) {
 				rec = cmp.Or(o.Label, o.Value, o.ID)
 			}
 		}
-	} else {
-		for _, v := range evidenceValues[string](e.Evidence, "alternatives") {
+	} else if alts := evidenceValues[string](e.Evidence, "alternatives"); len(alts) > 0 {
+		for _, v := range alts {
 			add(v)
 		}
+		if !isPlaceholderDefault(e.Default) {
+			add(e.Default)
+		}
+	} else if len(q.Judged.Options) > 0 {
+		for _, o := range q.Judged.Options {
+			label := strings.TrimSpace(o.Label)
+			if label == "" || isPlaceholderDefault(label) {
+				continue
+			}
+			val := cmp.Or(strings.TrimSpace(o.Value), label)
+			if slices.ContainsFunc(choices, func(c deskOption) bool { return c.matches(label) || c.matches(val) }) {
+				continue
+			}
+			id := strings.TrimSpace(o.ID)
+			if id != "" && slices.ContainsFunc(choices, func(c deskOption) bool { return c.ID == id }) {
+				id = ""
+			}
+			choices = append(choices, deskOption{
+				ID:            id,
+				Label:         label,
+				Value:         val,
+				Recommended:   o.Recommended,
+				Consequence:   strings.TrimSpace(o.Consequence),
+				Reversibility: strings.TrimSpace(o.Reversibility),
+			})
+			if o.Recommended && rec == "" {
+				rec = cmp.Or(label, val, id)
+			}
+		}
+	} else if !isPlaceholderDefault(e.Default) {
 		add(e.Default)
 	}
 	if !q.Notification {

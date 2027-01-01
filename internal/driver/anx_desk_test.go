@@ -508,3 +508,77 @@ func TestDeskConversation(t *testing.T) {
 		t.Fatal(a, b, c)
 	}
 }
+
+func TestDeskOptionsFromJudgeAndNoPlaceholderDefault(t *testing.T) {
+	t.Run("judge options populate Desk choices and skip placeholder default", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "d1",
+			Envelope: types.Envelope{
+				Question: "Approve the redesigned reminder?",
+				Default:  "Hold pending answer",
+			},
+			Judged: types.Judged{
+				ReturnOption:   "Not mine",
+				Recommendation: "Long prose paragraph explaining the tradeoffs in detail.",
+				Options: []types.DecisionOption{
+					{Label: "Approve redesign", Recommended: true, Consequence: "Publishes draft PR #29737"},
+					{Label: "Keep in draft", Consequence: "Retains current reminder"},
+				},
+			},
+		}
+		choices, rec, err := deskOptions(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec != "Approve redesign" {
+			t.Fatalf("rec = %q, want %q", rec, "Approve redesign")
+		}
+		want := []deskOption{
+			{Label: "Approve redesign", Value: "Approve redesign", Recommended: true, Consequence: "Publishes draft PR #29737"},
+			{Label: "Keep in draft", Value: "Keep in draft", Consequence: "Retains current reminder"},
+			{Label: "Not mine", Value: "Not mine"},
+		}
+		if !reflect.DeepEqual(choices, want) {
+			t.Fatalf("choices = %+v, want %+v", choices, want)
+		}
+	})
+
+	t.Run("explicit evidence options override judge options", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "d2",
+			Envelope: types.Envelope{
+				Question: "Pick A or B?",
+				Default:  "Hold pending answer",
+				Evidence: map[string]any{
+					"options": []map[string]any{{"id": "opt_a", "label": "Option A", "value": "option_a", "recommended": true}},
+				},
+			},
+			Judged: types.Judged{
+				Options: []types.DecisionOption{{Label: "Judge option"}},
+			},
+		}
+		choices, rec, err := deskOptions(q)
+		if err != nil || rec != "Option A" || len(choices) != 1 || choices[0].Label != "Option A" {
+			t.Fatalf("choices = %+v rec = %q err = %v", choices, rec, err)
+		}
+	})
+
+	t.Run("placeholder default is omitted when no options exist", func(t *testing.T) {
+		q := types.DeliverRequest{
+			DeliveryID: "d3",
+			Envelope: types.Envelope{
+				Question: "Open question?",
+				Default:  "Hold pending answer",
+			},
+			Judged: types.Judged{ReturnOption: "Not mine"},
+		}
+		choices, _, err := deskOptions(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []deskOption{{Label: "Not mine", Value: "Not mine"}}
+		if !reflect.DeepEqual(choices, want) {
+			t.Fatalf("choices = %+v, want %+v", choices, want)
+		}
+	})
+}

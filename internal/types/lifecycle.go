@@ -41,45 +41,73 @@ type ClassRemoval struct {
 	Evidence string `json:"evidence"`
 }
 
+// DecisionOption is one clickable choice proposed by the judge for an escalation.
+type DecisionOption struct {
+	ID            string `json:"id,omitempty"`
+	Label         string `json:"label"`
+	Value         string `json:"value,omitempty"`
+	Recommended   bool   `json:"recommended,omitempty"`
+	Consequence   string `json:"consequence,omitempty"`
+	Reversibility string `json:"reversibility,omitempty"`
+}
+
+// UnmarshalJSON accepts either a structured option object or a bare string label.
+func (o *DecisionOption) UnmarshalJSON(data []byte) error {
+	var label string
+	if err := json.Unmarshal(data, &label); err == nil {
+		*o = DecisionOption{Label: label}
+		return nil
+	}
+	type wire DecisionOption
+	var w wire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*o = DecisionOption(w)
+	return nil
+}
+
 // JudgeOutput is the decision object emitted by an external judge before the
 // guard matrix applies. Preserve the original JSON separately for replay.
 type JudgeOutput struct {
-	DuplicateOf    string         `json:"duplicate_of,omitempty"`
-	Outcome        Outcome        `json:"outcome"`
-	Classes        []string       `json:"classes,omitempty"`
-	ClassesRemoved []ClassRemoval `json:"classes_removed,omitempty"`
-	Missing        []string       `json:"missing,omitempty"`
-	Decision       string         `json:"decision,omitempty"`
-	Recommendation string         `json:"recommendation,omitempty"`
-	Reasoning      string         `json:"reasoning,omitempty"`
-	Topic          string         `json:"topic,omitempty"`
-	BlockingNow    bool           `json:"blocking_now,omitempty"`
-	PrecedentIDs   []string       `json:"precedent_ids,omitempty"`
+	DuplicateOf    string           `json:"duplicate_of,omitempty"`
+	Outcome        Outcome          `json:"outcome"`
+	Classes        []string         `json:"classes,omitempty"`
+	ClassesRemoved []ClassRemoval   `json:"classes_removed,omitempty"`
+	Missing        []string         `json:"missing,omitempty"`
+	Decision       string           `json:"decision,omitempty"`
+	Recommendation string           `json:"recommendation,omitempty"`
+	Options        []DecisionOption `json:"options,omitempty"`
+	Reasoning      string           `json:"reasoning,omitempty"`
+	Topic          string           `json:"topic,omitempty"`
+	BlockingNow    bool             `json:"blocking_now,omitempty"`
+	PrecedentIDs   []string         `json:"precedent_ids,omitempty"`
 }
 
 // Judged preserves the guarded decision alongside the raw judge attempt so
 // replay can recompute the guarded decision.
 type Judged struct {
-	ReturnOption    string          `json:"return_option,omitempty"`
-	DuplicateOf     string          `json:"duplicate_of,omitempty"`
-	Route           string          `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
-	EvaluatedAt     *time.Time      `json:"evaluated_at,omitempty"`
-	Outcome         Outcome         `json:"outcome"`
-	Urgency         Urgency         `json:"urgency"`
-	Classes         []string        `json:"classes,omitempty"`
-	ClassesRemoved  []string        `json:"classes_removed,omitempty"`
-	Missing         []string        `json:"missing,omitempty"`
-	Decision        string          `json:"decision,omitempty"`
-	Recommendation  string          `json:"recommendation,omitempty"`
-	Reasoning       string          `json:"reasoning,omitempty"`
-	Topic           string          `json:"topic,omitempty"`
-	Guard           string          `json:"guard,omitempty"`
-	Source          JudgeSource     `json:"source"`
-	JudgeIndex      *int            `json:"judge_index,omitempty"` // Zero-based. Nil when no attempt applies.
-	JudgeOutcome    Outcome         `json:"judge_outcome,omitempty"`
-	JudgeError      string          `json:"judge_error,omitempty"`
-	JudgeRaw        json.RawMessage `json:"judge_raw,omitempty"`
-	PrecedentsCited []string        `json:"precedents_cited,omitempty"`
+	ReturnOption    string           `json:"return_option,omitempty"`
+	DuplicateOf     string           `json:"duplicate_of,omitempty"`
+	Route           string           `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
+	EvaluatedAt     *time.Time       `json:"evaluated_at,omitempty"`
+	Outcome         Outcome          `json:"outcome"`
+	Urgency         Urgency          `json:"urgency"`
+	Classes         []string         `json:"classes,omitempty"`
+	ClassesRemoved  []string         `json:"classes_removed,omitempty"`
+	Missing         []string         `json:"missing,omitempty"`
+	Decision        string           `json:"decision,omitempty"`
+	Recommendation  string           `json:"recommendation,omitempty"`
+	Options         []DecisionOption `json:"options,omitempty"`
+	Reasoning       string           `json:"reasoning,omitempty"`
+	Topic           string           `json:"topic,omitempty"`
+	Guard           string           `json:"guard,omitempty"`
+	Source          JudgeSource      `json:"source"`
+	JudgeIndex      *int             `json:"judge_index,omitempty"` // Zero-based. Nil when no attempt applies.
+	JudgeOutcome    Outcome          `json:"judge_outcome,omitempty"`
+	JudgeError      string           `json:"judge_error,omitempty"`
+	JudgeRaw        json.RawMessage  `json:"judge_raw,omitempty"`
+	PrecedentsCited []string         `json:"precedents_cited,omitempty"`
 }
 
 // Override describes a guard that changed a valid judge outcome.

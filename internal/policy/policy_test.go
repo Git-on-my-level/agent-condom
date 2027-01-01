@@ -229,3 +229,37 @@ func TestMinimalAndPolicyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeJudgeOptions(t *testing.T) {
+	p := load(t, config.ProjectConfig{Extends: "builtin:swe-ops"})
+	e := types.Envelope{Question: "Approve the trial screen redesign?"}
+	raw := &types.JudgeOutput{
+		Outcome:   types.OutcomeEscalate,
+		Reasoning: "User-visible change.",
+		Options: []types.DecisionOption{
+			{Label: "  "},
+			{Label: "Hold pending answer"},
+			{ID: "dup", Label: "Approve\nredesign", Recommended: true, Consequence: "Publishes PR"},
+			{ID: "dup", Label: "Approve redesign"},
+			{ID: "dup", Label: "Keep in draft", Recommended: true, Consequence: "No change"},
+		},
+	}
+	j := policy.Normalize(e, raw, policy.Analyze(e, p, now), types.OutcomeEscalate, false)
+	if len(j.Options) != 2 {
+		t.Fatalf("expected 2 normalized options, got %+v", j.Options)
+	}
+	if j.Options[0].Label != "Approve redesign" || j.Options[0].Value != "Approve redesign" || j.Options[0].ID != "dup" || !j.Options[0].Recommended || j.Options[0].Consequence != "Publishes PR" {
+		t.Fatalf("unexpected first option: %+v", j.Options[0])
+	}
+	if j.Options[1].Label != "Keep in draft" || j.Options[1].ID != "" || j.Options[1].Recommended {
+		t.Fatalf("unexpected second option: %+v", j.Options[1])
+	}
+	auto := policy.Normalize(e, &types.JudgeOutput{
+		Outcome:  types.OutcomeAutoAnswer,
+		Decision: "Proceed",
+		Options:  []types.DecisionOption{{Label: "Approve"}},
+	}, policy.Analyze(e, p, now), types.OutcomeEscalate, false)
+	if len(auto.Options) != 0 {
+		t.Fatalf("auto_answer should not carry options: %+v", auto.Options)
+	}
+}

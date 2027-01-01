@@ -41,6 +41,9 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 		j.Missing = mergeMissing(nil, raw.Missing)
 		j.Decision = shorten(strings.TrimSpace(raw.Decision), 1500)
 		j.Recommendation = shorten(strings.TrimSpace(raw.Recommendation), 600)
+		if raw.Outcome == types.OutcomeEscalate || raw.Outcome == types.OutcomeChore {
+			j.Options = normalizeOptions(raw.Options)
+		}
 		j.Reasoning = shorten(strings.TrimSpace(raw.Reasoning), 900)
 		j.Topic = shorten(strings.Join(strings.Fields(raw.Topic), " "), 60)
 		var classes, removed []string
@@ -129,6 +132,55 @@ func defaultTopic(e types.Envelope) string {
 		return "Decision"
 	}
 	return shorten(strings.Join(words, " "), 60)
+}
+
+func normalizeOptions(raw []types.DecisionOption) []types.DecisionOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []types.DecisionOption
+	seenLabels := map[string]bool{}
+	seenIDs := map[string]bool{}
+	hasRecommended := false
+	for _, item := range raw {
+		label := shorten(strings.Join(strings.Fields(item.Label), " "), 100)
+		if label == "" || strings.EqualFold(label, "hold pending answer") {
+			continue
+		}
+		val := shorten(strings.Join(strings.Fields(item.Value), " "), 120)
+		if val == "" {
+			val = label
+		}
+		lk, vk := strings.ToLower(label), strings.ToLower(val)
+		if seenLabels[lk] || seenLabels[vk] {
+			continue
+		}
+		seenLabels[lk], seenLabels[vk] = true, true
+		id := shorten(strings.TrimSpace(item.ID), 40)
+		if id != "" {
+			if seenIDs[strings.ToLower(id)] {
+				id = ""
+			} else {
+				seenIDs[strings.ToLower(id)] = true
+			}
+		}
+		recommended := item.Recommended && !hasRecommended
+		if recommended {
+			hasRecommended = true
+		}
+		out = append(out, types.DecisionOption{
+			ID:            id,
+			Label:         label,
+			Value:         val,
+			Recommended:   recommended,
+			Consequence:   shorten(strings.Join(strings.Fields(item.Consequence), " "), 240),
+			Reversibility: shorten(strings.Join(strings.Fields(item.Reversibility), " "), 40),
+		})
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
 }
 
 func shorten(value string, limit int) string {
