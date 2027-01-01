@@ -79,6 +79,18 @@ func TestExtractDecisionEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("parses judge options as objects or bare strings", func(t *testing.T) {
+		out := `{"outcome":"escalate","reasoning":"needs call","options":[{"label":"Approve redesign","recommended":true,"consequence":"Publishes PR"},{"label":"Keep in draft"},"Request changes"]}`
+		got, _, err := ExtractDecision(out)
+		if err != nil || got.Outcome != types.OutcomeEscalate || len(got.Options) != 3 {
+			t.Fatalf("ExtractDecision = %+v, %v", got, err)
+		}
+		if got.Options[0].Label != "Approve redesign" || !got.Options[0].Recommended || got.Options[0].Consequence != "Publishes PR" ||
+			got.Options[1].Label != "Keep in draft" || got.Options[2].Label != "Request changes" {
+			t.Fatalf("unexpected options: %+v", got.Options)
+		}
+	})
+
 	t.Run("ValidatePrompt rejects bad template syntax", func(t *testing.T) {
 		if err := ValidatePrompt("{{.Envelope.Question"); err == nil || !strings.Contains(err.Error(), "parse judge prompt") {
 			t.Fatalf("ValidatePrompt = %v", err)

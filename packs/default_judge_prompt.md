@@ -50,7 +50,9 @@ and never bounce for evidence (a screenshot, a negative test, a policy) that
 does not change the decision. Never bounce a routine non-reserved request.
 
 For a complete request in an enabled reserved class, choose `escalate` and
-give a concrete one-tap recommendation the approver can accept. Set
+give a concrete one-tap recommendation the approver can accept, plus 2–4
+concise clickable choices in `options` (`{"label":"","recommended":false,"consequence":""}`,
+at most one recommended, no placeholder options like "Hold pending answer"). Set
 `blocking_now` only when an answer is needed now to unblock work or prevent
 imminent harm.
 
@@ -66,4 +68,4 @@ Return one JSON object with an outcome of "auto_answer", "bounce", or "escalate"
 Use these keys where applicable:
 
 {"outcome":"auto_answer","classes":[],"classes_removed":[{"class":"","evidence":""}],"missing":[],
- "decision":"","recommendation":"","reasoning":"","topic":"","blocking_now":false,"precedent_ids":[]}
+ "decision":"","recommendation":"","options":[],"reasoning":"","topic":"","blocking_now":false,"precedent_ids":[]}
