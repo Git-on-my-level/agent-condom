@@ -63,7 +63,7 @@ func TestDeskFollowUpAndDecisionAcrossRestart(t *testing.T) {
 				if after != "42" {
 					t.Error(after)
 				}
-				io.WriteString(w, `{"events":[{"workspace_id":"ws","ask_id":"a","thread_id":"t","delivery_id":"event2","kind":"decide","seq":47,"version":4,"answer":{"response_text":"hold","option_id":"b","comment":"Later","proposal_revision":1,"assurance":3,"human":"h"}}],"next_cursor":47}`)
+				io.WriteString(w, `{"events":[{"workspace_id":"ws","ask_id":"a","thread_id":"t","delivery_id":"event2","kind":"decide","seq":47,"version":4,"answer":{"response_text":"hold","option_id":"b","comment":"Later","item_verdicts":{"a":"approve"},"proposal_revision":1,"assurance":3,"human":"h"}}],"next_cursor":47}`)
 			}
 		case "/v2/ws/asks/t/reply":
 			var body map[string]any
@@ -104,7 +104,7 @@ func TestDeskFollowUpAndDecisionAcrossRestart(t *testing.T) {
 	}
 	tick(t, f)
 	closed := assertClosed(t, f, item.ID, types.ClosedResolved)
-	if closed.Choice != "hold" || closed.Text != "hold" || closed.Desk.OptionID != "b" || closed.Desk.Comment != "Later" {
+	if closed.Choice != "hold" || closed.Text != "hold" || closed.Desk.OptionID != "b" || closed.Desk.Comment != "Later" || string(closed.Desk.ItemVerdicts) != `{"a":"approve"}` {
 		t.Fatal(closed)
 	}
 	if err := f.engine.Reply(ctx, item.ID, "Because", 2); err == nil {

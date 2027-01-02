@@ -73,5 +73,9 @@ func Analyze(e types.Envelope, p Policy, now time.Time) Analysis {
 }
 
 func envelopeText(e types.Envelope) string {
-	return strings.Join([]string{e.Question, e.Default, e.Recommendation}, " ")
+	parts := []string{e.Question, e.Default, e.Recommendation}
+	for _, item := range e.Items {
+		parts = append(parts, item.Label, item.Detail, item.Consequence)
+	}
+	return strings.Join(parts, " ")
 }

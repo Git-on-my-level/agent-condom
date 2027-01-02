@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -20,12 +21,17 @@ func deskResult(a *types.DeskAnswer, follow *types.DeskFollowUp, version, revisi
 		p.PendingFollowUp = follow
 		return p, nil
 	}
-	if a.Assurance < 1 || a.Assurance > 3 || strings.TrimSpace(cmp.Or(a.Text, a.Value, a.OptionID)) == "" {
+	if a.Assurance < 1 || a.Assurance > 3 || strings.TrimSpace(cmp.Or(a.Text, a.Value, a.OptionID)) == "" && !hasVerdicts(a) {
 		return p, types.ErrTransient
 	}
 	p.State = types.PollAnswered
 	p.Choice = cmp.Or(a.Value, a.Text, a.OptionID)
 	p.Text = a.Text
+	if strings.TrimSpace(p.Choice) == "" {
+		// A checklist can be answered by its verdicts alone. Callers that read
+		// only the text still need the answer.
+		p.Text = "Item verdicts: " + string(a.ItemVerdicts)
+	}
 	p.By = cmp.Or(a.Human, a.Witness, a.Relayer)
 	if a.ProposalRevision == 0 && revision != 0 {
 		answer := *a
@@ -34,6 +40,14 @@ func deskResult(a *types.DeskAnswer, follow *types.DeskFollowUp, version, revisi
 	}
 	p.Desk = a
 	return p, nil
+}
+
+func hasVerdicts(a *types.DeskAnswer) bool {
+	switch string(bytes.TrimSpace(a.ItemVerdicts)) {
+	case "", "null", "[]", "{}":
+		return false
+	}
+	return true
 }
 
 // Always include after, including zero. Omitting it skips existing events.

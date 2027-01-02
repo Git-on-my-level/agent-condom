@@ -306,7 +306,16 @@ Put structured choices in `evidence.options`. Each accepts `id`, `label`,
 matching an option's ID, label or value marks it recommended. Without
 `options`, the driver uses `alternatives` (strings) and the envelope default.
 With `require_options = true`, nonurgent decisions need two options with
-consequences. Hands-on work that no agent can run is exempt.
+consequences, or a checklist of two or more `items`. Hands-on work that no agent
+can run is exempt.
+
+`dashboard_links`, `visuals` and `items` go to Desk unchanged. An attachment with
+an `id` is referenced. One with a `path` is first sent to
+`POST /v2/{workspace_id}/attachments` as the raw image with its `image/*` content
+type and an `Idempotency-Key`; the reply must be JSON with an `id`. A missing,
+oversized or refused image rejects the delivery and the route moves to its next
+channel. The daemon log names the file. Alerts never carry these fields.
+
 The envelope deadline sets Desk expiry. `evidence.if_no_answer` falls back to
 `evidence.proposed_default`, then the envelope default. Expiry grants no
 approval. Typed answers keep the human comment separate in `closed.desk`.

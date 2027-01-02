@@ -179,15 +179,17 @@ type DeskEvent struct {
 }
 
 type DeskAnswer struct {
-	OptionID         string    `json:"option_id,omitempty"`
-	Value            string    `json:"value,omitempty"`
-	Comment          string    `json:"comment,omitempty"`
-	ProposalRevision int64     `json:"proposal_revision,omitempty"`
-	Text             string    `json:"response_text"`
-	Assurance        int       `json:"assurance"`
-	Evidence         string    `json:"evidence"`
-	Relayer          string    `json:"relayer"`
-	Witness          string    `json:"witness"`
-	Human            string    `json:"human"`
-	CreatedAt        time.Time `json:"created_at"`
+	OptionID         string `json:"option_id,omitempty"`
+	Value            string `json:"value,omitempty"`
+	Comment          string `json:"comment,omitempty"`
+	ProposalRevision int64  `json:"proposal_revision,omitempty"`
+	Text             string `json:"response_text"`
+	Assurance        int    `json:"assurance"`
+	Evidence         string `json:"evidence"`
+	Relayer          string `json:"relayer"`
+	Witness          string `json:"witness"`
+	Human            string `json:"human"`
+	// ItemVerdicts holds the per-item answers to a checklist ask, as Desk sent them.
+	ItemVerdicts json.RawMessage `json:"item_verdicts,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
 }
