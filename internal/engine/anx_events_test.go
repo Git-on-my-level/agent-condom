@@ -448,8 +448,6 @@ func TestDeskPendingEventDefersPageButAllowsSnapshot(t *testing.T) {
 	}
 	hole.Store(&d.DeliveryID)
 	tick(t, f)
-	f.clock.Advance(90 * time.Second)
-	tick(t, f)
 	cursor, err := f.db.GetKV(ctx, "desk-cursor:operator")
 	if err != nil || cursor != "4" || events.Load() != 1 {
 		t.Fatalf("cursor=%q events=%d err=%v", cursor, events.Load(), err)
@@ -457,9 +455,10 @@ func TestDeskPendingEventDefersPageButAllowsSnapshot(t *testing.T) {
 	if got := assertClosed(t, f, live.ID, types.ClosedResolved); got.Text != "Snapshot" {
 		t.Fatal(got)
 	}
-	f.clock.Advance(31 * time.Second)
+	// One pending delivery must not pause the entire channel for 60s: the next tick polls immediately.
+	f.clock.Advance(time.Second)
 	tick(t, f)
 	if events.Load() != 2 {
-		t.Fatalf("events after retry=%d", events.Load())
+		t.Fatalf("events on next tick=%d, want 2", events.Load())
 	}
 }
