@@ -140,9 +140,16 @@ func (c *Client) request(ctx context.Context, node, method, path string, input, 
 				if failure.Error == "rejected" {
 					return fmt.Errorf("%w: %w", types.ErrPermanent, types.ErrRejected)
 				}
+				if failure.Error == "invalid_answer" || failure.Error == "permanent" {
+					return fmt.Errorf("%w: %s", types.ErrPermanent, failure.Error)
+				}
 			}
 		}
-		return &responseError{status: resp.StatusCode}
+		status := &responseError{status: resp.StatusCode}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %w", types.ErrPermanent, status)
+		}
+		return status
 	}
 	return decodeJSON(io.LimitReader(resp.Body, 16<<20), output)
 }
@@ -243,7 +250,7 @@ func (d *HTTPPeerDriver) call(ctx context.Context, verb string, req, out any) er
 	var status *responseError
 	if errors.As(err, &status) {
 		switch status.status {
-		case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 			return fmt.Errorf("%w: %w", types.ErrPermanent, err)
 		case http.StatusGatewayTimeout:
 			if readOnly {

@@ -43,6 +43,7 @@ func (e *BounceError) Error() string {
 
 // DeliverRequest contains the packet and delivery identity given to a driver.
 type DeliverRequest struct {
+	CheckDuplicate   bool           `json:"check_duplicate,omitempty"`
 	DeliveryID       string         `json:"delivery_id"`
 	EscalationID     string         `json:"escalation_id"`
 	Envelope         Envelope       `json:"envelope"`

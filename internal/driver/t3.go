@@ -261,7 +261,21 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 	if err != nil {
 		return types.DeliverResponse{}, err
 	}
-	thread := selectThread(threads, packetFields(req))
+	data := packetFields(req)
+	thread := selectThread(threads, data)
+	if req.CheckDuplicate && !req.Notification {
+		key := data.Key
+		if key == "" {
+			key = option(req.Options, "subject_key")
+		}
+		found, err := d.findMarker(ctx, req.Options, threads, req.DeliveryID, key, data.SubjectURL, thread.ID, false)
+		if err != nil {
+			return types.DeliverResponse{}, err
+		}
+		if found.ID != "" {
+			return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: found.ID, URL: found.Link}, nil
+		}
+	}
 	now := d.clock.Now()
 	cutoff := now.Add(-24 * time.Hour)
 	ledger := d.activeLedger(req.Options)
@@ -407,27 +421,56 @@ func (d *T3Driver) Find(ctx context.Context, req types.FindRequest) (types.FindR
 	if err != nil {
 		return types.FindResponse{}, err
 	}
-	// Check likely subject threads first. A subject match alone cannot prove
-	// this particular packet was sent to a reused thread.
-	key := option(options, "subject_key")
+	found, err := d.findMarker(ctx, options, threads, req.DeliveryID, option(options, "subject_key"), option(options, "subject_url"), "", true)
+	if err != nil || found.ID == "" {
+		return types.FindResponse{}, err
+	}
+	return types.FindResponse{Handle: &found.ID}, nil
+}
+
+func (d *T3Driver) scanThread(ctx context.Context, options map[string]any, id, deliveryID string) (found, provenAbsent bool, err error) {
+	const window = 100
+	var detail t3Detail
+	if err := d.call(ctx, options, nil, []string{"show", "--json", "--messages", strconv.Itoa(window), "--", id}, &detail); err != nil {
+		return false, false, err
+	}
+	for _, message := range detail.Messages {
+		if message.Role == "user" && hasMarker(message.Text, deliveryID) {
+			return true, false, nil
+		}
+	}
+	return false, len(detail.Messages) < window, nil
+}
+
+// Find also searches unrelated threads for a positive match. Only a truncated
+// candidate window prevents delivery, and a later exact match takes priority.
+func (d *T3Driver) findMarker(ctx context.Context, options map[string]any, threads []t3Thread, deliveryID, key, url, selected string, searchAll bool) (t3Thread, error) {
+	unproven := false
 	for _, prioritized := range []bool{true, false} {
+		if !prioritized && !searchAll {
+			break
+		}
 		for _, thread := range threads {
-			subject := key != "" && strings.Contains(thread.Title, "("+key+")")
-			if subject != prioritized || thread.ID == "" {
+			candidate := thread.ID == selected || thread.owns(url) || key != "" && strings.Contains(thread.Title, "("+key+")")
+			if thread.ID == "" || candidate != prioritized {
 				continue
 			}
-			var detail t3Detail
-			if err := d.call(ctx, options, nil, []string{"show", "--json", "--messages", "100", "--", thread.ID}, &detail); err != nil {
-				return types.FindResponse{}, err
+			found, absent, err := d.scanThread(ctx, options, thread.ID, deliveryID)
+			if err != nil {
+				return t3Thread{}, err
 			}
-			for _, message := range detail.Messages {
-				if message.Role == "user" && hasMarker(message.Text, req.DeliveryID) {
-					return types.FindResponse{Handle: &thread.ID}, nil
-				}
+			if found {
+				return thread, nil
+			}
+			if candidate && !absent {
+				unproven = true
 			}
 		}
 	}
-	return types.FindResponse{}, nil
+	if unproven {
+		return t3Thread{}, fmt.Errorf("%w: t3 show window did not prove absence of %s", types.ErrUncertain, deliveryID)
+	}
+	return t3Thread{}, nil
 }
 
 func (d *T3Driver) Withdraw(ctx context.Context, req types.WithdrawRequest) error {

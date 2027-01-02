@@ -175,3 +175,48 @@ func TestReportEmptyAutoAnswersSerializesAsEmptyArray(t *testing.T) {
 		t.Fatalf("empty Report JSON = %s, want empty array for auto_answers", raw)
 	}
 }
+
+func TestRecordDeliveryExtend(t *testing.T) {
+	ctx := t.Context()
+	clock := types.NewFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	db, err := store.Open(ctx, store.Options{Node: "node", DataDir: t.TempDir(), Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Intake grants 24 hours past the deadline, subject to the minimum TTL.
+	deadline := clock.Now().Add(-24*time.Hour + 10*time.Minute)
+	for _, key := range []string{"extended", "ordinary"} {
+		res, err := db.CreateOrGetEscalationTTL(ctx, types.Envelope{IdempotencyKey: key, Project: "default", Question: "Proceed?", Deadline: &deadline}, "live", 10*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := types.Delivery{DeliveryID: key + ":d", EscalationID: res.Escalation.ID, Channel: "operator"}
+		if _, err := db.BeginDelivery(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		d.Status, d.Handle, d.Attempts = types.DeliveryDelivered, key, 1
+		want := clock.Now().Add(10 * time.Minute)
+		if key == "extended" {
+			want = clock.Now().Add(24 * time.Hour)
+			err = db.RecordDeliveryExtend(ctx, d, want)
+		} else {
+			err = db.RecordDelivery(ctx, d)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := db.GetEscalation(ctx, d.EscalationID)
+		if err != nil || item.State != types.StateDelivered {
+			t.Fatal(item, err)
+		}
+		expires, err := db.ExpiresAt(ctx, d.EscalationID)
+		if err != nil || !expires.Equal(want) {
+			t.Fatal(expires, want, err)
+		}
+		got, err := db.GetDelivery(ctx, d.DeliveryID)
+		if err != nil || got.Status != types.DeliveryDelivered {
+			t.Fatal(got, err)
+		}
+	}
+}

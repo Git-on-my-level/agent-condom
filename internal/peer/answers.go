@@ -107,6 +107,19 @@ func (a *AnswerRelay) forward(ctx context.Context, deliveryID string) (string, e
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		if errors.Is(err, types.ErrPermanent) || errors.Is(err, types.ErrRejected) {
+			if err := a.outbox.OpenAlert(ctx, types.AlertRecord{
+				ID: "answer_rejected:" + deliveryID, Condition: "answer_rejected", RepeatH: 6,
+				ObjectIDs: []string{answer.OwnerNode, answer.EscalationID, answer.DeliveryID},
+			}); err != nil {
+				return "", err
+			}
+			if err := a.outbox.MarkAnswerForwarded(ctx, deliveryID); err != nil {
+				return "", err
+			}
+			delete(a.retries, deliveryID)
+			return "recorded; owner rejected the answer", nil
+		}
 		delay := min(5*time.Minute, max(answerTick, retry.delay*2))
 		retry = retryState{
 			next:    a.clock.Now().Add(delay),

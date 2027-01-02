@@ -113,6 +113,8 @@ func TestT3ResolutionOrderAndTemplates(t *testing.T) {
 					  {"threadId":"pr-thread","linkedPullRequest":{"url":"` + pr + `"}},
 					  {"threadId":"preferred","link":"local-link"}
 					]`), nil
+				case "show":
+					return []byte(`{"messages":[]}`), nil
 				case "send", "start":
 					sentArgs = slices.Clone(argv)
 					body, err := io.ReadAll(stdin)
@@ -178,6 +180,9 @@ func TestT3RollingSendCap(t *testing.T) {
 		if argv[2] == "list" {
 			return []byte(`[{"threadId":"thread-1","title":"[DECIDE] Example"}]`), nil
 		}
+		if argv[2] == "show" {
+			return []byte(`{"messages":[]}`), nil
+		}
 		sends++
 		return []byte(`{"threadId":"thread-1"}`), nil
 	}
@@ -225,6 +230,73 @@ func TestT3FindRequiresExactDeliveryMarker(t *testing.T) {
 	}
 }
 
+func TestT3FullWindowRequiresMarker(t *testing.T) {
+	for _, marker := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marker=%t", marker), func(t *testing.T) {
+			messages := make([]map[string]string, 100)
+			for i := range messages {
+				messages[i] = map[string]string{"role": "user", "text": "other"}
+			}
+			if marker {
+				messages[99]["text"] = "acdm delivery_id: delivery-1"
+			}
+			sends, shows := 0, 0
+			d := NewT3Driver(func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+				switch argv[2] {
+				case "list":
+					return []byte(`[{"threadId":"thread-1","title":"Example (subject)"}]`), nil
+				case "send":
+					sends++
+					return []byte(`{"threadId":"thread-1"}`), nil
+				case "show":
+					shows++
+					return json.Marshal(map[string]any{"messages": messages})
+				default:
+					t.Fatalf("unexpected write %v", argv)
+					return nil, nil
+				}
+			}, nil, time.Second)
+			found, err := d.Find(t.Context(), types.FindRequest{DeliveryID: "delivery-1", Options: map[string]any{"subject_key": "subject"}})
+			if marker {
+				if err != nil || found.Handle == nil || *found.Handle != "thread-1" {
+					t.Fatalf("Find = %+v, %v", found, err)
+				}
+			} else if !errors.Is(err, types.ErrUncertain) || found.Handle != nil {
+				t.Fatalf("Find = %+v, %v", found, err)
+			}
+			req := types.DeliverRequest{
+				DeliveryID: "delivery-1", CheckDuplicate: true,
+				Envelope: types.Envelope{Subject: &types.Subject{Key: "subject"}},
+			}
+			out, err := d.Deliver(t.Context(), req)
+			if sends != 0 {
+				t.Fatal("retry sent a duplicate")
+			}
+			if marker {
+				if err != nil || out.Handle != "thread-1" || out.Status != types.DeliveryDelivered {
+					t.Fatalf("Deliver = %+v, %v", out, err)
+				}
+			} else if !errors.Is(err, types.ErrUncertain) {
+				t.Fatalf("Deliver = %+v, %v", out, err)
+			}
+			before := shows
+			for i, tc := range []struct {
+				checkDuplicate bool
+				notification   bool
+			}{
+				{checkDuplicate: false, notification: false},
+				{checkDuplicate: true, notification: true},
+			} {
+				req.CheckDuplicate, req.Notification = tc.checkDuplicate, tc.notification
+				out, err := d.Deliver(t.Context(), req)
+				if err != nil || out.Handle != "thread-1" || out.Status != types.DeliveryDelivered || sends != i+1 || shows != before {
+					t.Fatalf("checkDuplicate=%t notification=%t: got %+v, %v, sends=%d additional shows=%d", tc.checkDuplicate, tc.notification, out, err, sends, shows-before)
+				}
+			}
+		})
+	}
+}
+
 func TestPresetsRenderUIReviewTemplate(t *testing.T) {
 	body, err := os.ReadFile("../../contrib/templates/swe-ui-review.md")
 	if err != nil {
@@ -248,6 +320,8 @@ func TestT3DriverSendLimitSurvivesRestart(t *testing.T) {
 		switch argv[2] {
 		case "list":
 			return []byte(`[{"threadId":"thr-1","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-1"}]`), nil
+		case "show":
+			return []byte(`{"messages":[]}`), nil
 		case "send":
 			return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
 		default:
@@ -307,6 +381,8 @@ func TestT3DriverLedgerWriteFailureIsVisible(t *testing.T) {
 		switch argv[2] {
 		case "list":
 			return []byte(`[{"threadId":"thr-1","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-1"}]`), nil
+		case "show":
+			return []byte(`{"messages":[]}`), nil
 		case "send":
 			sendCalled = true
 			return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
@@ -386,6 +462,8 @@ func TestT3DriverSleepGateSkipsDeliveryWhenAsleepAndFailsOpen(t *testing.T) {
 						return []byte(`[{"threadId":"thr-existing","title":"[DECIDE] Ship (TASK-1)","link":"t3://thr-existing"}]`), nil
 					}
 					return []byte(`[]`), nil
+				case "show":
+					return []byte(`{"messages":[]}`), nil
 				case "start", "send":
 					return []byte(`{"threadId":"thr-1","link":"t3://thr-1"}`), nil
 				default:

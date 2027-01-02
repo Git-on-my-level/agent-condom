@@ -90,6 +90,12 @@ func (e *Engine) readDeskEvents(ctx context.Context, channel string, desk *drive
 					return errors.Join(skipped, err)
 				}
 				if pending.Channel == channel && (pending.Status == types.DeliveryPending || pending.Status == types.DeliveryUncertain) {
+					now := e.opts.Clock.Now()
+					if pending.NextRetryAt != nil && pending.NextRetryAt.After(now) {
+						e.deskAfter[channel] = *pending.NextRetryAt
+					} else {
+						e.deskAfter[channel] = now.Add(time.Minute)
+					}
 					return nil
 				}
 			}

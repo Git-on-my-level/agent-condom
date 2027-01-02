@@ -17,10 +17,123 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
+func TestPendingFindBackoff(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "t3"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	env := packet("retry-find")
+	env.Subject = &types.Subject{Key: "task-1"}
+	item := intake(t, f, env)
+	id := item.ID + ":delivery:0"
+	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{DeliveryID: id, EscalationID: item.ID, Channel: "operator"}); err != nil {
+		t.Fatal(err)
+	}
+	f.router.findErr = map[string]error{"operator": types.ErrTransient}
+	due := f.clock.Now().Add(30 * time.Second)
+	tick(t, f)
+	if f.router.lastFind.Options["subject_key"] != "task-1" {
+		t.Fatalf("Find missing T3 subject: %+v", f.router.lastFind)
+	}
+	f.clock.Advance(time.Second)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), id)
+	if err != nil || f.router.finds != 1 || d.Status != types.DeliveryPending || d.NextRetryAt == nil || !d.NextRetryAt.Equal(due) {
+		t.Fatalf("finds=%d delivery=%+v err=%v", f.router.finds, d, err)
+	}
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	if f.router.finds != 2 || len(f.router.delivered) != 0 {
+		t.Fatalf("finds=%d sends=%d", f.router.finds, len(f.router.delivered))
+	}
+}
+
+func TestRecoveredEmptyFindRequeuesForSend(t *testing.T) {
+	options := cfg()
+	options.Alerts.UndeliverableRequeue = []string{"5m"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("requeue-after-find"))
+	id := item.ID + ":delivery:0"
+	f.router.deliverErr["operator"] = types.ErrTransient
+	tick(t, f)
+	f.clock.Advance(30 * time.Second)
+	f.router.deliverErr["operator"] = types.ErrUncertain
+	f.router.findErr = map[string]error{"operator": types.ErrTransient}
+	tick(t, f)
+	if len(f.router.delivered) != 2 || f.router.delivered[0].request.CheckDuplicate || f.router.delivered[1].request.CheckDuplicate || f.router.finds != 1 {
+		t.Fatalf("expected two sends without duplicate check and one failed Find, sends=%+v finds=%d", f.router.delivered, f.router.finds)
+	}
+	f.router.findErr = nil
+	f.clock.Advance(2 * time.Minute)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), id)
+	if err != nil || d.Status != types.DeliveryPending || d.Attempts != 2 || d.NextRetryAt == nil || !d.NextRetryAt.Equal(f.clock.Now().Add(5*time.Minute)) || f.router.finds != 2 {
+		t.Fatalf("expected requeue after empty Find, delivery=%+v err=%v finds=%d", d, err, f.router.finds)
+	}
+	delete(f.router.deliverErr, "operator")
+	f.clock.Advance(5 * time.Minute)
+	tick(t, f)
+	if len(f.router.delivered) != 3 || f.router.delivered[2].request.CheckDuplicate || f.router.finds != 2 {
+		t.Fatalf("expected resend, sends=%d finds=%d", len(f.router.delivered), f.router.finds)
+	}
+}
+
+func TestTransientRetryDoesNotBlockLongT3Thread(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "t3"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	env := packet("transient-retry-long-t3")
+	env.Subject = &types.Subject{Key: "long-thread"}
+	item := intake(t, f, env)
+	f.router.deliverErr["operator"] = types.ErrTransient
+	tick(t, f)
+	delete(f.router.deliverErr, "operator")
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryDelivered || len(f.router.delivered) != 2 || f.router.finds != 0 {
+		t.Fatalf("delivery=%+v err=%v sends=%d finds=%d", d, err, len(f.router.delivered), f.router.finds)
+	}
+	if f.router.delivered[0].request.CheckDuplicate || f.router.delivered[1].request.CheckDuplicate {
+		t.Fatalf("transient retry must not set CheckDuplicate: %+v", f.router.delivered)
+	}
+}
+
+func TestDeafPeerWaitsForFailedFind(t *testing.T) {
+	options := cfg()
+	options.Projects["default"].Routes[0].Chain = []string{"operator", "other"}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	item := intake(t, f, packet("deaf-after-find"))
+	f.router.deliverErr["operator"] = types.ErrUncertain
+	f.router.findErr = map[string]error{"operator": types.ErrTransient}
+	tick(t, f)
+	var err error
+	f.engine, err = engine.New(f.db, judgment(types.OutcomeEscalate), deafRouter{f.router}, engine.Options{Config: options, Clock: f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Second)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryPending || d.NextRetryAt == nil || len(f.router.delivered) != 1 || f.router.finds != 1 {
+		t.Fatalf("expected unresolved send to wait, delivery=%+v err=%v sends=%d finds=%d", d, err, len(f.router.delivered), f.router.finds)
+	}
+	f.router.findErr = nil
+	f.router.findHandle = map[string]string{"operator": "original"}
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	d, err = f.db.GetDelivery(t.Context(), d.DeliveryID)
+	if err != nil || d.Status != types.DeliveryDelivered || d.Handle != "original" || len(f.router.delivered) != 1 {
+		t.Fatalf("expected original delivery, delivery=%+v err=%v sends=%d", d, err, len(f.router.delivered))
+	}
+}
+
 func TestPermanentFindFailureDuringWithdrawalPreservesPendingWithdrawal(t *testing.T) {
 	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "t3"}}
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
-	item := intake(t, f, packet("perm-find-withdraw"))
+	env := packet("perm-find-withdraw")
+	env.Subject = &types.Subject{Key: "withdraw-subject"}
+	item := intake(t, f, env)
 	// Register an uncertain delivery with no handle, then close the escalation.
 	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{
 		DeliveryID: item.ID + ":delivery:0", EscalationID: item.ID, Channel: "operator",
@@ -38,9 +151,27 @@ func TestPermanentFindFailureDuringWithdrawalPreservesPendingWithdrawal(t *testi
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("PendingWithdrawals after permanent Find = %+v, %v", pending, err)
 	}
+	f.clock.Advance(time.Second)
+	tick(t, f)
+	if f.router.finds != 1 {
+		t.Fatalf("early withdrawal finds=%d", f.router.finds)
+	}
+	f.clock.Advance(30 * time.Second)
+	if err := f.engine.Tick(t.Context()); !errors.Is(err, types.ErrPermanent) || f.router.finds != 2 {
+		t.Fatalf("withdrawal retry finds=%d err=%v", f.router.finds, err)
+	}
 	del, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
 	if err != nil || del.Status == types.DeliveryWithdrawn {
 		t.Fatalf("delivery after permanent Find must not be marked withdrawn: %+v, %v", del, err)
+	}
+	f.router.findErr = nil
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	if f.router.finds != 3 || f.router.lastFind.Options["subject_key"] != env.Subject.Key {
+		t.Fatalf("withdrawal Find missing subject: %+v", f.router.lastFind)
+	}
+	if _, err := f.db.GetKV(t.Context(), "withdraw-find-after:"+del.DeliveryID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("withdrawal backoff still present: %v", err)
 	}
 }
 

@@ -966,6 +966,8 @@ func (d *errOpenCountDriver) OpenCount(context.Context, types.OpenCountRequest) 
 func TestHTTPPeerDriverReadOnlyTimeoutAndClientErrors(t *testing.T) {
 	owner, home := makeNode(t, "owner"), makeNode(t, "home")
 	pins := makePins(t, owner.Node, home.Node)
+	var status atomic.Int32
+	status.Store(http.StatusRequestEntityTooLarge)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/open_count"):
@@ -973,7 +975,7 @@ func TestHTTPPeerDriverReadOnlyTimeoutAndClientErrors(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/find"):
 			writeError(w, http.StatusBadRequest, "invalid_json")
 		case strings.HasSuffix(r.URL.Path, "/deliver"):
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large")
+			writeError(w, int(status.Load()), "driver_error")
 		default:
 			writeJSON(w, http.StatusOK, map[string]any{})
 		}
@@ -995,6 +997,77 @@ func TestHTTPPeerDriverReadOnlyTimeoutAndClientErrors(t *testing.T) {
 	}
 	if _, err := drv.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d1", EscalationID: "e1"}); !errors.Is(err, types.ErrPermanent) {
 		t.Fatalf("Deliver 413 = %v, want ErrPermanent", err)
+	}
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{401, types.ErrPermanent}, {403, types.ErrPermanent},
+		{409, types.ErrTransient}, {429, types.ErrTransient}, {500, types.ErrTransient},
+	} {
+		status.Store(int32(tc.code))
+		_, err := drv.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d1", EscalationID: "e1"})
+		if !errors.Is(err, tc.want) || errors.Is(err, types.ErrPermanent) != (tc.want == types.ErrPermanent) {
+			t.Fatalf("Deliver %d = %v, want %v", tc.code, err, tc.want)
+		}
+	}
+}
+
+func TestAnswerRelayOwnerErrors(t *testing.T) {
+	for _, code := range []int{422, 503} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			ctx := t.Context()
+			owner, home := makeNode(t, "owner"), makeNode(t, "home")
+			pins := makePins(t, owner.Node, home.Node)
+			var posts atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/decide" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				posts.Add(1)
+				writeError(w, code, "invalid_answer")
+			}))
+			srv.TLS = pins.ServerTLS(owner.identity)
+			srv.StartTLS()
+			defer srv.Close()
+			owner.Address = srv.URL
+			client := makeClient(t, home, pins, owner.Node)
+			clock := fakeClock()
+			db := openStore(t, home.Name, clock)
+			relay := NewAnswerRelay(client, db, nil, clock)
+			ans := types.PendingAnswer{DeliveryID: "d1", EscalationID: "e1", OwnerNode: owner.Name, Choice: "approve", RecordedAt: clock.Now()}
+			if err := db.AddPendingAnswer(ctx, ans); err != nil {
+				t.Fatal(err)
+			}
+			msg, err := relay.forward(ctx, ans.DeliveryID)
+			if err != nil || posts.Load() != 1 {
+				t.Fatalf("forward = %q, %v, posts=%d", msg, err, posts.Load())
+			}
+			if code == 503 {
+				if _, err := relay.forward(ctx, ans.DeliveryID); err != nil || posts.Load() != 1 {
+					t.Fatalf("early retry: %v, posts=%d", err, posts.Load())
+				}
+				clock.Advance(5 * time.Minute)
+				if err := relay.RetryPendingAnswers(ctx); err != nil || posts.Load() != 2 {
+					t.Fatalf("due retry: %v, posts=%d", err, posts.Load())
+				}
+				return
+			}
+			if msg != "recorded; owner rejected the answer" {
+				t.Fatal(msg)
+			}
+			if err := NewAnswerRelay(client, db, nil, clock).RetryPendingAnswers(ctx); err != nil || posts.Load() != 1 {
+				t.Fatalf("restart: %v, posts=%d", err, posts.Load())
+			}
+			pending, err := db.ListPendingAnswers(ctx, owner.Name)
+			if err != nil || len(pending) != 0 {
+				t.Fatal(pending, err)
+			}
+			alerts, err := db.DueAlerts(ctx)
+			if err != nil || len(alerts) != 1 || alerts[0].Condition != "answer_rejected" || alerts[0].ID != "answer_rejected:d1" || !reflect.DeepEqual(alerts[0].ObjectIDs, []string{owner.Name, "e1", "d1"}) {
+				t.Fatal(alerts, err)
+			}
+		})
 	}
 }
 
