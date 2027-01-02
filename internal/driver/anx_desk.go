@@ -9,14 +9,18 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Git-on-my-level/agent-condom/internal/netaddr"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -48,10 +52,32 @@ func newDesk(options map[string]any, timeout time.Duration) (*Desk, error) {
 	if token == "" {
 		return nil, fmt.Errorf("missing Desk bearer token in %s", env)
 	}
+	var transport http.RoundTripper
+	if u.Scheme == "http" {
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !netaddr.Private(ip) {
+			return nil, errDeskPublicHTTP
+		}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		dialer := &net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control: func(_, address string, _ syscall.RawConn) error {
+				if remote, err := netip.ParseAddrPort(address); err != nil || !netaddr.Private(remote.Addr()) {
+					return errDeskPublicHTTP
+				}
+				return nil
+			},
+		}
+		tr.DialContext = dialer.DialContext
+		tr.Proxy = nil
+		transport = tr
+	}
 	reqOpts, _ := options["require_options"].(bool)
 	return &Desk{base: base + "/v2/" + url.PathEscape(workspace), workspace: workspace, token: token, webhook: option(options, "webhook_url"), subject: option(options, "subject_ref"), requireOptions: reqOpts,
-		client: http.Client{Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+		client: http.Client{Transport: transport, Timeout: cmp.Or(timeout, 40*time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
+var errDeskPublicHTTP = errors.New("refusing to send Desk bearer token over plain http to a public address; use https")
 
 var ErrDeskConflict = errors.New("Desk version conflict")
 var ErrNoDeskEvents = errors.New("Desk events unsupported")
@@ -87,6 +113,9 @@ func (d *Desk) send(ctx context.Context, path, key, contentType string, data []b
 	}
 	res, err := d.client.Do(req)
 	if err != nil {
+		if errors.Is(err, errDeskPublicHTTP) {
+			return fmt.Errorf("%w: %w", types.ErrPermanent, err)
+		}
 		return fmt.Errorf("%w: Desk %s: %w", failure, method, err)
 	}
 	defer res.Body.Close()

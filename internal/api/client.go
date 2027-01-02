@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Git-on-my-level/agent-condom/internal/netaddr"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
@@ -93,11 +94,11 @@ func NewIntakeClient(raw, token string) (*Client, error) {
 	client := newClient(target.Scheme + "://" + target.Host + strings.TrimRight(target.EscapedPath(), "/"))
 	client.asks, client.token = "/v1/ask", token
 	if target.Scheme == "http" {
-		if ip, err := netip.ParseAddr(target.Hostname()); err == nil && !privateAddress(ip) {
+		if ip, err := netip.ParseAddr(target.Hostname()); err == nil && !netaddr.Private(ip) {
 			return nil, errPublicHTTP
 		}
 		dialer := &net.Dialer{Timeout: 2 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-			if remote, err := netip.ParseAddrPort(address); err != nil || !privateAddress(remote.Addr()) {
+			if remote, err := netip.ParseAddrPort(address); err != nil || !netaddr.Private(remote.Addr()) {
 				return errPublicHTTP
 			}
 			return nil
@@ -105,14 +106,6 @@ func NewIntakeClient(raw, token string) (*Client, error) {
 		client.http.Transport.(*http.Transport).DialContext = dialer.DialContext
 	}
 	return client, nil
-}
-
-// sharedAddresses is the carrier-grade NAT range that overlay networks use.
-var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
-
-func privateAddress(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedAddresses.Contains(ip)
 }
 
 type HTTPError struct {

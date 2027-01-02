@@ -791,3 +791,30 @@ func TestDeskDeliversHandsOnWorkWithoutOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestDeskRejectsPublicHTTP(t *testing.T) {
+	t.Setenv("ANX_DESK_TOKEN", "anxd_test")
+	for _, tc := range []struct {
+		url string
+		ok  bool
+	}{
+		{"http://198.51.100.1", false},
+		{"http://203.0.113.9:8080", false},
+		{"http://0.0.0.0:8080", false},
+		{"https://desk.example", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://10.0.0.5:8080", true},
+		{"http://100.64.1.2:8080", true},
+	} {
+		_, err := NewDriver(config.ChannelConfig{
+			Driver: "anx_desk",
+			Options: map[string]any{
+				"desk_url":     tc.url,
+				"workspace_id": "ws_test",
+			},
+		}, Dependencies{})
+		if (err == nil) != tc.ok {
+			t.Errorf("NewDriver(%q) = %v, want ok=%t", tc.url, err, tc.ok)
+		}
+	}
+}
