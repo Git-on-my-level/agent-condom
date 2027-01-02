@@ -64,7 +64,18 @@ func TestIntakeRequiresTokenOnEveryRoute(t *testing.T) {
 	if code, body := intakeRequest(t, "GET", server.URL+"/v1/health", "Bearer "+intakeToken, ""); code != 200 || body != `{"ok":true,"version":"v-test"}`+"\n" {
 		t.Fatalf("health = %d %s", code, body)
 	}
-	for _, token := range []string{"", "short-token", strings.Repeat("a", 31), "two words " + strings.Repeat("a", 32)} {
+	if _, err := api.NewIntakeHandler(svc, api.IntakeOptions{Token: strings.Repeat("a", 32)}); err != nil {
+		t.Errorf("rejected exact 32-byte token: %v", err)
+	}
+	for _, token := range []string{
+		"",
+		"short-token",
+		strings.Repeat("a", 31),
+		"two words " + strings.Repeat("a", 32),
+		strings.Repeat("a", 16) + "\v" + strings.Repeat("b", 16),
+		strings.Repeat("a", 16) + "\f" + strings.Repeat("b", 16),
+		strings.Repeat("a", 16) + "\u00a0" + strings.Repeat("b", 16),
+	} {
 		if _, err := api.NewIntakeHandler(svc, api.IntakeOptions{Token: token}); err == nil {
 			t.Errorf("accepted token %q", token)
 		}

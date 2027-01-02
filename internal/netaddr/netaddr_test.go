@@ -20,6 +20,7 @@ func TestPrivate(t *testing.T) {
 		{"100.127.255.254", true},
 		{"fd00::1", true},
 		{"fe80::1", true},
+		{"fe80::1%eth0", true},
 		{"::ffff:127.0.0.1", true},
 		{"::ffff:100.90.95.74", true},
 		{"0.0.0.0", false},

@@ -24,6 +24,8 @@ home = "*"
 		{"file private", "enabled = true\nlisten = \"10.0.0.5:8787\"\ntoken_file = \"/t\"", ""},
 		{"overlay", "enabled = true\nlisten = \"100.64.1.2:8787\"\ntoken_env = \"T\"", ""},
 		{"loopback v6", "enabled = true\nlisten = \"[::1]:8787\"\ntoken_env = \"T\"", ""},
+		{"scoped link-local v6", "enabled = true\nlisten = \"[fe80::1%eth0]:8787\"\ntoken_env = \"T\"", ""},
+		{"ephemeral port", "enabled = true\nlisten = \"127.0.0.1:0\"\ntoken_env = \"T\"", ""},
 		{"hostname", "enabled = true\nlisten = \"localhost:8787\"\ntoken_env = \"T\"", ""},
 		{"empty host", "enabled = true\nlisten = \":8787\"\ntoken_file = \"/t\"", "unspecified"},
 		{"unspecified v4", "enabled = true\nlisten = \"0.0.0.0:8787\"\ntoken_env = \"T\"", "public or unspecified"},
@@ -62,9 +64,21 @@ func TestHTTPIntakeToken(t *testing.T) {
 	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_SHORT"}).Token(); err == nil || !strings.Contains(err.Error(), "32") || strings.Contains(err.Error(), "short-secret") {
 		t.Fatalf("short env token: %v", err)
 	}
-	t.Setenv("INTAKE_SPACE", "has space "+strings.Repeat("a", 32))
-	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_SPACE"}).Token(); err == nil || strings.Contains(err.Error(), "has space") {
-		t.Fatalf("whitespace env token: %v", err)
+	exact32 := strings.Repeat("x", 32)
+	t.Setenv("INTAKE_EXACT32", exact32)
+	if got, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_EXACT32"}).Token(); err != nil || got != exact32 {
+		t.Fatalf("exact 32-byte token = %q, %v", got, err)
+	}
+	for _, tc := range []struct{ name, val string }{
+		{"space", "has space " + strings.Repeat("a", 32)},
+		{"vtab", strings.Repeat("a", 16) + "\v" + strings.Repeat("b", 16)},
+		{"ff", strings.Repeat("a", 16) + "\f" + strings.Repeat("b", 16)},
+		{"nbsp", strings.Repeat("a", 16) + "\u00a0" + strings.Repeat("b", 16)},
+	} {
+		t.Setenv("INTAKE_WS", tc.val)
+		if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_WS"}).Token(); err == nil || strings.Contains(err.Error(), tc.val) {
+			t.Fatalf("%s env token: %v", tc.name, err)
+		}
 	}
 	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_TEST_UNSET"}).Token(); err == nil {
 		t.Fatal("accepted an unset variable")
