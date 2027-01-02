@@ -263,3 +263,59 @@ func TestNormalizeJudgeOptions(t *testing.T) {
 		t.Fatalf("auto_answer should not carry options: %+v", auto.Options)
 	}
 }
+
+func TestCannotExecuteNeverAutoAnswers(t *testing.T) {
+	const (
+		auto     = types.OutcomeAutoAnswer
+		chore    = types.OutcomeChore
+		escalate = types.OutcomeEscalate
+	)
+	off, on := false, true
+	pack := config.ProjectConfig{Extends: "builtin:swe-ops"}
+	disabled := config.ProjectConfig{Extends: "builtin:swe-ops", Classes: map[string]config.ClassConfig{"human_only": {Enabled: &off}}}
+	optedOut := config.ProjectConfig{Extends: "builtin:swe-ops", Classes: map[string]config.ClassConfig{"human_only": {CannotExecute: &off}}}
+	custom := config.ProjectConfig{Classes: map[string]config.ClassConfig{"field_work": {CannotExecute: &on}}}
+	hinted := types.Envelope{Question: "Run the diagnostic?", ClassesClaimed: []string{"human_only"}}
+	ask := types.Envelope{Question: "Run the diagnostic?"}
+	for _, tc := range []struct {
+		name    string
+		project config.ProjectConfig
+		env     types.Envelope
+		raw     types.JudgeOutput
+		want    types.Outcome
+		flagged bool
+		urgency types.Urgency
+	}{
+		{"flag", pack, ask, types.JudgeOutput{Outcome: auto, CannotExecute: true}, chore, true, types.UrgencyAsync},
+		{"flag and P0", pack, types.Envelope{Question: "Run it?", P0: true}, types.JudgeOutput{Outcome: auto, CannotExecute: true}, escalate, true, types.UrgencyBlocking},
+		{"flag and P0 text", pack, types.Envelope{Question: "SEV1: run it?"}, types.JudgeOutput{Outcome: auto, CannotExecute: true}, escalate, true, types.UrgencyBlocking},
+		{"flag and blocking", pack, ask, types.JudgeOutput{Outcome: auto, CannotExecute: true, BlockingNow: true}, escalate, true, types.UrgencyBlocking},
+		{"flag on a gate", pack, types.Envelope{Question: "Run it?", Kind: "human_gate"}, types.JudgeOutput{Outcome: auto, CannotExecute: true}, escalate, true, types.UrgencyAsync},
+		{"judge reports the class", pack, ask, types.JudgeOutput{Outcome: auto, Classes: []string{"human_only"}}, chore, true, types.UrgencyAsync},
+		{"custom class", custom, ask, types.JudgeOutput{Outcome: auto, Classes: []string{"field_work"}}, chore, true, types.UrgencyAsync},
+		{"hint never overrides", pack, hinted, types.JudgeOutput{Outcome: auto}, auto, false, types.UrgencyAsync},
+		{"disabled class", disabled, ask, types.JudgeOutput{Outcome: auto, Classes: []string{"human_only"}}, auto, false, types.UrgencyAsync},
+		{"class opted out", optedOut, ask, types.JudgeOutput{Outcome: auto, Classes: []string{"human_only"}}, auto, false, types.UrgencyAsync},
+		{"other class", pack, ask, types.JudgeOutput{Outcome: auto, Classes: []string{"access"}}, auto, false, types.UrgencyAsync},
+		{"mixed stays escalated", pack, ask, types.JudgeOutput{Outcome: escalate, CannotExecute: true}, escalate, true, types.UrgencyAsync},
+		{"chore implies the flag", pack, ask, types.JudgeOutput{Outcome: chore}, chore, true, types.UrgencyAsync},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := load(t, tc.project)
+			tc.raw.Decision = "Run it yourself."
+			tc.raw.Recommendation = "Run `tool doctor`."
+			tc.raw.Options = []types.DecisionOption{{Label: "Run now"}, {Label: "Run later"}}
+			j := policy.Normalize(tc.env, &tc.raw, policy.Analyze(tc.env, p, now), auto, false)
+			if j.Outcome != tc.want || j.CannotExecute != tc.flagged || j.Urgency != tc.urgency || j.JudgeOutcome != tc.raw.Outcome {
+				t.Fatalf("judged = %+v", j)
+			}
+			if j.Recommendation != tc.raw.Recommendation || j.Topic == "" {
+				t.Fatalf("lost steps or topic: %+v", j)
+			}
+			if guarded := tc.raw.Outcome == auto && tc.want != auto; guarded != (j.Override() != "") ||
+				guarded && (j.Decision != "" || len(j.Options) != 2) {
+				t.Fatalf("guard receipt = %+v", j)
+			}
+		})
+	}
+}

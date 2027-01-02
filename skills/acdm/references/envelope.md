@@ -51,6 +51,8 @@ The judge reads `evidence` along with the question. No key is required by a rege
 | `deny_test` | string | access | What stays denied after the change. |
 | `renders` | string or list | user_visible | Screenshots or recordings: words such as "screenshot", "render", "recording", or a `.png`, `.jpg`, `.gif`, `.webp`, `.mp4` or `.mov` reference. |
 
+If no agent can run a step (for example, a local command on a machine agents cannot reach), say so in the question and name the machine and the exact command. The judge then hands it to a human instead of answering it.
+
 The builtin `swe-ops` classes are `spend`, `deletion`, `access`, `customer_comms`, `user_visible` and `human_only`; `minimal` and `homelab` keep keyword detectors as hints. After a bounce, `judged.missing` says what the judge needs.
 
 ## Idempotency and supersedes

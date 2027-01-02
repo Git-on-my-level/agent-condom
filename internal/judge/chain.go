@@ -63,7 +63,7 @@ func NewChainRunner(global config.JudgeConfig, project config.ProjectConfig) Cha
 	if prompt == "" && (project.BatchChores || project.SubscribeDuplicates) {
 		prompt = packs.DefaultJudgePrompt()
 		if project.BatchChores {
-			prompt += "\nAdditional allowed outcome: chore. Use it only for nonurgent hands-on steps with no new approval required. Supply the exact steps in recommendation."
+			prompt += "\nAdditional allowed outcome: chore. Return it with cannot_execute true, instead of escalate, for nonurgent hands-on steps that no agent can run and that need no new approval or choice. This includes routine or read-only local commands on a machine or user session no agent can reach. Supply the exact steps in recommendation. If the request also needs an approval or a choice, return escalate, not chore."
 		}
 		if project.SubscribeDuplicates {
 			prompt += "\nOn escalate only, set duplicate_of to the exact original escalation ID supplied by the decision history hook for an identical decision, scope and time window. Never invent an ID. If unsure or history is absent, omit duplicate_of."

@@ -157,7 +157,8 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	if v, ok := q.Options["require_options"].(bool); ok {
 		requireOptions = v
 	}
-	var flagNotice string
+	var flagNotice, steps string
+	fullRec := rec
 	if requireOptions && !q.Notification && j.Outcome != types.OutcomeBounce {
 		if missing := validateStructuredDesk(q, choices, rec); len(missing) > 0 {
 			urgent := e.P0 || j.Urgency == types.UrgencyBlocking || e.EffectiveKind() != types.DefaultKind
@@ -183,6 +184,19 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 			}
 		}
 	}
+	if j.CannotExecute {
+		// An asker recommendation or a length limit must not hide the steps.
+		if requireOptions {
+			rec = shortenRunes(rec, maxDeskRecommendation)
+		}
+		full := strings.TrimSpace(j.Recommendation)
+		if full != "" && full != rec {
+			steps = "Steps: " + full
+		}
+		if fullRec != rec && fullRec != full {
+			steps = strings.TrimSpace(steps + "\nRecommendation: " + fullRec)
+		}
+	}
 	details := cmp.Or(option(ev, "details"), option(ev, "body"))
 	supportsReplies, _ := ev["supports_replies"].(bool)
 	links := evidenceValues[reviewLink](ev, "review_links")
@@ -194,7 +208,7 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	}
 	ask := map[string]any{
 		"idempotency_key": q.DeliveryID, "title": cmp.Or(j.Topic, e.Question, q.Notice),
-		"body":        strings.TrimSpace(strings.Join([]string{flagNotice, q.Notice, details, overflow}, "\n")),
+		"body":        strings.TrimSpace(strings.Join([]string{flagNotice, q.Notice, steps, details, overflow}, "\n")),
 		"subject_ref": cmp.Or(e.SubjectRef, option(ev, "subject_ref"), externalKey(e), d.subject),
 		"situation":   cmp.Or(option(ev, "situation"), e.Question), "impact": option(ev, "impact"),
 		"approval": e.Kind == "human_gate" || e.Kind == "ui_approval", "recommendation": rec,

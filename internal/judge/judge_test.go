@@ -409,6 +409,51 @@ func TestDefaultBatchPrompt(t *testing.T) {
 	}
 }
 
+func TestPromptSeparatesAuthorityFromFeasibility(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		runner := judge.NewChainRunner(config.JudgeConfig{}, config.ProjectConfig{BatchChores: batch})
+		p := loadPolicy(t, "builtin:swe-ops")
+		e := types.Envelope{Question: "Run the diagnostic?"}
+		got, err := judge.RenderPrompt(runner.Prompt, e, policy.Analyze(e, p, now), p, now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = strings.Join(strings.Fields(got), " ")
+		for _, want := range []string{"Policy authority", "Execution feasibility", "no agent can reach", "read-only diagnostics", `"cannot_execute":false`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("batch=%v: prompt lacks %q", batch, want)
+			}
+		}
+		if strings.Contains(got, "return escalate, not chore") != batch {
+			t.Errorf("batch=%v: wrong mixed-request rule", batch)
+		}
+	}
+}
+
+// The verifier sees auto-answers only, so guarded hands-on work never reaches it.
+func TestCannotExecuteSkipsVerifierAndReplaysIdentically(t *testing.T) {
+	const out = `{"outcome":"auto_answer","decision":"Run it.","cannot_execute":true}`
+	marker := filepath.Join(t.TempDir(), "verified")
+	runner := judge.ChainRunner{Config: config.JudgeConfig{
+		Final:            types.OutcomeEscalate,
+		Chain:            []config.JudgeRunner{{Argv: []string{"/bin/sh", "-c", `cat >/dev/null; printf '%s' "$OUT"`}, Env: map[string]string{"OUT": out}}},
+		VerifyAutoAnswer: &config.VerifyConfig{Argv: []string{"/bin/sh", "-c", `touch "$MARKER"`}, Env: map[string]string{"MARKER": marker}},
+	}}
+	p := loadPolicy(t, "builtin:swe-ops")
+	e := types.Envelope{Question: "Run the diagnostic?"}
+	live, err := runner.Run(t.Context(), e, p, now, nil, false)
+	if err != nil || live.Outcome != types.OutcomeChore || !live.CannotExecute || live.Decision != "" || string(live.JudgeRaw) != out {
+		t.Fatalf("live = %+v, %v", live, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("verifier ran: %v", err)
+	}
+	replayed, err := judge.EvalDeterministic(e, live.JudgeRaw, p, now, types.OutcomeEscalate, false)
+	if err != nil || replayed.Outcome != live.Outcome || replayed.Override() != live.Override() {
+		t.Fatalf("replay = %+v, %v", replayed, err)
+	}
+}
+
 func externalRules(n int) []types.Precedent {
 	rules := make([]types.Precedent, n)
 	for i := range rules {

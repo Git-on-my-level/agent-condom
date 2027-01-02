@@ -305,6 +305,8 @@ Put structured choices in `evidence.options`. Each accepts `id`, `label`,
 `value`, `recommended`, `consequence` and `reversibility`. A recommendation
 matching an option's ID, label or value marks it recommended. Without
 `options`, the driver uses `alternatives` (strings) and the envelope default.
+With `require_options = true`, nonurgent decisions need two options with
+consequences. Hands-on work that no agent can run is exempt.
 The envelope deadline sets Desk expiry. `evidence.if_no_answer` falls back to
 `evidence.proposed_default`, then the envelope default. Expiry grants no
 approval. Typed answers keep the human comment separate in `closed.desk`.

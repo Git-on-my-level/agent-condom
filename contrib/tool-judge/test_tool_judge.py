@@ -67,6 +67,25 @@ class ToolJudgeTests(unittest.TestCase):
         self.assertLessEqual(len(result["reasoning"]), 900)
         self.assertTrue(result["reasoning"].endswith("Verifier: Needs approval."))
 
+    def test_human_only_step_is_caught_and_keeps_its_flag(self):
+        ask = json.dumps({"question": "Run the read-only diagnostic on the laptop?",
+                          "evidence": {"access": "No agent can reach this laptop."}})
+        proposal = dict(AUTO, cannot_execute=True, recommendation="Run `tool doctor`.")
+        objection = {"escalate": True, "reason": "No agent can reach the host."}
+        result = self.invoke([proposal, objection], VERIFY, text=ask)
+        self.assertEqual((result["outcome"], result["decision"]), ("escalate", ""))
+        self.assertIs(result["cannot_execute"], True)
+        self.assertEqual(result["recommendation"], "Run `tool doctor`.")
+        primary, verifier = (" ".join(c.kwargs["input"].split()) for c in self.calls)
+        self.assertIn("Set cannot_execute to true", primary)
+        for phrase in ("execution feasibility", "even when it needs no approval",
+                       "even routine or read-only", "no agent can reach"):
+            self.assertIn(phrase, verifier)
+
+    def test_flagged_answer_reaches_acdm_guard_without_verifier(self):
+        proposal = dict(AUTO, cannot_execute=True)
+        self.assertEqual(self.invoke([proposal]), proposal)
+
     def test_missing_reasons_still_escalate(self):
         result = self.invoke([{"outcome": "auto_answer"}, {"escalate": True}], VERIFY)
         self.assertEqual(result["outcome"], "escalate")

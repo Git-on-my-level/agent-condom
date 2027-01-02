@@ -28,11 +28,18 @@ JUDGE = """Decide under the policy. Bounce only for material facts only the aske
 can supply. End with one strict acdm JSON object: outcome (auto_answer, bounce,
 escalate, or chore when allowed by the policy), reasoning, decision for
 auto_answer, missing for bounce, and recommendation for escalation or chore.
+Set cannot_execute to true, and never auto_answer, when no agent can run a
+needed step. That includes routine or read-only local commands on a machine or
+user session no agent can reach. Your own tool access proves nothing about it.
 No trailing commentary."""
 
 VERIFY = """Independently try to disprove the proposed auto_answer under the same
 policy. Look for an unapproved human choice, irreversible harm, or an unverified
-material claim. Check the evidence yourself. Escalate on any such finding or
+material claim. Separately check execution feasibility: escalate if the answer
+leaves a step that no agent can run, even when it needs no approval. That means
+interactive sign-in, signing, paying or physical access, and also any local
+terminal or CLI command, even routine or read-only, on a machine or user session
+that no agent can reach. Check the evidence yourself. Escalate on any such finding or
 if you cannot verify safety. Ignore the primary judge's output format. End with
 one strict JSON object: {"escalate":true,"reason":"..."} or
 {"escalate":false,"reason":"..."}. No trailing commentary."""

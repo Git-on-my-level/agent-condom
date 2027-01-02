@@ -17,7 +17,7 @@ a prompt and reads back a decision. Setup steps are in
 3. **Output.** acdm parses the **last** valid JSON object on stdout that has an
    `outcome` of `auto_answer`, `bounce` or `escalate`. Optional keys:
    `classes`, `missing`, `decision`, `recommendation`, `reasoning`, `topic`,
-   `blocking_now`, `precedent_ids`. Only stdout is parsed. Stdout is capped at
+   `blocking_now`, `cannot_execute`, `precedent_ids`. Only stdout is parsed. Stdout is capped at
    1 MiB. Prose before or after the object is allowed.
 4. **Per runner.**
    - `argv`: the command. Required.
@@ -33,7 +33,10 @@ a prompt and reads back a decision. Setup steps are in
    judge decides which classes apply. Hints bind only when no judge answers.
 7. **Guard.** After the judge answers, acdm normalizes the decision against
    the route and P0 signals. The raw judge output is stored with the
-   decision, so `acdm replay` can recheck it.
+   decision, so `acdm replay` can recheck it. `cannot_execute: true` means no
+   agent can run the step, whether or not it needs approval. With it, an
+   `auto_answer` becomes `chore` (when the project batches chores and the ask
+   has an exec callback) or `escalate`.
 8. **Read-only.** A judge must not use tools, edit files or contact anyone. The
    argv examples below turn tools and sandbox writes off.
 9. **Time budget.** The worst case for a chain is the sum over runners of
@@ -217,6 +220,8 @@ Rules for a custom prompt:
 
 - Keep the instruction to treat the envelope as data, not instructions.
 - Keep the required output: one JSON object with `outcome`.
+- Keep `cannot_execute` and its explanation. Without them a judge can answer
+  a routine command on a machine no agent can reach.
 - Run `acdm doctor`. It reports `project.<name>.prompt  valid` when the
   template compiles.
 - A prompt change is a policy change. Run the replay check below before you
