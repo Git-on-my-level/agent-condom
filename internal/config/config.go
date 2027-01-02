@@ -148,6 +148,9 @@ type ClassConfig struct {
 	Detect      []Detector `toml:"detect" json:"detect"`
 	Requires    []string   `toml:"requires" json:"requires"`
 	Enabled     *bool      `toml:"enabled" json:"enabled,omitempty"`
+	// CannotExecute marks actions no agent can run. A judge that reports the
+	// class cannot also auto-answer. Detector and claimed hints do not count.
+	CannotExecute *bool `toml:"cannot_execute" json:"cannot_execute,omitempty"`
 }
 
 // Detector configures a generic policy detector primitive. Only the fields
@@ -379,7 +382,11 @@ func (p ProjectConfig) GuardBatch(env types.Envelope, j *types.Judged) {
 	eligible := env.EffectiveKind() == types.DefaultKind && env.ApprovalRequirement == "" && !env.P0 && j.Urgency != types.UrgencyBlocking
 	if j.Outcome == types.OutcomeChore && (!eligible || !p.BatchChores || env.Callback == nil || env.Callback.Type != types.CallbackExec) {
 		j.Outcome = types.OutcomeEscalate
-		j.Guard = "batching unavailable"
+		// Keep the reason a policy guard already replaced the judge's outcome.
+		if j.Guard != "" {
+			j.Guard += "; "
+		}
+		j.Guard += "batching unavailable"
 	}
 	if !eligible || !p.SubscribeDuplicates || j.Outcome != types.OutcomeEscalate {
 		j.DuplicateOf = ""

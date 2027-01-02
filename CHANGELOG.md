@@ -7,6 +7,16 @@ and this project uses semantic versioning once it reaches v1.
 
 ## [Unreleased]
 
+### Fixed
+
+- Work that no agent can execute is no longer auto-answered. A judge can return
+  `cannot_execute: true`, and classes accept `cannot_execute = true` (set on
+  `human_only`). An `auto_answer` that contradicts either becomes `chore` or `escalate`.
+- The default prompt and tool judge treat routine commands on a machine no agent
+  can reach as human-only. Existing custom prompts need the same wording.
+- Desk channels with `require_options` deliver hands-on work without bouncing it for options.
+- A chore promoted to an escalation keeps its earlier guard reason.
+
 ### Changed
 
 - `acdm replay` supports `--concurrency`, `--limit` and `--include-entries`. Rejudging reports progress on stderr.

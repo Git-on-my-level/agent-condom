@@ -31,6 +31,8 @@ type classDefinition struct {
 	Detect      []detectorDefinition `toml:"detect"`
 	Requires    []string             `toml:"requires"`
 	Enabled     *bool                `toml:"enabled"`
+
+	CannotExecute *bool `toml:"cannot_execute"`
 }
 
 type detectorDefinition struct {
@@ -62,6 +64,7 @@ type compiledClass struct {
 type Policy struct {
 	classes       []compiledClass
 	enabled       map[string]bool
+	cannotExecute map[string]bool
 	thresholds    []MoneyThreshold
 	window        time.Duration
 	p0, hold      *regexp.Regexp
@@ -158,6 +161,9 @@ func mergeDefinitions(def *packDefinition, classes map[string]config.ClassConfig
 		if override.Enabled != nil {
 			class.Enabled = override.Enabled
 		}
+		if override.CannotExecute != nil {
+			class.CannotExecute = override.CannotExecute
+		}
 		class.Detect = mergeDetectors(class.Detect, override.Detect)
 		def.Classes[name] = class
 	}
@@ -215,6 +221,7 @@ func applyLimits(d *config.Detector, recurring, once *float64) {
 func compile(def packDefinition, order []string, project config.ProjectConfig) (Policy, error) {
 	p := Policy{
 		enabled:       make(map[string]bool, len(order)),
+		cannotExecute: make(map[string]bool),
 		blockingKinds: def.Signals.BlockingKinds,
 	}
 	prereqs := make(map[string]prerequisite, len(def.Prereqs))
@@ -277,6 +284,7 @@ func compile(def packDefinition, order []string, project config.ProjectConfig) (
 		}
 		p.classes = append(p.classes, compiled)
 		p.enabled[name] = true
+		p.cannotExecute[name] = class.CannotExecute != nil && *class.CannotExecute
 	}
 	return p, nil
 }

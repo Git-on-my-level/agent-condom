@@ -52,6 +52,9 @@ func isPlaceholderOption(v string) bool {
 	return isPlaceholderDefault(v) || strings.EqualFold(strings.TrimSpace(v), "not mine")
 }
 
+// validateStructuredDesk lists what a decision lacks. Hands-on work is a task,
+// not a choice, and its asker cannot supply options for it, so it is exempt. A
+// judge escalation that also offers real choices is a mixed request and is not.
 func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec string) []string {
 	ret := strings.TrimSpace(q.Judged.ReturnOption)
 	var realChoices []deskOption
@@ -61,6 +64,9 @@ func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec st
 			continue
 		}
 		realChoices = append(realChoices, o)
+	}
+	if q.Judged.CannotExecute && (len(realChoices) < 2 || q.Judged.JudgeOutcome != types.OutcomeEscalate) {
+		return nil
 	}
 	var missing []string
 	if len(realChoices) < 2 {

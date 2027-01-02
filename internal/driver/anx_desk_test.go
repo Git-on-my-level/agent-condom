@@ -744,3 +744,50 @@ func TestDeskDeliverStructuredOptionsGate(t *testing.T) {
 		}
 	})
 }
+
+func TestDeskDeliversHandsOnWorkWithoutOptions(t *testing.T) {
+	var body map[string]any
+	d := testDesk(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		io.WriteString(w, `{"workspace_id":"team","thread_id":"t","ask_id":"a"}`)
+	})
+	d.requireOptions = true
+	steps := "Run `tool doctor`. " + strings.Repeat("Then check the output. ", 12) + "Report the last line."
+	options := []types.DecisionOption{{Label: "Run now"}, {Label: "Run later"}}
+	for _, tc := range []struct {
+		name    string
+		env     types.Envelope
+		judged  types.Judged
+		bounces bool
+	}{
+		{"promoted chore", types.Envelope{}, types.Judged{JudgeOutcome: types.OutcomeChore, CannotExecute: true}, false},
+		{"promoted chore with a default", types.Envelope{Default: "Leave it"}, types.Judged{JudgeOutcome: types.OutcomeChore, CannotExecute: true}, false},
+		{"guarded answer with bare options", types.Envelope{}, types.Judged{JudgeOutcome: types.OutcomeAutoAnswer, CannotExecute: true, Options: options}, false},
+		{"escalated step", types.Envelope{Recommendation: "Ask the operator"}, types.Judged{JudgeOutcome: types.OutcomeEscalate, CannotExecute: true}, false},
+		{"urgent step", types.Envelope{P0: true}, types.Judged{JudgeOutcome: types.OutcomeChore, CannotExecute: true}, false},
+		{"mixed request with bare options", types.Envelope{}, types.Judged{JudgeOutcome: types.OutcomeEscalate, CannotExecute: true, Options: options}, true},
+		{"normal decision", types.Envelope{}, types.Judged{JudgeOutcome: types.OutcomeEscalate}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body = nil
+			tc.env.Question = "Run the diagnostic?"
+			tc.judged.Outcome, tc.judged.Urgency, tc.judged.Recommendation = types.OutcomeEscalate, types.UrgencyAsync, steps
+			got, err := d.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "d", Envelope: tc.env, Judged: tc.judged})
+			var bounce *types.BounceError
+			if tc.bounces {
+				if !errors.As(err, &bounce) || body != nil {
+					t.Fatalf("gate skipped: %+v %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.Status != types.DeliveryDelivered {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			text, _ := body["body"].(string)
+			rec, _ := body["recommendation"].(string)
+			if !strings.Contains(text, steps) || strings.Contains(text, "Flagged") || rec == "" || len([]rune(rec)) > maxDeskRecommendation {
+				t.Fatalf("body=%q recommendation=%q", text, rec)
+			}
+		})
+	}
+}

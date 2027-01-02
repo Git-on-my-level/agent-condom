@@ -53,8 +53,8 @@ after it. A primary CLI or parsing failure exits nonzero for acdm's usual
   to stderr and finish stdout with one JSON object.
 - With `--verify-auto-answer`, only an `auto_answer` starts a fresh process.
   It gets the same policy, sanitized ask and proposal, without the first tool
-  transcript. It looks for unapproved choices, irreversible harm and unverified
-  claims. Only a valid `{"escalate":false,"reason":"..."}` keeps the answer.
+  transcript. It looks for unapproved choices, irreversible harm, unverified
+  claims and steps no agent can run, such as commands on an unreachable host. Only a valid `{"escalate":false,"reason":"..."}` keeps the answer.
   An objection, timeout, error or invalid verdict clears the decision and
   appends the reason to an escalation. Bounces and escalations cost one pass.
 - The verifier reuses the CLI by default. Override with `--verify-model`,

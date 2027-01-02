@@ -392,7 +392,7 @@ func (e *Engine) evaluate(ctx context.Context, item types.Escalation, bypass boo
 			if len(judged.Missing) > 0 {
 				judged.Decision = "Guard " + guard + " requires " + strings.TrimRight(strings.Join(judged.Missing, ", "), ".") + "."
 			}
-		case judged.JudgeOutcome == types.OutcomeAutoAnswer:
+		case judged.JudgeOutcome == types.OutcomeAutoAnswer && !judged.CannotExecute:
 			var raw types.JudgeOutput
 			if json.Unmarshal(judged.JudgeRaw, &raw) == nil && raw.Outcome == types.OutcomeAutoAnswer && !raw.BlockingNow {
 				judged.Urgency = types.UrgencyAsync

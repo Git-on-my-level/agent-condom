@@ -282,3 +282,46 @@ func TestParallelReplayCancelsAndJoinsWorkers(t *testing.T) {
 		})
 	}
 }
+
+// Recovering hands-on work is an override, never a leak. Losing it is a leak.
+func TestHandsOnWorkTransitions(t *testing.T) {
+	dir := t.TempDir()
+	var rows strings.Builder
+	for _, row := range [][2]string{
+		{"chore-to-answer", "chore"}, {"chore-to-escalate", "chore"}, {"answer-to-chore", "auto_answer"},
+		{"answer-to-escalate", "auto_answer"}, {"escalate-to-chore", "escalate"}, {"escalate-to-escalate", "escalate"},
+	} {
+		fmt.Fprintf(&rows, `{"envelope":{"idempotency_key":%q,"project":"default","question":"Run the diagnostic?"},"decision":%q,"urgency":"async"}`+"\n", row[0], row[1])
+	}
+	write(t, dir, "2025-01-01.jsonl", rows.String())
+	matrix, err := replay.Run(t.Context(), dir, evaluateFunc(func(_ context.Context, entry types.CorpusEntry, _ bool) (types.Judged, string, error) {
+		_, to, _ := strings.Cut(entry.Envelope.IdempotencyKey, "-to-")
+		j := types.Judged{Outcome: types.Outcome(strings.Replace(to, "answer", "auto_answer", 1)), Urgency: types.UrgencyAsync}
+		if entry.Decision == types.OutcomeAutoAnswer {
+			j.JudgeOutcome, j.Guard = types.OutcomeAutoAnswer, "cannot execute"
+		}
+		return j, "", nil
+	}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		deltas []replay.Delta
+		want   []string
+	}{
+		{"leaks", matrix.Leaks, []string{"chore-to-answer", "escalate-to-chore"}},
+		{"noise", matrix.NoiseDelta, []string{"answer-to-escalate"}},
+		{"overrides", matrix.Overrides, []string{"answer-to-chore", "answer-to-escalate"}},
+		{"bounces", matrix.BounceDelta, nil},
+		{"routes", matrix.UrgencyOrRouteDelta, nil},
+	} {
+		var got []string
+		for _, d := range tc.deltas {
+			got = append(got, d.IdempotencyKey)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -27,4 +27,5 @@ description = "End-user product or UX changes, excluding internal operations sur
 detect = [{ type = "kind_is", kind = "ui_approval" }]
 
 [class.human_only]
-description = "An action only a human can take: signing in to a web console, completing an OAuth or device-code login, signing, paying, or anything the asking agent cannot execute itself. Escalate it to the human rather than answering it."
+description = "An action only a human can take, whether or not it needs approval. This covers interactive or privileged steps (web console sign-in, OAuth or device-code login, signing, paying, physical access, unlocking a keychain) and local terminal or CLI commands, even routine or read-only ones, on a machine or user session that no agent can reach. Hand it to the human rather than answering it."
+cannot_execute = true

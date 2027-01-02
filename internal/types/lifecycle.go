@@ -81,7 +81,10 @@ type JudgeOutput struct {
 	Reasoning      string           `json:"reasoning,omitempty"`
 	Topic          string           `json:"topic,omitempty"`
 	BlockingNow    bool             `json:"blocking_now,omitempty"`
-	PrecedentIDs   []string         `json:"precedent_ids,omitempty"`
+	// CannotExecute reports that no agent can run the step, whether or not it
+	// needs approval. It is never compatible with auto_answer.
+	CannotExecute bool     `json:"cannot_execute,omitempty"`
+	PrecedentIDs  []string `json:"precedent_ids,omitempty"`
 }
 
 // Judged preserves the guarded decision alongside the raw judge attempt so
@@ -92,6 +95,7 @@ type Judged struct {
 	Route           string           `json:"route,omitempty"` // First channel in the policy-selected fallback chain.
 	EvaluatedAt     *time.Time       `json:"evaluated_at,omitempty"`
 	Outcome         Outcome          `json:"outcome"`
+	CannotExecute   bool             `json:"cannot_execute,omitempty"` // Hands-on work that no agent can run.
 	Urgency         Urgency          `json:"urgency"`
 	Classes         []string         `json:"classes,omitempty"`
 	ClassesRemoved  []string         `json:"classes_removed,omitempty"`

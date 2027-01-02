@@ -10,7 +10,8 @@ import (
 // Normalize turns an optional judge decision into the final judgment. The
 // judge decides unless an independent human approval is required. A route
 // that skips judging escalates, a P0 never bounces, a bounce must name missing
-// information on a non-P0 decision, and invalid or absent output takes the final
+// information on a non-P0 decision, an auto-answer never covers work the judge
+// says no agent can execute, and invalid or absent output takes the final
 // fallback. Class hints from Analyze never override a valid judge decision.
 func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallback types.Outcome, routeSkipJudge bool) types.Judged {
 	if e.ApprovalRequirement != "" {
@@ -34,6 +35,7 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	if judged {
 		j.Source = types.SourceJudge
 		j.JudgeOutcome = raw.Outcome
+		j.CannotExecute = raw.CannotExecute || raw.Outcome == types.OutcomeChore
 		if raw.Outcome == types.OutcomeEscalate && !p0 && !raw.BlockingNow && e.EffectiveKind() == types.DefaultKind {
 			j.DuplicateOf = strings.TrimSpace(raw.DuplicateOf)
 		}
@@ -69,6 +71,19 @@ func Normalize(e types.Envelope, raw *types.JudgeOutput, a Analysis, finalFallba
 	}
 	if p0 || (judged && raw.BlockingNow) || (!judged && a.DeadlineSoon && a.DefaultHolds) {
 		j.Urgency = types.UrgencyBlocking
+	}
+	if judged && raw.Outcome == types.OutcomeAutoAnswer &&
+		(raw.CannotExecute || slices.ContainsFunc(j.Classes, func(c string) bool { return a.policy.cannotExecute[c] })) {
+		// The judge contradicts itself: it answered for an agent that it says
+		// cannot act. Only its own output counts here, never a class hint.
+		j.CannotExecute = true
+		j.Decision = ""
+		j.Options = normalizeOptions(raw.Options)
+		j.Outcome, j.Guard = types.OutcomeChore, "auto_answer on an action no agent can execute"
+		if j.Urgency == types.UrgencyBlocking || e.EffectiveKind() != types.DefaultKind {
+			j.Outcome = types.OutcomeEscalate
+		}
+		return j
 	}
 	canBounce := e.EffectiveKind() == types.DefaultKind && !p0
 	switch {
