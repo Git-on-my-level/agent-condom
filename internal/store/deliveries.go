@@ -219,7 +219,7 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 			_, err := closeTx(ctx, tx, e, types.ClosedInfo{
 				State: types.ClosedAnsweredElsewhere, Reason: "ANX ask conflict, settled elsewhere",
 				DeliveryID: d.DeliveryID, Surface: d.Channel, ClosedAt: now,
-			}, nil)
+			}, nil, nil)
 			return err
 		case types.DeliveryDelivered:
 			e.State = types.StateDelivered

@@ -287,8 +287,15 @@ func TestANXSyncExternalNonAnswerCloses(t *testing.T) {
 		env.ExternalRef = "multica:SCA-123"
 		item := intake(t, f, env)
 		tick(t, f)
-		if _, err := f.engine.Withdraw(t.Context(), item.ID); err != nil {
+		withdrawn, err := f.engine.Withdraw(t.Context(), item.ID)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if withdrawn.Envelope.Callback != nil {
+			t.Fatalf("returned escalation on withdraw leaked fallback callback: %+v", withdrawn.Envelope.Callback)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation on withdraw leaked fallback callback: %+v", persisted.Envelope.Callback)
 		}
 		callbacks, err := f.db.ListCallbacks(t.Context())
 		if err != nil || len(callbacks) != 0 {
@@ -311,6 +318,34 @@ func TestANXSyncExternalNonAnswerCloses(t *testing.T) {
 		body, err := os.ReadFile(os.Getenv("OUT"))
 		if err != nil || strings.Count(string(body), "Returned to owner without authorization") != 1 {
 			t.Fatalf("callback %q, err %v", body, err)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation on bounce leaked fallback callback: %+v", persisted.Envelope.Callback)
+		}
+	})
+
+	t.Run("close_with_callback_keeps_returned_and_persisted_envelope_clean", func(t *testing.T) {
+		f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
+		})
+		env := packet("anx-no-leak")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tr, err := f.db.CloseWithCallback(t.Context(), item.ID, types.ClosedInfo{
+			State: types.ClosedExpired, Reason: "expired",
+		}, &types.CallbackSpec{Type: "multica"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr.Escalation.Envelope.Callback != nil {
+			t.Fatalf("returned escalation leaked fallback callback: %+v", tr.Escalation.Envelope.Callback)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation leaked fallback callback: %+v", persisted.Envelope.Callback)
+		}
+		cb, err := f.db.GetCallback(t.Context(), item.ID+":closed")
+		if err != nil || cb.Payload.Escalation.Envelope.Callback == nil || cb.Payload.Escalation.Envelope.Callback.Type != "multica" {
+			t.Fatalf("queued callback = %+v, err %v", cb, err)
 		}
 	})
 }

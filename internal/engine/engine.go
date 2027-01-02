@@ -174,9 +174,11 @@ func (e *Engine) multicaFallback(env types.Envelope) *types.CallbackSpec {
 func (e *Engine) close(ctx context.Context, id string, closed types.ClosedInfo) (types.Escalation, error) {
 	var fallback *types.CallbackSpec
 	if e.hasSyncExternalDesk() {
-		if item, err := e.db.GetEscalation(ctx, id); err == nil {
-			fallback = e.multicaFallback(item.Envelope)
+		item, err := e.db.GetEscalation(ctx, id)
+		if err != nil {
+			return types.Escalation{}, err
 		}
+		fallback = e.multicaFallback(item.Envelope)
 	}
 	result, err := e.db.CloseWithCallback(ctx, id, closed, fallback)
 	if err == nil {

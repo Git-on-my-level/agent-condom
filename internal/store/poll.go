@@ -78,7 +78,7 @@ func (s *Store) applyPoll(ctx context.Context, observed types.Delivery, poll typ
 			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
 				State: types.ClosedAnsweredElsewhere, Reason: poll.ExternalClosure,
 				Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
-			}, nil)
+			}, nil, nil)
 			return err
 		}
 		if poll.State == types.PollAnswered {
@@ -116,7 +116,7 @@ func (s *Store) applyPoll(ctx context.Context, observed types.Delivery, poll typ
 					DeliveryID: event.DeliveryID, Delivery: &d, Escalation: e,
 				}, now)
 			}
-			result, err = closeTx(ctx, tx, e, closed, nil)
+			result, err = closeTx(ctx, tx, e, closed, nil, nil)
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET status='dismissed',updated_at=? WHERE delivery_id=?", stamp(now), d.DeliveryID); err != nil {
