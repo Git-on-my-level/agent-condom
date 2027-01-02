@@ -15,7 +15,11 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-const askWait = 50 * time.Second
+const (
+	askWait = 50 * time.Second
+	// maxMessageBytes leaves room for the JSON-RPC wrapper around an envelope.
+	maxMessageBytes = types.MaxIntakeBytes + 32*1024
+)
 
 type Client interface {
 	api.Getter
@@ -69,7 +73,11 @@ var toolList = []tool{
 			"classes_claimed":{"type":"array","items":{"type":"string"}},
 			"p0":{"type":"boolean"},
 			"supersedes":{"type":"string"},
-			"preferred_handle":{"type":"string"}
+			"preferred_handle":{"type":"string"},
+			"attachments":{"type":"array","maxItems":20,"description":"Images for the human: PNG, JPEG or WebP, at most 4 MiB each. Give a local file path, or the id of an image already uploaded.","items":{"type":"object","properties":{"path":{"type":"string"},"id":{"type":"string"},"caption":{"type":"string"},"role":{"type":"string"}},"additionalProperties":false}},
+			"dashboard_links":{"type":"array","items":{"type":"object","required":["slug"],"properties":{"slug":{"type":"string","minLength":1},"workspace":{"type":"string"},"label":{"type":"string"},"panel_id":{"type":"string"},"entity":{"type":"string"}},"additionalProperties":false}},
+			"visuals":{"type":"array","description":"Report panel objects shown to the human as is, at most 192 KiB in total. The judge does not see them.","items":{"type":"object"}},
+			"items":{"type":"array","description":"Checklist: each item gets its own verdict. Use two or more instead of evidence.options when the parts can be decided separately.","items":{"type":"object","required":["id","label"],"properties":{"id":{"type":"string","minLength":1},"label":{"type":"string","minLength":1},"detail":{"type":"string"},"consequence":{"type":"string"},"recommended":{"type":"boolean"}},"additionalProperties":false}}
 		},
 		"additionalProperties":false
 	}`)},
@@ -119,7 +127,7 @@ type escalationResult struct {
 // closes, a write fails, or ctx is canceled between messages.
 func Serve(ctx context.Context, input io.Reader, output io.Writer, client Client, version string) error {
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, types.MaxEnvelopeBytes), 128*1024)
+	scanner.Buffer(make([]byte, types.MaxEnvelopeBytes), maxMessageBytes)
 	encoder := json.NewEncoder(output)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -226,6 +234,9 @@ func runTool(ctx context.Context, client Client, name string, args json.RawMessa
 			return escalationResult{}, err
 		}
 		envelope.Callback = nil
+		if err := envelope.ResolveAttachmentPaths(); err != nil {
+			return escalationResult{}, err
+		}
 		if err := envelope.Validate(); err != nil {
 			return escalationResult{}, err
 		}

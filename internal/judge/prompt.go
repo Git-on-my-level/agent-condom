@@ -84,6 +84,10 @@ func promptTemplate(prompt string) (*template.Template, error) {
 func judgeEnvelope(e types.Envelope) types.Envelope {
 	e.Callback = nil
 	e.PreferredHandle = ""
+	// Visuals can dwarf the prompt. Tell the judge that the human sees more.
+	if n := len(e.Visuals); n > 0 {
+		e.Visuals = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"omitted":"%d visual(s) shown only to the human"}`, n))}
+	}
 	return e
 }
 

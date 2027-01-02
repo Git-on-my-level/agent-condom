@@ -22,8 +22,20 @@ The envelope is the JSON body of an ask. Send it with the MCP tool `acdm_ask`, o
 | `supersedes` | string | no | A prior `escalation_id` or `idempotency_key` | Withdraws that prior ask atomically before routing this one. Use when the earlier question is no longer the right one. |
 | `preferred_handle` | string | no | Surface handle or thread URI | Asks the front-door surface to use a specific thread. |
 | `callback` | object | no | `{"type": "wait"}` (default) or `{"type": "exec", "preset": ..., "argv": [...], "env": {...}, "notify_routed": bool}` | How the result is delivered to the asker. `wait` serves the result to `acdm ask --wait`, `acdm await`, or an idempotent resubmit. |
+| `attachments` | object[] | no | At most 20. `{"path" or "id", "caption", "role"}` | Images for the human. See Rich context. |
+| `dashboard_links` | object[] | no | `{"slug", "workspace", "label", "panel_id", "entity"}`; `slug` required | Dashboards, or one panel or entity in them. |
+| `visuals` | object[] | no | JSON objects; 192 KiB in total | Report panels shown as is. |
+| `items` | object[] | no | `{"id", "label", "detail", "consequence", "recommended"}`; unique `id` and `label` required | A checklist that gets one verdict per item. |
 
-Size limits: `question` at most 8 KiB. The whole envelope, in canonical JSON, at most 32 KiB. Larger bodies get HTTP 413.
+Size limits: `question` at most 8 KiB. The envelope without `visuals`, in canonical JSON, at most 32 KiB. Larger bodies get HTTP 413.
+
+## Rich context
+
+ANX Desk shows these fields. Other surfaces list `items` in the default packet and ignore the rest, so the question must still stand on its own.
+
+- **`attachments`**: PNG, JPEG or WebP, at most 4 MiB each. Give `path` for a local file, which the node running the Desk channel reads and uploads at delivery, so keep the file in place until then. Give `id` for an image Desk already holds. If a file cannot be uploaded, that delivery fails rather than dropping the image. Asks sent over HTTP intake or the MCP gateway accept only `id`.
+- **`visuals`**: the judge is told how many there are but does not see them. Put facts that matter to the decision in `question` or `evidence`.
+- **`items`**: use two or more when the parts can be decided separately. The answers are in `closed.desk.item_verdicts`. Read them per item: a resolved ask does not mean every item was approved.
 
 ## Kinds
 

@@ -44,6 +44,12 @@ relying on it.
   per-account rate limits and access logs without credentials at the HTTPS
   proxy. The gateway bounds bodies and concurrency but is not a public
   multi-tenant service or an adversarial-worker sandbox.
+- **HTTP intake.** `[http_intake]` is off by default and refuses to start
+  without a bearer token. It serves only submission, status by ID and health,
+  and it cannot run commands, read files or choose a human surface. It does not
+  provide TLS: bind it to a private or overlay network address, or put an HTTPS
+  proxy in front. Anyone with the token can read any ask whose ID they know.
+  Use a long random token, and restart the node to rotate it.
 - **Answer tokens.** Each escalation delivery gets a 256-bit answer token. The
   token stops an eager asker agent from approving its own ask. It is **not** a
   defence against a hostile process running as the same OS user: such a process

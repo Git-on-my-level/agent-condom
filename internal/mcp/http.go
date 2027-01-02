@@ -20,6 +20,10 @@ type remoteWorker struct{ Client }
 func (c remoteWorker) Submit(ctx context.Context, envelope types.Envelope) (types.Escalation, bool, error) {
 	// Only the operator's configured route may select a token-bearing surface.
 	envelope.PreferredHandle = ""
+	// A path would name a file on this host, not on the worker's.
+	if err := envelope.RejectAttachmentPaths(); err != nil {
+		return types.Escalation{}, false, err
+	}
 	return c.Client.Submit(ctx, envelope)
 }
 
@@ -77,7 +81,7 @@ func NewHTTPHandler(client Client, version, token, origin string) (http.Handler,
 			http.Error(w, "unsupported MCP protocol version", http.StatusBadRequest)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128*1024))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessageBytes))
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {

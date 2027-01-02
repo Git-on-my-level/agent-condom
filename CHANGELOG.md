@@ -7,6 +7,17 @@ and this project uses semantic versioning once it reaches v1.
 
 ## [Unreleased]
 
+### Added
+
+- An opt-in HTTP intake listener (`[http_intake]`) lets other hosts submit and follow asks
+  with a bearer token: `POST /v1/ask`, `GET /v1/ask/{id}` and `GET /v1/health`. It exposes no
+  operator or answer routes. `acdm ask`, `submit` and `await` use it when `ACDM_TOKEN` (or the
+  variable named by `--token-env`) is set together with `--url` or `ACDM_URL`.
+- Asks accept `attachments`, `dashboard_links`, `visuals` and checklist `items`, also through
+  `acdm_ask`. ANX Desk receives all four and local images are uploaded first. A failed upload
+  fails the delivery. Two or more items satisfy `require_options`.
+- Desk answers keep per-item results in `closed.desk.item_verdicts`.
+
 ### Fixed
 
 - Work that no agent can execute is no longer auto-answered. A judge can return

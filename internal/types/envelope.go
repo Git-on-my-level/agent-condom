@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,8 +18,14 @@ import (
 const (
 	MaxIdempotencyKeyChars = 256
 	MaxQuestionBytes       = 8 * 1024
-	MaxEnvelopeBytes       = 32 * 1024
-	DefaultKind            = "decision"
+	// MaxEnvelopeBytes bounds everything except Visuals, which reach the human
+	// surface but never the judge and so have their own budget.
+	MaxEnvelopeBytes = 32 * 1024
+	MaxVisualsBytes  = 192 * 1024
+	// MaxIntakeBytes bounds the raw JSON read for one envelope.
+	MaxIntakeBytes = 256 * 1024
+	MaxAttachments = 20
+	DefaultKind    = "decision"
 )
 
 // ErrEnvelopeTooLarge identifies intake failures that map to HTTP 413.
@@ -49,6 +56,55 @@ type Envelope struct {
 	// ApprovalRequirement names an independent rule requiring a fresh human
 	// decision. Its presence requests stricter routing, never authorization.
 	ApprovalRequirement string `json:"approval_requirement,omitempty"`
+
+	// Rich context for surfaces that can show it. Others ignore these fields.
+	Attachments    []Attachment      `json:"attachments,omitempty"`
+	DashboardLinks []DashboardLink   `json:"dashboard_links,omitempty"`
+	Visuals        []json.RawMessage `json:"visuals,omitempty"` // Report panel objects, passed through as is.
+	Items          []ChecklistItem   `json:"items,omitempty"`
+}
+
+// Attachment is an image shown with the ask. ID names an image the surface
+// already holds. Path names a file on the channel's node to upload first.
+type Attachment struct {
+	Path    string `json:"path,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Caption string `json:"caption,omitempty"`
+	Role    string `json:"role,omitempty"`
+}
+
+// DashboardLink points at a dashboard, or one panel or entity within it.
+type DashboardLink struct {
+	Workspace string `json:"workspace,omitempty"`
+	Slug      string `json:"slug"`
+	Label     string `json:"label,omitempty"`
+	PanelID   string `json:"panel_id,omitempty"`
+	Entity    string `json:"entity,omitempty"`
+}
+
+// ChecklistItem is one line of an ask that gets a verdict per item.
+type ChecklistItem struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Detail      string `json:"detail,omitempty"`
+	Consequence string `json:"consequence,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// ResolveAttachmentPaths makes relative attachment paths absolute. Submitting
+// clients call it because the node runs in a different working directory.
+func (e *Envelope) ResolveAttachmentPaths() error {
+	for i, a := range e.Attachments {
+		if a.ID != "" || a.Path == "" {
+			continue
+		}
+		path, err := filepath.Abs(a.Path)
+		if err != nil {
+			return fmt.Errorf("attachments[%d]: %w", i, err)
+		}
+		e.Attachments[i].Path = path
+	}
+	return nil
 }
 
 // Subject identifies a work item for surface deduplication and bounce tracking.
@@ -90,12 +146,12 @@ func (e Envelope) EffectiveKind() string {
 // DecodeEnvelope enforces the raw body limit, decodes one JSON object, and
 // validates the result. Numbers in Evidence retain their full JSON precision.
 func DecodeEnvelope(r io.Reader) (Envelope, error) {
-	body, err := io.ReadAll(io.LimitReader(r, MaxEnvelopeBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r, MaxIntakeBytes+1))
 	if err != nil {
 		return Envelope{}, fmt.Errorf("read envelope: %w", err)
 	}
-	if len(body) > MaxEnvelopeBytes {
-		return Envelope{}, fmt.Errorf("%w: body exceeds %d bytes", ErrEnvelopeTooLarge, MaxEnvelopeBytes)
+	if len(body) > MaxIntakeBytes {
+		return Envelope{}, fmt.Errorf("%w: body exceeds %d bytes", ErrEnvelopeTooLarge, MaxIntakeBytes)
 	}
 
 	var e Envelope
@@ -106,10 +162,24 @@ func DecodeEnvelope(r io.Reader) (Envelope, error) {
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return Envelope{}, errors.New("envelope must contain exactly one JSON object")
 	}
+	if len(body)-e.visualsBytes() > MaxEnvelopeBytes {
+		return Envelope{}, fmt.Errorf("%w: body without visuals exceeds %d bytes", ErrEnvelopeTooLarge, MaxEnvelopeBytes)
+	}
 	if err := e.validateFields(); err != nil {
 		return Envelope{}, err
 	}
 	return e, nil
+}
+
+// RejectAttachmentPaths refuses local files in an ask from another host, where
+// a path would read from the node's disk instead of the caller's.
+func (e Envelope) RejectAttachmentPaths() error {
+	for i, a := range e.Attachments {
+		if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Path) != "" {
+			return fmt.Errorf("attachments[%d]: remote asks cannot attach local files; upload the image and pass its id", i)
+		}
+	}
+	return nil
 }
 
 // UnmarshalJSON preserves numeric evidence when reading stored envelopes or
@@ -133,6 +203,7 @@ func (e Envelope) Validate() error {
 	if err := e.validateFields(); err != nil {
 		return err
 	}
+	e.Visuals = nil // Bounded separately by validateFields.
 	body, err := e.canonicalJSON()
 	if err != nil {
 		return err
@@ -179,7 +250,51 @@ func (e Envelope) validateFields() error {
 			return fmt.Errorf("invalid callback type %q", e.Callback.Type)
 		}
 	}
+	return e.validateRich()
+}
+
+func (e Envelope) validateRich() error {
+	if len(e.Attachments) > MaxAttachments {
+		return fmt.Errorf("attachments must contain at most %d entries", MaxAttachments)
+	}
+	for i, a := range e.Attachments {
+		if strings.TrimSpace(a.Path) == "" && strings.TrimSpace(a.ID) == "" {
+			return fmt.Errorf("attachments[%d] needs a path or an id", i)
+		}
+	}
+	for i, link := range e.DashboardLinks {
+		if strings.TrimSpace(link.Slug) == "" {
+			return fmt.Errorf("dashboard_links[%d].slug is required", i)
+		}
+	}
+	if e.visualsBytes() > MaxVisualsBytes {
+		return fmt.Errorf("%w: visuals exceed %d bytes", ErrEnvelopeTooLarge, MaxVisualsBytes)
+	}
+	for i, visual := range e.Visuals {
+		if !bytes.HasPrefix(bytes.TrimSpace(visual), []byte("{")) || !json.Valid(visual) {
+			return fmt.Errorf("visuals[%d] must be a JSON object", i)
+		}
+	}
+	seen := make(map[string]bool, len(e.Items))
+	for i, item := range e.Items {
+		// Verdicts are keyed by ID, so an ambiguous ID loses an answer.
+		if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Label) == "" {
+			return fmt.Errorf("items[%d] needs an id and a label", i)
+		}
+		if seen[item.ID] {
+			return fmt.Errorf("items[%d]: duplicate id %q", i, item.ID)
+		}
+		seen[item.ID] = true
+	}
 	return nil
+}
+
+func (e Envelope) visualsBytes() int {
+	total := 0
+	for _, visual := range e.Visuals {
+		total += len(visual)
+	}
+	return total
 }
 
 // CanonicalHash returns the lowercase SHA-256 of the compact, deterministically

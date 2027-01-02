@@ -177,7 +177,7 @@ project or orb.
   (`403`).
 - Accepts `MCP-Protocol-Version` `2024-11-05`, `2025-03-26` or `2025-06-18`,
   or none.
-- Limits bodies to 128 KiB (`413`) and eight concurrent requests (`429` with
+- Limits bodies to 288 KiB (`413`) and eight concurrent requests (`429` with
   `Retry-After: 1`).
 - Uses the same dispatcher as stdio: callbacks are stripped from asks, and
   remote asks also lose `preferred_handle`, so only the host's configured

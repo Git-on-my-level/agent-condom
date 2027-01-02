@@ -69,7 +69,10 @@ func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec st
 		return nil
 	}
 	var missing []string
-	if len(realChoices) < 2 {
+	checklist := len(q.Envelope.Items) >= 2
+	if checklist {
+		// Each item is a choice of its own, and carries its own recommendation.
+	} else if len(realChoices) < 2 {
 		missing = append(missing, "include at least 2 concrete clickable options (each with a one-line consequence)")
 	} else {
 		for _, o := range realChoices {
@@ -80,7 +83,7 @@ func validateStructuredDesk(q types.DeliverRequest, choices []deskOption, rec st
 		}
 	}
 	trimmedRec := strings.TrimSpace(rec)
-	if trimmedRec == "" || utf8.RuneCountInString(trimmedRec) > maxDeskRecommendation {
+	if trimmedRec == "" && !checklist || utf8.RuneCountInString(trimmedRec) > maxDeskRecommendation {
 		missing = append(missing, "keep recommendation concise (1 sentence, <= 160 characters)")
 	}
 	return missing

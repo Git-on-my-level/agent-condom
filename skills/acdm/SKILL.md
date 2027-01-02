@@ -47,7 +47,7 @@ acdm ask --file - --wait 25s <<'EOF'
 EOF
 ```
 
-`acdm ask --template` prints a valid envelope to fill in. To submit without waiting, use `acdm ask --no-wait`: it exits 0 with `"status":"admitted_pending","approved":false`, which is not approval. From another host, set `ACDM_URL` or pass `--url` if your operator gave you a node URL.
+`acdm ask --template` prints a valid envelope to fill in. To submit without waiting, use `acdm ask --no-wait`: it exits 0 with `"status":"admitted_pending","approved":false`, which is not approval. From another host, set `ACDM_URL` or pass `--url` if your operator gave you a node URL, and `ACDM_TOKEN` if they also gave you an intake token. Show a human images, dashboards or a per-item checklist with the fields under Rich context in [references/envelope.md](references/envelope.md).
 
 Full example (a deletion ask with evidence):
 

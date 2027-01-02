@@ -58,14 +58,22 @@ var ErrNoDeskEvents = errors.New("Desk events unsupported")
 var errMissing = errors.New("Desk ask missing")
 
 func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
+	if in == nil {
+		return d.send(ctx, path, key, "application/json", nil, out)
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return fmt.Errorf("%w: %v", types.ErrRejected, err)
+	}
+	return d.send(ctx, path, key, "application/json", data, out)
+}
+
+// send posts data, or gets path when data is nil.
+func (d *Desk) send(ctx context.Context, path, key, contentType string, data []byte, out any) error {
 	method, failure := http.MethodGet, types.ErrTransient
 	var body io.Reader
-	if in != nil {
+	if data != nil {
 		method, failure = http.MethodPost, types.ErrUncertain
-		data, err := json.Marshal(in)
-		if err != nil {
-			return fmt.Errorf("%w: %v", types.ErrRejected, err)
-		}
 		body = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, d.base+path, body)
@@ -73,7 +81,7 @@ func (d *Desk) call(ctx context.Context, path, key string, in, out any) error {
 		return fmt.Errorf("%w: invalid Desk request", types.ErrPermanent)
 	}
 	req.Header.Set("Authorization", "Bearer "+d.token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
@@ -222,12 +230,34 @@ func (d *Desk) Deliver(ctx context.Context, q types.DeliverRequest) (types.Deliv
 	if q.HumanBy != nil {
 		ask["expires_at"] = q.HumanBy
 	}
+	// A notice reports on the ask. It must get through even if an attachment
+	// cannot, and must not collect verdicts.
+	if !q.Notification {
+		if len(e.DashboardLinks) > 0 {
+			ask["dashboard_links"] = e.DashboardLinks
+		}
+		if len(e.Visuals) > 0 {
+			ask["visuals"] = e.Visuals
+		}
+		if len(e.Items) > 0 {
+			ask["items"] = e.Items
+		}
+	}
 	if q.SupersedesHandle != "" {
 		prior, err := parseHandle(q.SupersedesHandle)
 		if err != nil {
 			return out, err
 		}
 		ask["supersedes"] = prior.Thread
+	}
+	if len(e.Attachments) > 0 && !q.Notification {
+		attachments, err := d.attach(ctx, q.DeliveryID, e.Attachments)
+		if err != nil {
+			// The engine logs only the failure class. Name the attachment here.
+			log.Printf("acdm: Desk delivery %s: %v", q.DeliveryID, err)
+			return out, err
+		}
+		ask["attachments"] = attachments
 	}
 	var r deskReceipt
 	err = d.call(ctx, "/asks", q.DeliveryID, ask, &r)

@@ -9,7 +9,9 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-const defaultPacket = `{{.Envelope.Question}}{{with .Recommendation}}
+const defaultPacket = `{{.Envelope.Question}}{{with .Envelope.Items}}
+{{range .}}
+- {{.Label}} ({{.ID}}){{with .Detail}}: {{.}}{{end}}{{with .Consequence}} Consequence: {{.}}{{end}}{{if .Recommended}} [recommended]{{end}}{{end}}{{end}}{{with .Recommendation}}
 
 Recommendation: {{.}}{{end}}{{with .Envelope.Default}}
 

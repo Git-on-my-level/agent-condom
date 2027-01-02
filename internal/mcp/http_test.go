@@ -122,7 +122,7 @@ func TestHTTPRejectsUnsafeRequests(t *testing.T) {
 		{name: "no events", token: "Bearer " + testWorkerToken, method: "GET", status: 405},
 		{name: "bad media type", token: "Bearer " + testWorkerToken, contentType: "text/plain", status: 415},
 		{name: "unsupported protocol", token: "Bearer " + testWorkerToken, protocol: "2099-01-01", body: `{"jsonrpc":"2.0","id":1,"method":"ping"}`, status: 400},
-		{name: "bounded body", token: "Bearer " + testWorkerToken, body: strings.Repeat("x", 128*1024+1), status: 413},
+		{name: "bounded body", token: "Bearer " + testWorkerToken, body: strings.Repeat("x", maxMessageBytes+1), status: 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			method, path, media := tc.method, tc.path, tc.contentType

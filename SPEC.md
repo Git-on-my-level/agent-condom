@@ -15,7 +15,7 @@ When an autonomous agent thinks it needs a human decision, it submits an escalat
 1. **One node per machine.** An escalation is owned by the node that accepted it. Only the owner mutates an escalation's lifecycle state.
 2. **Zero-peer independence (R1).** A node with zero reachable peers still accepts, judges, auto-answers, bounces, delivers on every channel it drives locally, and returns answers.
 3. **Local fallback guaranteed (R2).** Config load fails unless every route chain ends in a channel the local node can drive itself (`home` is this node or `"*"`). A chain may start with channels homed on peers; it may never end on one.
-4. **Owner-local intake (R3).** CLI and stdio agents submit to `127.0.0.1` (`acdm ask` or `acdm mcp`), or to the one node named by `--url` / `ACDM_URL`; the daemon itself binds only to loopback. An optional authenticated worker-only HTTP MCP gateway on the daemon's host can accept remote workers and submit to that same local daemon. It owns no policy or state and exposes no operator API. There is no cross-node submission fallback list; a gateway outage never creates a replacement node on a client. This optional central-service mode extends the original local-only submission boundary without changing single-owner lifecycle semantics.
+4. **Owner-local intake (R3).** CLI and stdio agents submit to `127.0.0.1` (`acdm ask` or `acdm mcp`), or to the one node named by `--url` / `ACDM_URL`; the daemon itself binds only to loopback. An optional authenticated worker-only HTTP MCP gateway on the daemon's host can accept remote workers and submit to that same local daemon. It owns no policy or state and exposes no operator API. A second opt-in listener, `[http_intake]`, accepts bearer-authenticated asks over plain HTTP on a private network with the same limits. There is no cross-node submission fallback list; a gateway outage never creates a replacement node on a client. This optional central-service mode extends the original local-only submission boundary without changing single-owner lifecycle semantics.
 5. **Remote channels are just drivers over mTLS (R4).** Multi-machine support uses the exact same 5-verb `Driver` interface over mutual TLS (`httpPeerDriver`), not a replicated event log. Correctness never depends on background log sync.
 6. **Domain-agnostic core (R5).** Core Go code contains zero hardcoded reserved-class names, zero hardcoded issue trackers, and zero hardcoded human-surface prompt rules. All domain policy lives in composable Policy Packs and templates.
 
@@ -67,8 +67,10 @@ Optional fields:
 - `preferred_handle` (string) — optional surface handle/thread URI (generalizes `CALLBACK:` thread wake)
 - `callback` (`{ "type": "wait" }` or `{ "type": "exec", "preset": "...", "argv": [...], "env": {...}, "notify_routed": false }`)
 
+- `attachments` (`{ "path" | "id", "caption", "role" }[]`), `dashboard_links` (`{ "slug", "workspace", "label", "panel_id", "entity" }[]`), `visuals` (object[]) and `items` (`{ "id", "label", "detail", "consequence", "recommended" }[]`) — rich context for surfaces that can show it. Two or more `items` form a checklist answered per item in `closed.desk.item_verdicts`.
+
 Limits & Idempotency:
-- Max `question`: 8 KiB; max envelope body: 32 KiB (refused with HTTP `413` at intake).
+- Max `question`: 8 KiB; max envelope body: 32 KiB without `visuals`, which may add 192 KiB (refused with HTTP `413` at intake).
 - Same `(project, idempotency_key)` + identical canonical body → returns existing escalation and its current state/answer (`200`).
 - Same `(project, idempotency_key)` + different body → refused with HTTP `409 idempotency_conflict`.
 - Idempotency compares the canonical whole envelope, including `approval_requirement`. Reuse returns the existing receipt; it grants no execution authority and is not a fresh approval.
@@ -270,11 +272,22 @@ All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the work
 **Output.** Commands print one line of JSON on stdout. `--text` (or `--output text`) prints a readable form; `resolve` and `rule add` use `--text` for the answer or rule, so they take only `--output text`. `--json` is accepted everywhere. `init`, `mcp config`, `service --print` and `inbox --hook` print text by default. Errors leave stdout empty and print one JSON line of at most 300 bytes on stderr: `code`, `message`, `retryable`, `write_sent`, `next`. Results without a decision (exit 1, 3, 4, 6) stay on stdout, with a `note` where useful. `acdm help <command>` and `<command> --help` exit `0`.
 
 **Remote node.** Commands that call the node API accept `--url URL`, else `ACDM_URL`: `http://127.0.0.1:PORT` (the node or a tunnel) or `https://HOST`. The operator API has no login and rejects any `Host` other than `127.0.0.1`, so an HTTPS endpoint must be a private proxy that authenticates callers and rewrites `Host`. `inbox` items are files on the node's host; for `inbox`, `--url` only selects the node asked which items have closed.
+
+**HTTP intake.** `[http_intake]` in `config.toml` (`enabled`, `listen`, one of `token_env` and `token_file`, `max_body_bytes`, default 256 KiB) makes `acdm serve` open a listener for asks from other hosts. Every request needs `Authorization: Bearer TOKEN`; otherwise it gets a JSON `401`. The node refuses to start without a token.
+
+| Route | Result |
+| --- | --- |
+| `POST /v1/ask` | Stores an envelope through the same intake as the local API. Returns the escalation with `created`: `202` while open, `200` once closed. |
+| `GET /v1/ask/{id}[?wait=SECONDS]` | The current escalation, optionally long-polled for up to 25 seconds. |
+| `GET /v1/health` | `{ "ok", "version" }` |
+
+Remote asks may name a callback `preset` but not `argv` or `env`, and may not set `preferred_handle` or attach local files. Responses omit callback commands and environments. `acdm ask`, `submit` and `await` use this listener when a URL is configured and the variable named by `--token-env` (default `ACDM_TOKEN`) is set. They send the token over plain HTTP only to private addresses. The section is not part of the fleet config hash, so nodes may differ.
+
 Successful MCP tool results include `action_performed: false`; the tools never execute the requested action. `human_response` is true only for a `resolved` decision with nonblank `By`, `Surface`, and `DeliveryID`. It includes denials and is not itself approval. A repeated `acdm_ask` with an identical canonical envelope returns `duplicate: true` and the existing state or decision. A closed status or auto-answer does not establish human approval.
 
 The built-in `inbox` channel driver writes each delivery to `<data_dir>/inbox/<channel>/<delivery_id>.json` (dir `0700`, file `0600`); `options.dir` overrides the directory and `options.notify` runs a command with the packet on stdin after each new delivery. Alert notifications are stored as notices and do not count toward `max_open`.
 
-The HTTP gateway authenticates one trusted single-owner worker pool, not individual agents or tenants. Pool members can read or withdraw known pool asks, reuse project-scoped idempotency keys and supersede asks; `asker.id` is not authentication. Remote `preferred_handle` is cleared so only configured routes select token-bearing human surfaces. As with stdio, callbacks are stripped. Requests are limited to 128 KiB and eight concurrent calls; every nonempty Origin must match the configured HTTPS origin. The gateway supports JSON POST responses and notification acknowledgments, not SSE sessions. Human and operator capabilities remain host-local or in existing human channels. See [docs/amp.md](docs/amp.md) for setup.
+The HTTP gateway authenticates one trusted single-owner worker pool, not individual agents or tenants. Pool members can read or withdraw known pool asks, reuse project-scoped idempotency keys and supersede asks; `asker.id` is not authentication. Remote `preferred_handle` is cleared so only configured routes select token-bearing human surfaces. As with stdio, callbacks are stripped. Requests are limited to 288 KiB and eight concurrent calls; every nonempty Origin must match the configured HTTPS origin. The gateway supports JSON POST responses and notification acknowledgments, not SSE sessions. Human and operator capabilities remain host-local or in existing human channels. See [docs/amp.md](docs/amp.md) for setup.
 
 ---
 
