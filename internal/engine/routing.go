@@ -287,7 +287,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		DeliverRequest: types.DeliverRequest{
 			DeliveryID: d.DeliveryID, EscalationID: item.ID, Envelope: item.Envelope,
 			Judged: *item.Judged, Options: channel.Options, AnswerToken: token, SupersedesHandle: supersedes,
-			Notification: condition != "", Attempt: d.Attempts,
+			Notification: condition != "", CheckDuplicate: reconcile && condition == "",
 		},
 		AlertCondition: condition,
 	})
@@ -381,10 +381,15 @@ func (e *Engine) recordDelivered(ctx context.Context, d types.Delivery) error {
 
 func findOptions(channel config.ChannelConfig, subject *types.Subject) map[string]any {
 	options := channel.Options
-	if channel.Driver == "t3" && subject != nil && subject.Key != "" {
-		options = make(map[string]any, len(channel.Options)+1)
+	if channel.Driver == "t3" && subject != nil && (subject.Key != "" || subject.URL != "") {
+		options = make(map[string]any, len(channel.Options)+2)
 		maps.Copy(options, channel.Options)
-		options["subject_key"] = subject.Key
+		if subject.Key != "" {
+			options["subject_key"] = subject.Key
+		}
+		if subject.URL != "" {
+			options["subject_url"] = subject.URL
+		}
 	}
 	return options
 }

@@ -265,7 +265,7 @@ func TestT3FullWindowRequiresMarker(t *testing.T) {
 				t.Fatalf("Find = %+v, %v", found, err)
 			}
 			req := types.DeliverRequest{
-				DeliveryID: "delivery-1", Attempt: 2,
+				DeliveryID: "delivery-1", CheckDuplicate: true,
 				Envelope: types.Envelope{Subject: &types.Subject{Key: "subject"}},
 			}
 			out, err := d.Deliver(t.Context(), req)
@@ -280,11 +280,17 @@ func TestT3FullWindowRequiresMarker(t *testing.T) {
 				t.Fatalf("Deliver = %+v, %v", out, err)
 			}
 			before := shows
-			for i, attempt := range []int{0, 1, 2} {
-				req.Attempt, req.Notification = attempt, attempt == 2
+			for i, tc := range []struct {
+				checkDuplicate bool
+				notification   bool
+			}{
+				{checkDuplicate: false, notification: false},
+				{checkDuplicate: true, notification: true},
+			} {
+				req.CheckDuplicate, req.Notification = tc.checkDuplicate, tc.notification
 				out, err := d.Deliver(t.Context(), req)
 				if err != nil || out.Handle != "thread-1" || out.Status != types.DeliveryDelivered || sends != i+1 || shows != before {
-					t.Fatalf("attempt=%d notification=%t: got %+v, %v, sends=%d additional shows=%d", attempt, req.Notification, out, err, sends, shows-before)
+					t.Fatalf("checkDuplicate=%t notification=%t: got %+v, %v, sends=%d additional shows=%d", tc.checkDuplicate, tc.notification, out, err, sends, shows-before)
 				}
 			}
 		})

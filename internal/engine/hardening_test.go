@@ -59,8 +59,8 @@ func TestRecoveredEmptyFindRequeuesForSend(t *testing.T) {
 	f.router.deliverErr["operator"] = types.ErrUncertain
 	f.router.findErr = map[string]error{"operator": types.ErrTransient}
 	tick(t, f)
-	if len(f.router.delivered) != 2 || f.router.delivered[0].request.Attempt != 1 || f.router.delivered[1].request.Attempt != 2 || f.router.finds != 1 {
-		t.Fatalf("expected two sends and one failed Find, sends=%+v finds=%d", f.router.delivered, f.router.finds)
+	if len(f.router.delivered) != 2 || f.router.delivered[0].request.CheckDuplicate || f.router.delivered[1].request.CheckDuplicate || f.router.finds != 1 {
+		t.Fatalf("expected two sends without duplicate check and one failed Find, sends=%+v finds=%d", f.router.delivered, f.router.finds)
 	}
 	f.router.findErr = nil
 	f.clock.Advance(2 * time.Minute)
@@ -72,8 +72,29 @@ func TestRecoveredEmptyFindRequeuesForSend(t *testing.T) {
 	delete(f.router.deliverErr, "operator")
 	f.clock.Advance(5 * time.Minute)
 	tick(t, f)
-	if len(f.router.delivered) != 3 || f.router.delivered[2].request.Attempt != 3 || f.router.finds != 2 {
+	if len(f.router.delivered) != 3 || f.router.delivered[2].request.CheckDuplicate || f.router.finds != 2 {
 		t.Fatalf("expected resend, sends=%d finds=%d", len(f.router.delivered), f.router.finds)
+	}
+}
+
+func TestTransientRetryDoesNotBlockLongT3Thread(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "t3"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	env := packet("transient-retry-long-t3")
+	env.Subject = &types.Subject{Key: "long-thread"}
+	item := intake(t, f, env)
+	f.router.deliverErr["operator"] = types.ErrTransient
+	tick(t, f)
+	delete(f.router.deliverErr, "operator")
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
+	if err != nil || d.Status != types.DeliveryDelivered || len(f.router.delivered) != 2 || f.router.finds != 0 {
+		t.Fatalf("delivery=%+v err=%v sends=%d finds=%d", d, err, len(f.router.delivered), f.router.finds)
+	}
+	if f.router.delivered[0].request.CheckDuplicate || f.router.delivered[1].request.CheckDuplicate {
+		t.Fatalf("transient retry must not set CheckDuplicate: %+v", f.router.delivered)
 	}
 }
 

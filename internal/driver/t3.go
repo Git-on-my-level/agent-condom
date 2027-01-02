@@ -263,7 +263,7 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 	}
 	data := packetFields(req)
 	thread := selectThread(threads, data)
-	if req.Attempt > 1 && !req.Notification {
+	if req.CheckDuplicate && !req.Notification {
 		key := data.Key
 		if key == "" {
 			key = option(req.Options, "subject_key")
@@ -421,7 +421,7 @@ func (d *T3Driver) Find(ctx context.Context, req types.FindRequest) (types.FindR
 	if err != nil {
 		return types.FindResponse{}, err
 	}
-	found, err := d.findMarker(ctx, options, threads, req.DeliveryID, option(options, "subject_key"), "", "", true)
+	found, err := d.findMarker(ctx, options, threads, req.DeliveryID, option(options, "subject_key"), option(options, "subject_url"), "", true)
 	if err != nil || found.ID == "" {
 		return types.FindResponse{}, err
 	}
