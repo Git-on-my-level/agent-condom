@@ -273,7 +273,7 @@ All commands read `node.toml` and `config.toml` from `$ACDM_HOME`, else the work
 
 **Remote node.** Commands that call the node API accept `--url URL`, else `ACDM_URL`: `http://127.0.0.1:PORT` (the node or a tunnel) or `https://HOST`. The operator API has no login and rejects any `Host` other than `127.0.0.1`, so an HTTPS endpoint must be a private proxy that authenticates callers and rewrites `Host`. `inbox` items are files on the node's host; for `inbox`, `--url` only selects the node asked which items have closed.
 
-**HTTP intake.** `[http_intake]` in `config.toml` (`enabled`, `listen`, one of `token_env` and `token_file`, `max_body_bytes`, default 256 KiB) makes `acdm serve` open a listener for asks from other hosts. Every request needs `Authorization: Bearer TOKEN`; otherwise it gets a JSON `401`. The node refuses to start without a token.
+**HTTP intake.** `[http_intake]` in `config.toml` (`enabled`, `listen`, one of `token_env` and `token_file`, `max_body_bytes`, default 256 KiB) makes `acdm serve` open a listener for asks from other hosts. Every request needs `Authorization: Bearer TOKEN`; otherwise it gets a JSON `401`. The node refuses to start without a bearer token of at least 32 non-whitespace bytes, and rejects empty, unspecified, or public IP `listen` addresses.
 
 | Route | Result |
 | --- | --- |

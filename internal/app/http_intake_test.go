@@ -57,13 +57,14 @@ chain = ["inbox"]
 		t.Fatalf("served without a token: %v", err)
 	}
 
-	t.Setenv("INTAKE_SERVE_TEST", "serve-secret")
+	const serveToken = "serve-secret-token-0123456789abcdef"
+	t.Setenv("INTAKE_SERVE_TEST", serveToken)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- runtime.Serve(ctx, node, cfg) }()
 
-	remote, err := api.NewIntakeClient("http://"+intake, "serve-secret")
+	remote, err := api.NewIntakeClient("http://"+intake, serveToken)
 	if err != nil {
 		t.Fatal(err)
 	}

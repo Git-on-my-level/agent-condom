@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -35,8 +36,8 @@ type intakeResult struct {
 // NewIntakeHandler exposes only submission and status to bearer-token holders.
 // The operator API has no login and is never reachable from here.
 func NewIntakeHandler(service Service, opts IntakeOptions) (http.Handler, error) {
-	if opts.Token == "" || strings.ContainsAny(opts.Token, " \t\r\n") {
-		return nil, errors.New("HTTP intake requires a nonempty bearer token without whitespace")
+	if len(opts.Token) < 32 || strings.ContainsFunc(opts.Token, unicode.IsSpace) {
+		return nil, errors.New("HTTP intake bearer token must contain at least 32 non-whitespace bytes")
 	}
 	maxBody := cmp.Or(opts.MaxBodyBytes, types.MaxIntakeBytes)
 	remote := remoteIntake{service}

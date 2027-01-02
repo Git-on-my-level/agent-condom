@@ -3,11 +3,14 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Git-on-my-level/agent-condom/internal/netaddr"
 )
 
 // Validate checks channel homes, local fallback (R2), pack references, and
@@ -138,10 +141,20 @@ func validateHTTPIntake(h HTTPIntakeConfig) error {
 	if strings.TrimSpace(h.Listen) == "" {
 		return fmt.Errorf("http_intake.listen: an address is required, for example 127.0.0.1:8787")
 	}
-	if _, port, err := net.SplitHostPort(h.Listen); err != nil {
+	host, port, err := net.SplitHostPort(h.Listen)
+	if err != nil {
 		return fmt.Errorf("http_intake.listen: invalid HOST:PORT %q", h.Listen)
-	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("http_intake.listen: invalid port in %q", h.Listen)
+	}
+	if host == "" {
+		return fmt.Errorf("http_intake.listen: refusing unspecified host in %q; bind to a loopback, private, or overlay address", h.Listen)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.IsUnspecified() || !netaddr.Private(ip) {
+			return fmt.Errorf("http_intake.listen: refusing cleartext bind on public or unspecified address %q", h.Listen)
+		}
 	}
 	hasEnv, hasFile := strings.TrimSpace(h.TokenEnv) != "", strings.TrimSpace(h.TokenFile) != ""
 	if !hasEnv && !hasFile {
