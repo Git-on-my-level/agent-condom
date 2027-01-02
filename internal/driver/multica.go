@@ -87,6 +87,14 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 		body = prefix + "Follow-up question in ANX (still open)\n\n" + payload.Body + "\n\nReply with acdm reply " + e.ID + " --version " + fmt.Sprint(payload.Version) + " --text ..."
 	case e.Closed.State == types.ClosedExpired:
 		body = prefix + "ANX ask expired without authorization."
+	case e.Closed.State == types.ClosedAutoAnswered:
+		body = prefix + "Auto-answered by acdm\n\n" + cmp.Or(e.Closed.Text, e.Closed.Choice, e.Closed.Reason)
+	case e.Closed.State == types.ClosedChore:
+		body = prefix + "Closed as chore without authorization.\n\n" + cmp.Or(e.Closed.Text, e.Closed.Reason)
+	case e.Closed.State == types.ClosedDuplicate:
+		body = prefix + "Closed as duplicate without authorization.\n\n" + cmp.Or(e.Closed.Text, e.Closed.Reason)
+	case e.Closed.State == types.ClosedUndeliverable:
+		body = prefix + "ANX ask closed undeliverable without authorization.\n\n" + cmp.Or(e.Closed.Text, e.Closed.Reason)
 	default:
 		answer := e.Closed.Text
 		if e.Closed.Choice != "" && e.Closed.Choice != answer {
@@ -100,7 +108,7 @@ func NotifyMultica(ctx context.Context, payload types.CallbackPayload) error {
 		}
 		body = prefix + cmp.Or(e.Closed.By, "The reviewer") + verb + "\n\n" + answer
 		if e.Closed.State == types.ClosedBounced {
-			body = prefix + "Returned to owner without authorization.\n\n" + answer
+			body = prefix + "Returned to owner without authorization.\n\n" + cmp.Or(answer, e.Closed.Reason)
 		}
 		if a := e.Closed.Desk; a != nil && a.Comment != "" {
 			body += "\n\nComment: " + a.Comment

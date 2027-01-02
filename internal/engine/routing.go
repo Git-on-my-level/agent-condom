@@ -333,7 +333,7 @@ func (e *Engine) bounceDelivery(ctx context.Context, item types.Escalation, d ty
 		}
 	}
 	judged.Decision = "Returned for structured options: " + strings.Join(judged.Missing, "; ")
-	bounced, transition, err := e.db.CompleteDeliveryBounce(ctx, d, judged)
+	bounced, transition, err := e.db.CompleteDeliveryBounceWithCallback(ctx, d, judged, e.multicaFallback(item.Envelope))
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/config"
+	"github.com/Git-on-my-level/agent-condom/internal/driver"
 	"github.com/Git-on-my-level/agent-condom/internal/router"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -151,8 +152,35 @@ func (e *Engine) WithdrawWithReason(ctx context.Context, id, reason string) (typ
 	return e.close(ctx, id, closed)
 }
 
+func (e *Engine) hasSyncExternalDesk() bool {
+	for _, ch := range e.opts.Config.Channels {
+		if ch.IsDesk() && ch.Options["sync_external"] == true {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) multicaFallback(env types.Envelope) *types.CallbackSpec {
+	if !e.hasSyncExternalDesk() || !driver.HasMulticaIssue(env) {
+		return nil
+	}
+	if env.Callback != nil && env.Callback.Type != types.CallbackWait {
+		return nil
+	}
+	return &types.CallbackSpec{Type: "multica"}
+}
+
 func (e *Engine) close(ctx context.Context, id string, closed types.ClosedInfo) (types.Escalation, error) {
-	result, err := e.db.CloseEscalation(ctx, id, closed)
+	var fallback *types.CallbackSpec
+	if e.hasSyncExternalDesk() {
+		item, err := e.db.GetEscalation(ctx, id)
+		if err != nil {
+			return types.Escalation{}, err
+		}
+		fallback = e.multicaFallback(item.Envelope)
+	}
+	result, err := e.db.CloseWithCallback(ctx, id, closed, fallback)
 	if err == nil {
 		e.tryWithdraw(ctx, result.Withdraw, cmp.Or(closed.Reason, string(closed.State)))
 	}

@@ -175,3 +175,177 @@ func TestDeskSnapshotFollowUpWakesMulticaOnce(t *testing.T) {
 		t.Fatalf("callback %q, err %v", body, err)
 	}
 }
+
+func deskFixtureWithEval(t *testing.T, dir string, options *config.Config, ch config.ChannelConfig, eval evaluator) fixture {
+	t.Helper()
+	options.Channels = map[string]config.ChannelConfig{"operator": ch}
+	f := setup(t, dir, options, eval)
+	d, err := driver.NewDriver(ch, driver.Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := router.NewLocal("node", options, map[string]types.Driver{"operator": d}, f.db, f.clock)
+	f.engine, err = engine.New(f.db, eval, localRouter{local}, engine.Options{Config: options, Clock: f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestANXSyncExternalNonAnswerCloses(t *testing.T) {
+	t.Run("expired", func(t *testing.T) {
+		mockMultica(t)
+		f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" {
+				if strings.HasSuffix(r.URL.Path, "/withdraw") {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+				return
+			}
+			io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t"}]}`)
+		})
+		env := packet("anx-expire")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tick(t, f)
+		f.clock.Set(testTime.Add(7 * 24 * time.Hour))
+		tick(t, f)
+		assertClosed(t, f, item.ID, types.ClosedExpired)
+		tick(t, f)
+		body, err := os.ReadFile(os.Getenv("OUT"))
+		if err != nil || strings.Count(string(body), "expired without authorization") != 1 ||
+			!strings.Contains(string(body), "[@Owner](mention://agent/owner-id)") {
+			t.Fatalf("callback %q, err %v", body, err)
+		}
+		// Stored intake envelope must not be mutated with the fallback callback.
+		got := escalation(t, f, item.ID)
+		if got.Envelope.Callback != nil {
+			t.Fatalf("stored envelope callback mutated: %+v", got.Envelope.Callback)
+		}
+	})
+
+	t.Run("auto_answer", func(t *testing.T) {
+		mockMultica(t)
+		ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
+		})
+		f := deskFixtureWithEval(t, t.TempDir(), cfg(), ch, judgment(types.OutcomeAutoAnswer))
+		env := packet("anx-auto")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tick(t, f)
+		tick(t, f)
+		assertClosed(t, f, item.ID, types.ClosedAutoAnswered)
+		body, err := os.ReadFile(os.Getenv("OUT"))
+		if err != nil || strings.Count(string(body), "Full answer text") != 1 ||
+			!strings.Contains(string(body), "Auto-answered by acdm") ||
+			strings.Contains(string(body), "decided in ANX") {
+			t.Fatalf("callback %q, err %v", body, err)
+		}
+	})
+
+	t.Run("explicit_exec_callback_wins", func(t *testing.T) {
+		mockMultica(t)
+		ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
+		})
+		f := deskFixtureWithEval(t, t.TempDir(), cfg(), ch, judgment(types.OutcomeAutoAnswer))
+		env := packet("anx-explicit-exec")
+		env.ExternalRef = "multica:SCA-123"
+		execOut := captureDeskCallbacks(t, &env)
+		item := intake(t, f, env)
+		tick(t, f)
+		assertClosed(t, f, item.ID, types.ClosedAutoAnswered)
+		cb, err := f.db.GetCallback(t.Context(), item.ID+":closed")
+		if err != nil || cb.Status != types.CallbackDone {
+			t.Fatalf("exec callback = %+v, err %v", cb, err)
+		}
+		if _, err := os.Stat(execOut); err != nil {
+			t.Fatalf("exec output missing: %v", err)
+		}
+		if _, err := os.Stat(os.Getenv("OUT")); !os.IsNotExist(err) {
+			t.Fatalf("expected no multica comment when explicit exec callback is set, stat err = %v", err)
+		}
+	})
+
+	t.Run("withdraw_enqueues_nothing", func(t *testing.T) {
+		mockMultica(t)
+		f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/withdraw") {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if r.Method == "POST" {
+				io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+				return
+			}
+			io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t"}]}`)
+		})
+		env := packet("anx-withdraw")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tick(t, f)
+		withdrawn, err := f.engine.Withdraw(t.Context(), item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if withdrawn.Envelope.Callback != nil {
+			t.Fatalf("returned escalation on withdraw leaked fallback callback: %+v", withdrawn.Envelope.Callback)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation on withdraw leaked fallback callback: %+v", persisted.Envelope.Callback)
+		}
+		callbacks, err := f.db.ListCallbacks(t.Context())
+		if err != nil || len(callbacks) != 0 {
+			t.Fatalf("withdraw callbacks = %+v, err %v", callbacks, err)
+		}
+	})
+
+	t.Run("desk_structured_options_bounce", func(t *testing.T) {
+		mockMultica(t)
+		ch := deskConfig(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
+		})
+		ch.Options["require_options"] = true
+		f := deskFixtureWithEval(t, t.TempDir(), cfg(), ch, judgment(types.OutcomeEscalate))
+		env := packet("anx-bounce-options")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tick(t, f)
+		assertClosed(t, f, item.ID, types.ClosedBounced)
+		body, err := os.ReadFile(os.Getenv("OUT"))
+		if err != nil || strings.Count(string(body), "Returned to owner without authorization") != 1 {
+			t.Fatalf("callback %q, err %v", body, err)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation on bounce leaked fallback callback: %+v", persisted.Envelope.Callback)
+		}
+	})
+
+	t.Run("close_with_callback_keeps_returned_and_persisted_envelope_clean", func(t *testing.T) {
+		f := anxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
+		})
+		env := packet("anx-no-leak")
+		env.ExternalRef = "multica:SCA-123"
+		item := intake(t, f, env)
+		tr, err := f.db.CloseWithCallback(t.Context(), item.ID, types.ClosedInfo{
+			State: types.ClosedExpired, Reason: "expired",
+		}, &types.CallbackSpec{Type: "multica"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr.Escalation.Envelope.Callback != nil {
+			t.Fatalf("returned escalation leaked fallback callback: %+v", tr.Escalation.Envelope.Callback)
+		}
+		if persisted := escalation(t, f, item.ID); persisted.Envelope.Callback != nil {
+			t.Fatalf("persisted escalation leaked fallback callback: %+v", persisted.Envelope.Callback)
+		}
+		cb, err := f.db.GetCallback(t.Context(), item.ID+":closed")
+		if err != nil || cb.Payload.Escalation.Envelope.Callback == nil || cb.Payload.Escalation.Envelope.Callback.Type != "multica" {
+			t.Fatalf("queued callback = %+v, err %v", cb, err)
+		}
+	})
+}

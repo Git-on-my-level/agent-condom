@@ -147,7 +147,7 @@ func (s *Store) CreateOrGetEscalationTTL(ctx context.Context, envelope types.Env
 		}
 		closed, err := closeTx(ctx, tx, old, types.ClosedInfo{
 			State: types.ClosedWithdrawn, Reason: "superseded by " + id, SupersededBy: id, ClosedAt: now,
-		}, nil)
+		}, nil, nil)
 		result.Withdraw = closed.Withdraw
 		return err
 	})
@@ -198,6 +198,12 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 // escalation as bounced (when under the 24h bounce cap) or leaves it open in
 // routing state so the caller routes a bounce-loop alert.
 func (s *Store) CompleteDeliveryBounce(ctx context.Context, d types.Delivery, judged types.Judged) (bounced bool, result Transition, err error) {
+	return s.CompleteDeliveryBounceWithCallback(ctx, d, judged, nil)
+}
+
+// CompleteDeliveryBounceWithCallback is CompleteDeliveryBounce with an optional
+// fallback callback applied only to the queued callback snapshot when closed.
+func (s *Store) CompleteDeliveryBounceWithCallback(ctx context.Context, d types.Delivery, judged types.Judged, fallback *types.CallbackSpec) (bounced bool, result Transition, err error) {
 	err = transact(ctx, s.db, func(tx *sql.Tx) error {
 		now := s.clock.Now().UTC()
 		d.Status = types.DeliveryRejected
@@ -232,7 +238,7 @@ func (s *Store) CompleteDeliveryBounce(ctx context.Context, d types.Delivery, ju
 			bounced = true
 			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
 				State: types.ClosedBounced, Text: judged.Decision, ClosedAt: now,
-			}, nil)
+			}, nil, fallback)
 			return err
 		}
 		result = Transition{Escalation: e}
@@ -288,6 +294,12 @@ func recentBouncesTx(ctx context.Context, q queryRower, e types.Envelope, now ti
 // CloseEscalation handles non-human terminals. Human answers must use
 // ResolveEscalation so token validation and the first-answer check are atomic.
 func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.ClosedInfo) (Transition, error) {
+	return s.CloseWithCallback(ctx, id, closed, nil)
+}
+
+// CloseWithCallback closes an escalation like CloseEscalation, applying
+// fallback only to the queued callback snapshot when no explicit callback is set.
+func (s *Store) CloseWithCallback(ctx context.Context, id string, closed types.ClosedInfo, fallback *types.CallbackSpec) (Transition, error) {
 	switch closed.State {
 	case types.ClosedChore, types.ClosedDuplicate, types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedWithdrawn, types.ClosedExpired,
 		types.ClosedUndeliverable, types.ClosedShadowed, types.ClosedAnsweredElsewhere:
@@ -301,7 +313,7 @@ func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.Clo
 			return err
 		}
 		closed.ClosedAt = s.clock.Now().UTC()
-		result, err = closeTx(ctx, tx, e, closed, nil)
+		result, err = closeTx(ctx, tx, e, closed, nil, fallback)
 		return err
 	})
 	if err != nil {
@@ -379,7 +391,7 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 			Surface: d.Channel, DeliveryID: d.DeliveryID, ClosedAt: now,
 		}
 		if returned(e, &closed) {
-			result, err = closeTx(ctx, tx, e, closed, nil)
+			result, err = closeTx(ctx, tx, e, closed, nil, nil)
 			return err
 		}
 		var precedent *types.Precedent
@@ -431,7 +443,7 @@ func (s *Store) resolveEscalation(ctx context.Context, id string, answer Resolut
 				}
 			}
 		}
-		result, err = closeTx(ctx, tx, e, closed, precedent)
+		result, err = closeTx(ctx, tx, e, closed, precedent, nil)
 		return err
 	})
 	if err != nil {
@@ -447,7 +459,7 @@ func validateAnswerAttribution(envelope types.Envelope, by string) error {
 	return nil
 }
 
-func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.ClosedInfo, precedent *types.Precedent) (Transition, error) {
+func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.ClosedInfo, precedent *types.Precedent, fallback *types.CallbackSpec) (Transition, error) {
 	if e.Closed != nil {
 		return Transition{}, &AlreadyClosedError{Closed: *e.Closed}
 	}
@@ -464,7 +476,12 @@ func closeTx(ctx context.Context, tx *sql.Tx, e types.Escalation, closed types.C
 	e.State, e.Closed, e.UpdatedAt = types.StateClosed, &closed, closed.ClosedAt
 	switch closed.State {
 	case types.ClosedChore, types.ClosedDuplicate, types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedResolved, types.ClosedExpired, types.ClosedUndeliverable:
-		if err := enqueueCallback(ctx, tx, e, types.CallbackPhaseClosed, nil, closed.ClosedAt); err != nil {
+		cbEsc := e
+		if fallback != nil && (cbEsc.Envelope.Callback == nil || cbEsc.Envelope.Callback.Type == types.CallbackWait) {
+			// Only the queued callback snapshot changes. Keep returned and stored escalations intact.
+			cbEsc.Envelope.Callback = fallback
+		}
+		if err := enqueueCallback(ctx, tx, cbEsc, types.CallbackPhaseClosed, nil, closed.ClosedAt); err != nil {
 			return Transition{}, err
 		}
 	}

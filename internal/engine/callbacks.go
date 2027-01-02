@@ -18,6 +18,8 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
+var callbackFinished func()
+
 func (e *Engine) runCallbacks(ctx context.Context) error {
 	callbacks, err := e.db.DueCallbacks(ctx)
 	if err != nil {
@@ -29,19 +31,32 @@ func (e *Engine) runCallbacks(ctx context.Context) error {
 			return errors.Join(all, ctx.Err())
 		}
 		transient, runErr := e.execCallback(ctx, c.Payload)
-		if ctx.Err() != nil {
-			return errors.Join(all, ctx.Err())
+		if callbackFinished != nil {
+			callbackFinished()
 		}
 		if runErr == nil {
-			err = e.db.CompleteCallback(ctx, c)
+			commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err = e.db.CompleteCallback(commitCtx, c)
+			cancel()
+		} else if ctx.Err() != nil {
+			return errors.Join(all, ctx.Err())
 		} else {
 			err = e.db.FailCallback(ctx, c, transient, runErr.Error(), e.opts.Config.Alerts.RepeatH)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			all = errors.Join(all, err)
 		}
+		if ctx.Err() != nil {
+			return errors.Join(all, ctx.Err())
+		}
 	}
 	return all
+}
+
+func (e *Engine) markAlertSent(ctx context.Context, id string) error {
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return e.db.MarkAlertSent(commitCtx, id)
 }
 
 func (e *Engine) execCallback(ctx context.Context, payload types.CallbackPayload) (transient bool, err error) {
@@ -170,7 +185,7 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 		if a.Condition == store.AlertJudgeOutage {
 			err := e.notify(ctx, AlertNotification{ID: a.ID + ":" + strings.Join(a.ObjectIDs, ""), Condition: a.Condition, Error: "Judge unavailable. Requests held for automatic retry."})
 			if err == nil {
-				err = e.db.MarkAlertSent(ctx, a.ID)
+				err = e.markAlertSent(ctx, a.ID)
 			}
 			all = errors.Join(all, err)
 			continue
@@ -239,7 +254,7 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 				all = errors.Join(all, err)
 				continue
 			}
-			if err := e.db.MarkAlertSent(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
+			if err := e.markAlertSent(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
 				all = errors.Join(all, err)
 			}
 			continue
@@ -277,7 +292,7 @@ func (e *Engine) runAlerts(ctx context.Context) error {
 			all = errors.Join(all, err)
 			continue
 		}
-		if err := e.db.MarkAlertSent(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
+		if err := e.markAlertSent(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
 			all = errors.Join(all, err)
 		}
 	}

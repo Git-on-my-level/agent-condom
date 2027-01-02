@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strconv"
@@ -18,6 +19,11 @@ import (
 )
 
 type deskRouter interface{ Desk(string) *driver.Desk }
+
+type attributionSkipError struct{ err error }
+
+func (e attributionSkipError) Error() string { return e.err.Error() }
+func (e attributionSkipError) Unwrap() error { return e.err }
 
 // Run even with no active deliveries. A direct answer can correct a relay
 // long after the originating escalation left the active poll set.
@@ -37,7 +43,10 @@ func (e *Engine) deskEvents(ctx context.Context, wake bool) (map[string]bool, er
 			continue
 		}
 		if err := e.readDeskEvents(ctx, channel, desk, backlog); err != nil {
-			e.deskAfter[channel] = e.opts.Clock.Now().Add(time.Minute)
+			var skipped attributionSkipError
+			if !errors.As(err, &skipped) {
+				e.deskAfter[channel] = e.opts.Clock.Now().Add(time.Minute)
+			}
 			if !errors.Is(err, driver.ErrNoDeskEvents) {
 				all = errors.Join(all, fmt.Errorf("Desk events %s: %w", channel, err))
 			}
@@ -63,6 +72,7 @@ func (e *Engine) readDeskEvents(ctx context.Context, channel string, desk *drive
 	if err != nil {
 		return err
 	}
+	var skipped error
 	for _, event := range page.Events {
 		if event.AskID == "" || (event.Kind != "reply" && event.Kind != "decide" && event.Kind != "answer.corrected") {
 			continue
@@ -77,7 +87,7 @@ func (e *Engine) readDeskEvents(ctx context.Context, channel string, desk *drive
 			if json.Unmarshal(event.RequestState, &state) == nil && state.DeliveryID != "" {
 				pending, err := e.db.GetDelivery(ctx, state.DeliveryID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return err
+					return errors.Join(skipped, err)
 				}
 				if pending.Channel == channel && (pending.Status == types.DeliveryPending || pending.Status == types.DeliveryUncertain) {
 					return nil
@@ -86,19 +96,24 @@ func (e *Engine) readDeskEvents(ctx context.Context, channel string, desk *drive
 			continue
 		}
 		if err != nil {
-			return err
+			return errors.Join(skipped, err)
 		}
 		p, err := driver.DeskEventResult(event)
 		if err != nil {
-			return err
+			return errors.Join(skipped, err)
 		}
 		if err = e.applyResult(ctx, d, p, &event); err != nil {
-			return err
+			if errors.Is(err, store.ErrAnswerAttribution) {
+				log.Printf("acdm: Desk events %s: skipping seq %d for delivery %s: %v", channel, event.Seq, d.DeliveryID, err)
+				skipped = errors.Join(skipped, fmt.Errorf("seq %d (%s): %w", event.Seq, d.DeliveryID, err))
+				continue
+			}
+			return errors.Join(skipped, err)
 		}
 	}
 	if page.NextCursor > after {
 		if err = e.db.SetKV(ctx, key, strconv.FormatInt(page.NextCursor, 10)); err != nil {
-			return err
+			return errors.Join(skipped, err)
 		}
 	}
 	delete(e.deskAfter, channel)
@@ -107,6 +122,9 @@ func (e *Engine) readDeskEvents(ctx context.Context, channel string, desk *drive
 		e.WakeANX()
 	} else if page.NextPollMS > 0 {
 		e.deskAfter[channel] = e.opts.Clock.Now().Add(time.Duration(min(page.NextPollMS, 60000)) * time.Millisecond)
+	}
+	if skipped != nil {
+		return attributionSkipError{err: skipped}
 	}
 	return nil
 }
