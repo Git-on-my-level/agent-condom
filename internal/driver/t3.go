@@ -263,16 +263,18 @@ func (d *T3Driver) Deliver(ctx context.Context, req types.DeliverRequest) (types
 	}
 	data := packetFields(req)
 	thread := selectThread(threads, data)
-	key := data.Key
-	if key == "" {
-		key = option(req.Options, "subject_key")
-	}
-	found, err := d.findMarker(ctx, req.Options, threads, req.DeliveryID, key, data.SubjectURL, thread.ID, false)
-	if err != nil {
-		return types.DeliverResponse{}, err
-	}
-	if found.ID != "" {
-		return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: found.ID, URL: found.Link}, nil
+	if req.Attempt > 1 && !req.Notification {
+		key := data.Key
+		if key == "" {
+			key = option(req.Options, "subject_key")
+		}
+		found, err := d.findMarker(ctx, req.Options, threads, req.DeliveryID, key, data.SubjectURL, thread.ID, false)
+		if err != nil {
+			return types.DeliverResponse{}, err
+		}
+		if found.ID != "" {
+			return types.DeliverResponse{Status: types.DeliveryDelivered, Handle: found.ID, URL: found.Link}, nil
+		}
 	}
 	now := d.clock.Now()
 	cutoff := now.Add(-24 * time.Hour)

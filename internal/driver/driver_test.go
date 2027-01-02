@@ -240,11 +240,16 @@ func TestT3FullWindowRequiresMarker(t *testing.T) {
 			if marker {
 				messages[99]["text"] = "acdm delivery_id: delivery-1"
 			}
+			sends, shows := 0, 0
 			d := NewT3Driver(func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 				switch argv[2] {
 				case "list":
 					return []byte(`[{"threadId":"thread-1","title":"Example (subject)"}]`), nil
+				case "send":
+					sends++
+					return []byte(`{"threadId":"thread-1"}`), nil
 				case "show":
+					shows++
 					return json.Marshal(map[string]any{"messages": messages})
 				default:
 					t.Fatalf("unexpected write %v", argv)
@@ -259,13 +264,28 @@ func TestT3FullWindowRequiresMarker(t *testing.T) {
 			} else if !errors.Is(err, types.ErrUncertain) || found.Handle != nil {
 				t.Fatalf("Find = %+v, %v", found, err)
 			}
-			out, err := d.Deliver(t.Context(), types.DeliverRequest{DeliveryID: "delivery-1", Envelope: types.Envelope{PreferredHandle: "thread-1"}})
+			req := types.DeliverRequest{
+				DeliveryID: "delivery-1", Attempt: 2,
+				Envelope: types.Envelope{Subject: &types.Subject{Key: "subject"}},
+			}
+			out, err := d.Deliver(t.Context(), req)
+			if sends != 0 {
+				t.Fatal("retry sent a duplicate")
+			}
 			if marker {
 				if err != nil || out.Handle != "thread-1" || out.Status != types.DeliveryDelivered {
 					t.Fatalf("Deliver = %+v, %v", out, err)
 				}
 			} else if !errors.Is(err, types.ErrUncertain) {
 				t.Fatalf("Deliver = %+v, %v", out, err)
+			}
+			before := shows
+			for i, attempt := range []int{0, 1, 2} {
+				req.Attempt, req.Notification = attempt, attempt == 2
+				out, err := d.Deliver(t.Context(), req)
+				if err != nil || out.Handle != "thread-1" || out.Status != types.DeliveryDelivered || sends != i+1 || shows != before {
+					t.Fatalf("attempt=%d notification=%t: got %+v, %v, sends=%d additional shows=%d", attempt, req.Notification, out, err, sends, shows-before)
+				}
 			}
 		})
 	}

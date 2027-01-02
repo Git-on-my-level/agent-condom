@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agent-condom/internal/config"
 	"github.com/Git-on-my-level/agent-condom/internal/store"
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
@@ -52,14 +53,17 @@ func (e *Engine) route(ctx context.Context, item types.Escalation, chain []strin
 			continue
 		}
 		if d.NextRetryAt != nil && e.opts.Clock.Now().Before(*d.NextRetryAt) {
-			// A pending retry follows a known transient failure. Once the
-			// home is deaf, advance without waiting for its retry deadline.
-			// Uncertain deliveries still need reconciliation.
+			// Only a known send failure can fail over early. A failed Find
+			// leaves the original send unresolved even if the home goes deaf.
 			// The last retryable channel waits out its retry, so a requeued
 			// chain cannot spend its rounds in consecutive ticks.
 			health, ok := e.router.(interface{ Deaf(string) bool })
 			if d.Status != types.DeliveryPending || !ok || !health.Deaf(channel) {
 				return nil
+			}
+			reconcile, err := e.needsFind(ctx, d)
+			if err != nil || reconcile {
+				return err
 			}
 			// A rejected suffix is permanently unavailable for this packet.
 			next := i + 1
@@ -283,7 +287,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		DeliverRequest: types.DeliverRequest{
 			DeliveryID: d.DeliveryID, EscalationID: item.ID, Envelope: item.Envelope,
 			Judged: *item.Judged, Options: channel.Options, AnswerToken: token, SupersedesHandle: supersedes,
-			Notification: condition != "",
+			Notification: condition != "", Attempt: d.Attempts,
 		},
 		AlertCondition: condition,
 	})
@@ -375,20 +379,29 @@ func (e *Engine) recordDelivered(ctx context.Context, d types.Delivery) error {
 	return e.db.RecordDelivery(ctx, d)
 }
 
-// reconcileDelivery returns an empty status when an uncertain attempt may be retried.
-func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condition string, subject *types.Subject) (types.DeliveryStatus, error) {
-	callCtx, cancel := e.channelContext(ctx, d.Channel)
-	defer cancel()
-	channel := e.opts.Config.Channels[d.Channel]
+func findOptions(channel config.ChannelConfig, subject *types.Subject) map[string]any {
 	options := channel.Options
 	if channel.Driver == "t3" && subject != nil && subject.Key != "" {
 		options = make(map[string]any, len(channel.Options)+1)
 		maps.Copy(options, channel.Options)
 		options["subject_key"] = subject.Key
 	}
+	return options
+}
+
+// reconcileDelivery returns an empty status when an uncertain attempt may be retried.
+func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condition string, subject *types.Subject) (types.DeliveryStatus, error) {
+	callCtx, cancel := e.channelContext(ctx, d.Channel)
+	defer cancel()
+	channel := e.opts.Config.Channels[d.Channel]
 	found, err := e.router.Find(callCtx, d.Channel, types.FindRequest{
-		DeliveryID: d.DeliveryID, Options: options,
+		DeliveryID: d.DeliveryID, Options: findOptions(channel, subject),
 	})
+	if err == nil || errors.Is(err, types.ErrPermanent) {
+		if deleteErr := e.db.DeleteKV(ctx, "find-attempt:"+d.DeliveryID); deleteErr != nil {
+			return "", deleteErr
+		}
+	}
 	if errors.Is(err, types.ErrPermanent) {
 		d.Status, d.NextRetryAt = types.DeliveryFailed, nil
 		return d.Status, e.db.RecordDelivery(ctx, d)
@@ -467,7 +480,7 @@ func (e *Engine) tryWithdraw(ctx context.Context, list []types.Delivery, reason 
 	for _, d := range list {
 		if d.Handle != "" {
 			// Recovery picks up any scheduled retry.
-			_ = e.withdrawDelivery(ctx, d, reason, false)
+			_ = e.withdrawDelivery(ctx, d, reason, nil)
 		}
 	}
 }
@@ -488,14 +501,14 @@ func (e *Engine) recoverWithdrawals(ctx context.Context) error {
 			if item.Closed != nil {
 				reason = cmp.Or(item.Closed.Reason, string(item.Closed.State))
 			}
-			err = e.withdrawDelivery(ctx, d, reason, true)
+			err = e.withdrawDelivery(ctx, d, reason, &item)
 		}
 		all = errors.Join(all, err)
 	}
 	return all
 }
 
-func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason string, find bool) error {
+func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason string, recovery *types.Escalation) error {
 	e.withdrawMu.Lock()
 	defer e.withdrawMu.Unlock()
 	current, err := e.db.GetDelivery(ctx, d.DeliveryID)
@@ -519,14 +532,15 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		attempt += current.Attempts
 	}
 	channel := e.opts.Config.Channels[current.Channel]
-	if find && current.Handle == "" {
+	find := recovery != nil && current.Handle == ""
+	if find {
 		reconcile, err := e.needsFind(ctx, current)
 		if err != nil {
 			return err
 		}
 		find = current.NextRetryAt == nil || reconcile
 	}
-	if find && current.Handle == "" {
+	if find {
 		key := "withdraw-find-after:" + current.DeliveryID
 		raw, err := e.db.GetKV(ctx, key)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -536,13 +550,18 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 			return nil
 		}
 		callCtx, cancel := e.channelContext(ctx, current.Channel)
-		result, err := e.router.Find(callCtx, current.Channel, types.FindRequest{DeliveryID: current.DeliveryID, Options: channel.Options})
+		result, err := e.router.Find(callCtx, current.Channel, types.FindRequest{
+			DeliveryID: current.DeliveryID, Options: findOptions(channel, recovery.Envelope.Subject),
+		})
 		cancel()
 		if err != nil {
 			after := e.opts.Clock.Now().Add(findBackoff(current.Attempts))
 			if saveErr := e.db.SetKV(ctx, key, after.UTC().Format(time.RFC3339Nano)); saveErr != nil {
 				return errors.Join(err, saveErr)
 			}
+			return err
+		}
+		if err := e.db.DeleteKV(ctx, key); err != nil {
 			return err
 		}
 		if result.Handle != nil {

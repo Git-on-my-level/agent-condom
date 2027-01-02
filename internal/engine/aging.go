@@ -68,7 +68,7 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 		}
 		switch next.Status {
 		case types.DeliveryDelivered:
-			return e.withdrawDelivery(ctx, from, staleReason, false)
+			return e.withdrawDelivery(ctx, from, staleReason, nil)
 		case types.DeliveryFailed, types.DeliveryRejected, types.DeliveryWithdrawn, types.DeliveryDismissed:
 			continue
 		}
@@ -81,7 +81,7 @@ func (e *Engine) handoffStale(ctx context.Context, item types.Escalation, from t
 		}
 		switch status {
 		case types.DeliveryDelivered:
-			return e.withdrawDelivery(ctx, from, staleReason, false)
+			return e.withdrawDelivery(ctx, from, staleReason, nil)
 		case types.DeliveryFailed, types.DeliveryRejected:
 			continue
 		default:
