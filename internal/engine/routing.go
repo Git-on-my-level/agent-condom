@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,10 +235,31 @@ func (e *Engine) requeueUndeliverable(ctx context.Context, item types.Escalation
 	return true, nil
 }
 
+func findBackoff(attempts int) time.Duration {
+	return deliveryBackoff[min(max(attempts-1, 0), len(deliveryBackoff)-1)]
+}
+
+// A pending retry can follow either a failed send or a failed Find. Only
+// the latter must reconcile before replacing the original answer token.
+func (e *Engine) needsFind(ctx context.Context, d types.Delivery) (bool, error) {
+	if d.Status != types.DeliveryPending || d.NextRetryAt == nil {
+		return d.Status == types.DeliveryUncertain || d.Status == types.DeliveryPending, nil
+	}
+	raw, err := e.db.GetKV(ctx, "find-attempt:"+d.DeliveryID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return raw == strconv.Itoa(d.Attempts), err
+}
+
 func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d types.Delivery, condition string) (types.DeliveryStatus, error) {
 	channel := e.opts.Config.Channels[d.Channel]
-	if d.Status == types.DeliveryPending && d.NextRetryAt == nil || d.Status == types.DeliveryUncertain {
-		status, err := e.reconcileDelivery(ctx, d, condition)
+	reconcile, err := e.needsFind(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	if reconcile {
+		status, err := e.reconcileDelivery(ctx, d, condition, item.Envelope.Subject)
 		if err != nil || status != "" {
 			return status, err
 		}
@@ -283,7 +305,7 @@ func (e *Engine) attemptDelivery(ctx context.Context, item types.Escalation, d t
 		// Explicit ErrTransient (such as a read-only OpenCount timeout) cannot
 		// have sent a packet and must not trigger the uncertain hold or Find scan.
 		d.Status = types.DeliveryPending
-		return e.reconcileDelivery(ctx, d, condition)
+		return e.reconcileDelivery(ctx, d, condition, item.Envelope.Subject)
 	case errors.Is(err, types.ErrRejected):
 		// A provider message may contain user-supplied text. Log only the class.
 		log.Printf("acdm: delivery %s on %s: %s", d.DeliveryID, d.Channel, types.ErrRejected)
@@ -347,28 +369,40 @@ func (e *Engine) bounceDelivery(ctx context.Context, item types.Escalation, d ty
 // recordDelivered records a delivery that reached the human and starts the
 // human's window then: every path to DeliveryDelivered goes through here.
 func (e *Engine) recordDelivered(ctx context.Context, d types.Delivery) error {
-	if err := e.db.RecordDelivery(ctx, d); err != nil {
-		return err
-	}
 	if ttl := e.opts.Config.Channels[d.Channel].HumanTTL(); ttl > 0 {
-		return e.db.ExtendExpiry(ctx, d.EscalationID, e.opts.Clock.Now().Add(ttl))
+		return e.db.RecordDeliveryExtend(ctx, d, e.opts.Clock.Now().Add(ttl))
 	}
-	return nil
+	return e.db.RecordDelivery(ctx, d)
 }
 
 // reconcileDelivery returns an empty status when an uncertain attempt may be retried.
-func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condition string) (types.DeliveryStatus, error) {
+func (e *Engine) reconcileDelivery(ctx context.Context, d types.Delivery, condition string, subject *types.Subject) (types.DeliveryStatus, error) {
 	callCtx, cancel := e.channelContext(ctx, d.Channel)
 	defer cancel()
+	channel := e.opts.Config.Channels[d.Channel]
+	options := channel.Options
+	if channel.Driver == "t3" && subject != nil && subject.Key != "" {
+		options = make(map[string]any, len(channel.Options)+1)
+		maps.Copy(options, channel.Options)
+		options["subject_key"] = subject.Key
+	}
 	found, err := e.router.Find(callCtx, d.Channel, types.FindRequest{
-		DeliveryID: d.DeliveryID, Options: e.opts.Config.Channels[d.Channel].Options,
+		DeliveryID: d.DeliveryID, Options: options,
 	})
 	if errors.Is(err, types.ErrPermanent) {
 		d.Status, d.NextRetryAt = types.DeliveryFailed, nil
 		return d.Status, e.db.RecordDelivery(ctx, d)
 	}
 	if err != nil {
-		return "", err
+		retry := e.opts.Clock.Now().Add(findBackoff(d.Attempts))
+		if d.Status != types.DeliveryUncertain {
+			d.Status = types.DeliveryPending
+			if err := e.db.SetKV(ctx, "find-attempt:"+d.DeliveryID, strconv.Itoa(d.Attempts)); err != nil {
+				return "", err
+			}
+		}
+		d.NextRetryAt = &retry
+		return d.Status, e.db.RecordDelivery(ctx, d)
 	}
 	if found.Handle != nil && *found.Handle != "" {
 		d.Status, d.Handle, d.NextRetryAt = types.DeliveryDelivered, *found.Handle, nil
@@ -485,11 +519,30 @@ func (e *Engine) withdrawDelivery(ctx context.Context, d types.Delivery, reason 
 		attempt += current.Attempts
 	}
 	channel := e.opts.Config.Channels[current.Channel]
-	if find && current.Handle == "" && (current.NextRetryAt == nil || current.Status == types.DeliveryUncertain) {
+	if find && current.Handle == "" {
+		reconcile, err := e.needsFind(ctx, current)
+		if err != nil {
+			return err
+		}
+		find = current.NextRetryAt == nil || reconcile
+	}
+	if find && current.Handle == "" {
+		key := "withdraw-find-after:" + current.DeliveryID
+		raw, err := e.db.GetKV(ctx, key)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if after, err := time.Parse(time.RFC3339Nano, raw); err == nil && e.opts.Clock.Now().Before(after) {
+			return nil
+		}
 		callCtx, cancel := e.channelContext(ctx, current.Channel)
 		result, err := e.router.Find(callCtx, current.Channel, types.FindRequest{DeliveryID: current.DeliveryID, Options: channel.Options})
 		cancel()
 		if err != nil {
+			after := e.opts.Clock.Now().Add(findBackoff(current.Attempts))
+			if saveErr := e.db.SetKV(ctx, key, after.UTC().Format(time.RFC3339Nano)); saveErr != nil {
+				return errors.Join(err, saveErr)
+			}
 			return err
 		}
 		if result.Handle != nil {

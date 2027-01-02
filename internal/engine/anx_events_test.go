@@ -406,3 +406,60 @@ func TestAttributionErrorDoesNotStallLaterDeskEvent(t *testing.T) {
 		t.Fatalf("correction callbacks for ask2 = %d, want 1 (all=%+v)", corrections, callbacks)
 	}
 }
+
+func TestDeskPendingEventDefersPageButAllowsSnapshot(t *testing.T) {
+	ctx := t.Context()
+	var events atomic.Int32
+	var hole atomic.Pointer[string]
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			if r.Method == http.MethodPost {
+				io.WriteString(w, `{"workspace_id":"ws","ask_id":"a","thread_id":"t"}`)
+				return
+			}
+			io.WriteString(w, `{"asks":[{"ask_id":"a","thread_id":"t","answer":{"assurance":3,"response_text":"Snapshot","human":"David"}}]}`)
+		case "/v2/ws/events":
+			id := hole.Load()
+			if id == nil {
+				io.WriteString(w, `{"events":[],"next_cursor":4}`)
+				return
+			}
+			events.Add(1)
+			fmt.Fprintf(w, `{"events":[
+				{"seq":5,"workspace_id":"ws","ask_id":"pending","thread_id":"pending","kind":"decide","request_state":{"delivery_id":%q},"answer":{"assurance":3,"response_text":"Yes","human":"David"}},
+				{"seq":6,"workspace_id":"ws","ask_id":"a","thread_id":"t","kind":"answer.corrected","delivery_id":"fix","version":3,"answer":{"assurance":3,"response_text":"Correction","human":"David"}}
+			],"next_cursor":6}`, *id)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	})
+	f := deskFixture(t, t.TempDir(), cfg(), ch)
+	live := intake(t, f, packet("snapshot"))
+	tick(t, f)
+	blocked := intake(t, f, packet("blocked"))
+	retry := f.clock.Now().Add(2 * time.Minute)
+	d := types.Delivery{DeliveryID: blocked.ID + ":delivery:0", EscalationID: blocked.ID, Channel: "operator", Status: types.DeliveryUncertain, NextRetryAt: &retry, Attempts: 1}
+	if _, err := f.db.BeginDelivery(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordDelivery(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	hole.Store(&d.DeliveryID)
+	tick(t, f)
+	f.clock.Advance(90 * time.Second)
+	tick(t, f)
+	cursor, err := f.db.GetKV(ctx, "desk-cursor:operator")
+	if err != nil || cursor != "4" || events.Load() != 1 {
+		t.Fatalf("cursor=%q events=%d err=%v", cursor, events.Load(), err)
+	}
+	if got := assertClosed(t, f, live.ID, types.ClosedResolved); got.Text != "Snapshot" {
+		t.Fatal(got)
+	}
+	f.clock.Advance(31 * time.Second)
+	tick(t, f)
+	if events.Load() != 2 {
+		t.Fatalf("events after retry=%d", events.Load())
+	}
+}

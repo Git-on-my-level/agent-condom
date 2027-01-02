@@ -201,6 +201,15 @@ func verifyToken(ctx context.Context, tx *sql.Tx, escalationID, deliveryID, toke
 // In that case the handle is retained for withdrawal and the parent stays
 // closed. The routed receipt captures the delivery before later changes.
 func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
+	return s.recordDelivery(ctx, d, time.Time{})
+}
+
+// RecordDeliveryExtend starts the human response window in the delivery transaction.
+func (s *Store) RecordDeliveryExtend(ctx context.Context, d types.Delivery, until time.Time) error {
+	return s.recordDelivery(ctx, d, until)
+}
+
+func (s *Store) recordDelivery(ctx context.Context, d types.Delivery, extendUntil time.Time) error {
 	return transact(ctx, s.db, func(tx *sql.Tx) error {
 		now := s.clock.Now().UTC()
 		var storedID string
@@ -223,6 +232,12 @@ func (s *Store) RecordDelivery(ctx context.Context, d types.Delivery) error {
 			return err
 		case types.DeliveryDelivered:
 			e.State = types.StateDelivered
+			if !extendUntil.IsZero() {
+				if _, err := tx.ExecContext(ctx, `UPDATE escalations SET expires_at=?
+					WHERE id=? AND state<>'closed' AND expires_at<?`, stamp(extendUntil), e.ID, stamp(extendUntil)); err != nil {
+					return err
+				}
+			}
 		case types.DeliveryDeferred:
 			e.State = types.StateDeferred
 		case types.DeliveryDismissed:

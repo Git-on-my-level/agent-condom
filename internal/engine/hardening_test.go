@@ -17,6 +17,36 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
+func TestPendingFindBackoff(t *testing.T) {
+	options := cfg()
+	options.Channels = map[string]config.ChannelConfig{"operator": {Driver: "t3"}}
+	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
+	env := packet("retry-find")
+	env.Subject = &types.Subject{Key: "task-1"}
+	item := intake(t, f, env)
+	id := item.ID + ":delivery:0"
+	if _, err := f.db.BeginDelivery(t.Context(), types.Delivery{DeliveryID: id, EscalationID: item.ID, Channel: "operator"}); err != nil {
+		t.Fatal(err)
+	}
+	f.router.findErr = map[string]error{"operator": types.ErrTransient}
+	due := f.clock.Now().Add(30 * time.Second)
+	tick(t, f)
+	if f.router.lastFind.Options["subject_key"] != "task-1" {
+		t.Fatalf("Find missing T3 subject: %+v", f.router.lastFind)
+	}
+	f.clock.Advance(time.Second)
+	tick(t, f)
+	d, err := f.db.GetDelivery(t.Context(), id)
+	if err != nil || f.router.finds != 1 || d.Status != types.DeliveryPending || d.NextRetryAt == nil || !d.NextRetryAt.Equal(due) {
+		t.Fatalf("finds=%d delivery=%+v err=%v", f.router.finds, d, err)
+	}
+	f.clock.Advance(30 * time.Second)
+	tick(t, f)
+	if f.router.finds != 2 || len(f.router.delivered) != 0 {
+		t.Fatalf("finds=%d sends=%d", f.router.finds, len(f.router.delivered))
+	}
+}
+
 func TestPermanentFindFailureDuringWithdrawalPreservesPendingWithdrawal(t *testing.T) {
 	options := cfg()
 	f := setup(t, t.TempDir(), options, judgment(types.OutcomeEscalate))
@@ -37,6 +67,15 @@ func TestPermanentFindFailureDuringWithdrawalPreservesPendingWithdrawal(t *testi
 	pending, err := f.db.PendingWithdrawals(t.Context())
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("PendingWithdrawals after permanent Find = %+v, %v", pending, err)
+	}
+	f.clock.Advance(time.Second)
+	tick(t, f)
+	if f.router.finds != 1 {
+		t.Fatalf("early withdrawal finds=%d", f.router.finds)
+	}
+	f.clock.Advance(30 * time.Second)
+	if err := f.engine.Tick(t.Context()); !errors.Is(err, types.ErrPermanent) || f.router.finds != 2 {
+		t.Fatalf("withdrawal retry finds=%d err=%v", f.router.finds, err)
 	}
 	del, err := f.db.GetDelivery(t.Context(), item.ID+":delivery:0")
 	if err != nil || del.Status == types.DeliveryWithdrawn {
