@@ -303,3 +303,106 @@ func TestDeskWakeRunsImmediateSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttributionErrorDoesNotStallLaterDeskEvent(t *testing.T) {
+	ctx := t.Context()
+	var posts atomic.Int32
+	var step atomic.Int32
+	ch := feedConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/ws/asks":
+			if r.Method == "POST" {
+				n := posts.Add(1)
+				fmt.Fprintf(w, `{"workspace_id":"ws","ask_id":"a%d","thread_id":"t%d"}`, n, n)
+				return
+			}
+			io.WriteString(w, `{"asks":[{"ask_id":"a1","thread_id":"t1"},{"ask_id":"a3","thread_id":"t3"}]}`)
+		case "/v2/ws/asks/t2/relay":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/ws/events":
+			after := r.URL.Query().Get("after")
+			switch {
+			case after == "0" && step.Load() == 1:
+				io.WriteString(w, `{"events":[
+					{"seq":1,"delivery_id":"anon1","workspace_id":"ws","ask_id":"a1","thread_id":"t1","kind":"decide","version":2,"proposal_revision":1,"answer":{"assurance":3,"response_text":"Approve"}},
+					{"seq":2,"delivery_id":"fix2","workspace_id":"ws","ask_id":"a2","thread_id":"t2","kind":"answer.corrected","version":3,"proposal_revision":1,"answer":{"assurance":3,"response_text":"No","human":"David"}},
+					{"seq":3,"delivery_id":"ok3","workspace_id":"ws","ask_id":"a3","thread_id":"t3","kind":"decide","version":2,"proposal_revision":1,"answer":{"assurance":3,"response_text":"Ship","human":"David"}}
+				],"next_cursor":3}`)
+			default:
+				fmt.Fprintf(w, `{"events":[],"next_cursor":%s}`, after)
+			}
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	})
+	f := deskFixture(t, t.TempDir(), cfg(), ch)
+
+	env1 := packet("needs-attribution")
+	env1.ApprovalRequirement = "human-signoff"
+	captureDeskCallbacks(t, &env1)
+	ask1 := intake(t, f, env1)
+
+	env2 := packet("corrected-after-relay")
+	captureDeskCallbacks(t, &env2)
+	ask2 := intake(t, f, env2)
+
+	env3 := packet("normal-decide")
+	captureDeskCallbacks(t, &env3)
+	ask3 := intake(t, f, env3)
+
+	tick(t, f)
+
+	// Resolve ask2 via sibling delivery so seq 2 arrives as answer.corrected.
+	source := types.Delivery{DeliveryID: "sibling-2", EscalationID: ask2.ID, Channel: "t3", ChainIndex: 1}
+	token, err := f.db.BeginDelivery(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Status, source.Handle = types.DeliveryDelivered, "t3-2"
+	if err := f.db.RecordDelivery(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Resolve(ctx, ask2.ID, store.Resolution{Token: token, Text: "Yes"}); err != nil {
+		t.Fatal(err)
+	}
+
+	step.Store(1)
+	err = f.engine.Tick(ctx)
+	if !errors.Is(err, store.ErrAnswerAttribution) {
+		t.Fatalf("Tick error = %v, want ErrAnswerAttribution", err)
+	}
+	cursor, err := f.db.GetKV(ctx, "desk-cursor:operator")
+	if err != nil || cursor != "3" {
+		t.Fatalf("desk-cursor:operator = %q, err %v, want \"3\"", cursor, err)
+	}
+	if got1 := escalation(t, f, ask1.ID); got1.Closed != nil {
+		t.Fatalf("approval ask without attribution closed unexpectedly: %+v", got1.Closed)
+	}
+	got2 := assertClosed(t, f, ask2.ID, types.ClosedResolved)
+	if got2.Text != "No" || got2.By != "David" {
+		t.Fatalf("ask2 after correction = %+v", got2)
+	}
+	got3 := assertClosed(t, f, ask3.ID, types.ClosedResolved)
+	if got3.Text != "Ship" || got3.By != "David" {
+		t.Fatalf("ask3 after normal decide = %+v", got3)
+	}
+
+	// Second tick should succeed cleanly and not duplicate the correction callback.
+	tick(t, f)
+	callbacks, err := f.db.ListCallbacks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corrections int
+	for _, c := range callbacks {
+		if c.EscalationID == ask2.ID && strings.HasSuffix(c.CallbackID, ":answer.corrected:2") {
+			corrections++
+			if c.Status != types.CallbackDone {
+				t.Fatalf("correction callback status = %s, want done", c.Status)
+			}
+		}
+	}
+	if corrections != 1 {
+		t.Fatalf("correction callbacks for ask2 = %d, want 1 (all=%+v)", corrections, callbacks)
+	}
+}

@@ -198,6 +198,12 @@ func (s *Store) SaveJudgment(ctx context.Context, id string, judged types.Judged
 // escalation as bounced (when under the 24h bounce cap) or leaves it open in
 // routing state so the caller routes a bounce-loop alert.
 func (s *Store) CompleteDeliveryBounce(ctx context.Context, d types.Delivery, judged types.Judged) (bounced bool, result Transition, err error) {
+	return s.CompleteDeliveryBounceWithCallback(ctx, d, judged, nil)
+}
+
+// CompleteDeliveryBounceWithCallback is CompleteDeliveryBounce with an optional
+// fallback callback applied only to the queued callback snapshot when closed.
+func (s *Store) CompleteDeliveryBounceWithCallback(ctx context.Context, d types.Delivery, judged types.Judged, fallback *types.CallbackSpec) (bounced bool, result Transition, err error) {
 	err = transact(ctx, s.db, func(tx *sql.Tx) error {
 		now := s.clock.Now().UTC()
 		d.Status = types.DeliveryRejected
@@ -230,6 +236,10 @@ func (s *Store) CompleteDeliveryBounce(ctx context.Context, d types.Delivery, ju
 		}
 		if count < 2 {
 			bounced = true
+			if fallback != nil && (e.Envelope.Callback == nil || e.Envelope.Callback.Type == types.CallbackWait) {
+				// Only the queued callback snapshot changes. Keep the original intake intact.
+				e.Envelope.Callback = fallback
+			}
 			result, err = closeTx(ctx, tx, e, types.ClosedInfo{
 				State: types.ClosedBounced, Text: judged.Decision, ClosedAt: now,
 			}, nil)
@@ -288,6 +298,12 @@ func recentBouncesTx(ctx context.Context, q queryRower, e types.Envelope, now ti
 // CloseEscalation handles non-human terminals. Human answers must use
 // ResolveEscalation so token validation and the first-answer check are atomic.
 func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.ClosedInfo) (Transition, error) {
+	return s.CloseWithCallback(ctx, id, closed, nil)
+}
+
+// CloseWithCallback closes an escalation like CloseEscalation, applying
+// fallback only to the queued callback snapshot when no explicit callback is set.
+func (s *Store) CloseWithCallback(ctx context.Context, id string, closed types.ClosedInfo, fallback *types.CallbackSpec) (Transition, error) {
 	switch closed.State {
 	case types.ClosedChore, types.ClosedDuplicate, types.ClosedAutoAnswered, types.ClosedBounced, types.ClosedWithdrawn, types.ClosedExpired,
 		types.ClosedUndeliverable, types.ClosedShadowed, types.ClosedAnsweredElsewhere:
@@ -299,6 +315,10 @@ func (s *Store) CloseEscalation(ctx context.Context, id string, closed types.Clo
 		e, err := getEscalation(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if fallback != nil && (e.Envelope.Callback == nil || e.Envelope.Callback.Type == types.CallbackWait) {
+			// Only the queued callback snapshot changes. Keep the original intake intact.
+			e.Envelope.Callback = fallback
 		}
 		closed.ClosedAt = s.clock.Now().UTC()
 		result, err = closeTx(ctx, tx, e, closed, nil)
