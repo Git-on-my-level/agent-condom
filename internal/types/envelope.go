@@ -175,7 +175,7 @@ func DecodeEnvelope(r io.Reader) (Envelope, error) {
 // a path would read from the node's disk instead of the caller's.
 func (e Envelope) RejectAttachmentPaths() error {
 	for i, a := range e.Attachments {
-		if a.ID == "" {
+		if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Path) != "" {
 			return fmt.Errorf("attachments[%d]: remote asks cannot attach local files; upload the image and pass its id", i)
 		}
 	}

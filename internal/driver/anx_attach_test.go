@@ -208,7 +208,7 @@ func TestDeskItemVerdictsSurvive(t *testing.T) {
 			t.Errorf("poll = %+v, %v", poll, err)
 		}
 	}
-	for _, empty := range []string{`null`, `[]`, `{}`} {
+	for _, empty := range []string{`null`, `[]`, `{}`, `{ }`, "[ \n\t ]"} {
 		if _, err := DeskEventResult(types.DeskEvent{Kind: "decide", Answer: decode(`{"assurance":3,"item_verdicts":` + empty + `}`)}); err == nil {
 			t.Errorf("accepted empty verdicts %s", empty)
 		}

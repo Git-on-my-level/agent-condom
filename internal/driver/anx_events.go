@@ -43,11 +43,24 @@ func deskResult(a *types.DeskAnswer, follow *types.DeskFollowUp, version, revisi
 }
 
 func hasVerdicts(a *types.DeskAnswer) bool {
-	switch string(bytes.TrimSpace(a.ItemVerdicts)) {
-	case "", "null", "[]", "{}":
+	raw := bytes.TrimSpace(a.ItemVerdicts)
+	if len(raw) == 0 {
 		return false
 	}
-	return true
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false
+	}
+	switch x := v.(type) {
+	case nil:
+		return false
+	case map[string]any:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
+	default:
+		return true
+	}
 }
 
 // Always include after, including zero. Omitting it skips existing events.

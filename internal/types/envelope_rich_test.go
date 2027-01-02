@@ -56,6 +56,14 @@ func TestAttachmentPaths(t *testing.T) {
 	if e.RejectAttachmentPaths() == nil {
 		t.Fatal("accepted a local path")
 	}
+	wsID := types.Envelope{Attachments: []types.Attachment{{ID: "   ", Path: "/etc/passwd"}}}
+	if wsID.RejectAttachmentPaths() == nil {
+		t.Fatal("accepted a whitespace-only attachment id with local path")
+	}
+	both := types.Envelope{Attachments: []types.Attachment{{ID: "att_1", Path: "/etc/passwd"}}}
+	if both.RejectAttachmentPaths() == nil {
+		t.Fatal("accepted a remote attachment carrying a local path alongside an id")
+	}
 	e.Attachments = e.Attachments[1:]
 	if err := e.RejectAttachmentPaths(); err != nil {
 		t.Fatal(err)
