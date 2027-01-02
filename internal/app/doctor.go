@@ -43,6 +43,10 @@ func (r Runtime) Doctor(ctx context.Context, node *config.NodeConfig, cfg *confi
 		add("channel."+name+".driver", ch.Driver, err)
 		add("channel."+name+".templates", "valid", driver.ValidateTemplates(ch.Options))
 	}
+	if cfg.HTTPIntake.Enabled {
+		_, err := cfg.HTTPIntake.Token()
+		add("http_intake", "token available for "+cfg.HTTPIntake.Listen, err)
+	}
 	health, err := healthCheck(ctx, node)
 	if err == nil && !health.OK {
 		err = errors.New("node reported unhealthy")

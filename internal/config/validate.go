@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +18,9 @@ func Validate(cfg *Config, localNodeName string) error {
 	}
 	if strings.TrimSpace(localNodeName) == "" || localNodeName == "*" {
 		return fmt.Errorf("invalid local node name %q", localNodeName)
+	}
+	if err := validateHTTPIntake(cfg.HTTPIntake); err != nil {
+		return err
 	}
 	nodes := make(map[string]Node, len(cfg.Nodes))
 	for _, node := range cfg.Nodes {
@@ -119,6 +124,31 @@ func Validate(cfg *Config, localNodeName string) error {
 		if len(project.OnPrecedentCmd) > 0 && project.OnPrecedentCmd[0] == "" {
 			return fmt.Errorf("%s.on_precedent_cmd: a command is required", path)
 		}
+	}
+	return nil
+}
+
+func validateHTTPIntake(h HTTPIntakeConfig) error {
+	if h.MaxBodyBytes < 0 {
+		return fmt.Errorf("http_intake.max_body_bytes: must be positive")
+	}
+	if !h.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(h.Listen) == "" {
+		return fmt.Errorf("http_intake.listen: an address is required, for example 127.0.0.1:8787")
+	}
+	if _, port, err := net.SplitHostPort(h.Listen); err != nil {
+		return fmt.Errorf("http_intake.listen: invalid HOST:PORT %q", h.Listen)
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("http_intake.listen: invalid port in %q", h.Listen)
+	}
+	hasEnv, hasFile := strings.TrimSpace(h.TokenEnv) != "", strings.TrimSpace(h.TokenFile) != ""
+	if !hasEnv && !hasFile {
+		return fmt.Errorf("http_intake: token_env or token_file is required; unauthenticated intake is not supported")
+	}
+	if hasEnv && hasFile {
+		return fmt.Errorf("http_intake: set token_env or token_file, not both")
 	}
 	return nil
 }

@@ -2,6 +2,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,12 @@ func (r Runtime) clock() types.Clock {
 func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config.Config) (err error) {
 	if err := config.Validate(cfg, node.Name); err != nil {
 		return err
+	}
+	var intakeToken string
+	if cfg.HTTPIntake.Enabled {
+		if intakeToken, err = cfg.HTTPIntake.Token(); err != nil {
+			return err
+		}
 	}
 	clock := r.clock()
 	evaluation, err := newEvaluator(cfg, clock)
@@ -103,6 +110,17 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		svc.relay = peer.NewAnswerRelay(network.client, alerts, svc, clock)
 	}
 
+	version := cmp.Or(r.Version, "dev")
+	var intakeHandler http.Handler
+	if cfg.HTTPIntake.Enabled {
+		intakeHandler, err = api.NewIntakeHandler(svc, api.IntakeOptions{
+			Token: intakeToken, Version: version, MaxBodyBytes: cfg.HTTPIntake.MaxBodyBytes,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	interval := r.TickInterval
 	if interval == 0 {
 		interval = time.Second
@@ -119,6 +137,17 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		peerListener, err = net.Listen("tcp", node.ListenPeer)
 		if err != nil {
 			return errors.Join(fmt.Errorf("listen_peer: %w", err), listener.Close())
+		}
+	}
+	var intakeListener net.Listener
+	if intakeHandler != nil {
+		intakeListener, err = net.Listen("tcp", cfg.HTTPIntake.Listen)
+		if err != nil {
+			err = errors.Join(fmt.Errorf("http_intake.listen: %w", err), listener.Close())
+			if peerListener != nil {
+				err = errors.Join(err, peerListener.Close())
+			}
+			return err
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -143,17 +172,22 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 		startWorker(func() { monitor.Run(ctx, r.PeerTickInterval, report) })
 		startWorker(func() { svc.relay.Run(ctx, r.PeerTickInterval, report) })
 	}
-	done := make(chan error, 2)
-	go func() {
-		done <- api.ServeListener(ctx, listener, svc)
-	}()
+	done := make(chan error, 3)
+	servers := 0
+	serve := func(run func() error) {
+		servers++
+		go func() { done <- run() }()
+	}
+	serve(func() error { return api.ServeListener(ctx, listener, svc) })
+	if intakeListener != nil {
+		log.Printf("acdm: HTTP intake listening on %s", intakeListener.Addr())
+		serve(func() error {
+			return api.ServeHTTP(ctx, intakeListener, &http.Server{Handler: intakeHandler, WriteTimeout: 40 * time.Second})
+		})
+	}
 	if peerListener != nil {
-		version := r.Version
-		if version == "" {
-			version = "dev"
-		}
-		go func() {
-			done <- api.ServeHTTP(ctx, peerListener, &http.Server{
+		serve(func() error {
+			return api.ServeHTTP(ctx, peerListener, &http.Server{
 				TLSConfig: network.pins.ServerTLS(network.identity),
 				Handler: peer.NewServer(peer.ServerOptions{
 					Node: node.Name, Version: version, ConfigHash: network.hash,
@@ -161,11 +195,12 @@ func (r Runtime) Serve(ctx context.Context, node *config.NodeConfig, cfg *config
 					Drivers: home, Status: db, Pending: db, Resolver: svc,
 				}),
 			})
-		}()
+		})
 	}
+	// The first server to stop takes the others with it.
 	err = <-done
 	cancel()
-	if peerListener != nil {
+	for range servers - 1 {
 		err = errors.Join(err, <-done)
 	}
 	workers.Wait()

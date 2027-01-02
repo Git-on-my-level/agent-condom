@@ -127,6 +127,9 @@ type command struct {
 	topic  string // Command path, for help and error reports.
 	format string // "json", "text", or empty for the command's default.
 	url    string // --url value.
+	// tokenEnv names the intake token variable. Only commands that the HTTP
+	// intake listener serves set it.
+	tokenEnv string
 }
 
 func (c *command) run(ctx context.Context, args []string) (int, error) {
@@ -256,12 +259,29 @@ func (c *command) nodeURL() string {
 	return os.Getenv("ACDM_URL")
 }
 
+const defaultTokenEnv = "ACDM_TOKEN"
+
+// urlClient uses the HTTP intake listener when a token is set, and otherwise
+// the node API, which has no login of its own.
+func (c *command) urlClient(address string) (*api.Client, error) {
+	if c.tokenEnv != "" {
+		token := strings.TrimSpace(os.Getenv(c.tokenEnv))
+		if token != "" {
+			return api.NewIntakeClient(address, token)
+		}
+		if c.tokenEnv != defaultTokenEnv {
+			return nil, fmt.Errorf("no intake token in $%s", c.tokenEnv)
+		}
+	}
+	return api.NewURLClient(address)
+}
+
 func (c *command) client() (Client, error) {
 	if c.Client != nil {
 		return c.Client, nil
 	}
 	if address := c.nodeURL(); address != "" {
-		client, err := api.NewURLClient(address)
+		client, err := c.urlClient(address)
 		if err != nil {
 			return nil, failure{error: err, code: "config", next: "acdm help " + c.topic}
 		}
@@ -329,6 +349,13 @@ func (c *command) nodeFlags(topic string) *flag.FlagSet {
 	return flags
 }
 
+// askFlags is nodeFlags for a command the HTTP intake listener also serves.
+func (c *command) askFlags(topic string) *flag.FlagSet {
+	flags := c.nodeFlags(topic)
+	flags.StringVar(&c.tokenEnv, "token-env", defaultTokenEnv, "variable holding the HTTP intake token")
+	return flags
+}
+
 func usageError(err error) error {
 	if name, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -"); ok {
 		return fmt.Errorf("unknown flag --%s", name)
@@ -371,7 +398,7 @@ func (c *command) parse(flags *flag.FlagSet, args []string, minArgs, maxArgs int
 	}
 	// Checked here because flag errors repeat the value, which may hold a secret.
 	if c.url != "" {
-		if _, err := api.NewURLClient(c.url); err != nil {
+		if _, err := c.urlClient(c.url); err != nil {
 			return err
 		}
 	}

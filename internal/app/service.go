@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +31,11 @@ type service struct {
 func (s service) WakeANX() { s.engine.WakeANX() }
 
 func (s service) Submit(ctx context.Context, env types.Envelope) (types.Escalation, bool, error) {
+	for i, a := range env.Attachments {
+		if a.ID == "" && !filepath.IsAbs(a.Path) {
+			return types.Escalation{}, false, fmt.Errorf("%w: attachments[%d].path must be absolute", api.ErrInvalid, i)
+		}
+	}
 	result, err := s.engine.Intake(ctx, env)
 	return result.Escalation, result.Created, apiError(err)
 }

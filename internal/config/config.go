@@ -2,10 +2,12 @@
 package config
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +49,82 @@ type Config struct {
 	Classes   map[string]ClassConfig        `toml:"class" json:"classes"`
 	Prereqs   map[string]PrereqConfig       `toml:"prereq" json:"prereqs"`
 	Projects  map[string]ProjectConfig      `toml:"project" json:"projects"`
+	// HTTPIntake stays out of ConfigHash: it changes how asks arrive, not how
+	// they are decided, so nodes may differ without a skew alert.
+	HTTPIntake HTTPIntakeConfig `toml:"http_intake" json:"-"`
+}
+
+// DefaultHTTPIntakeMaxBody is used when max_body_bytes is omitted.
+const DefaultHTTPIntakeMaxBody = types.MaxIntakeBytes
+
+// HTTPIntakeConfig opens an authenticated listener that lets other hosts submit
+// and follow asks. It exposes no operator or answer routes. The token comes
+// from exactly one of TokenEnv and TokenFile.
+type HTTPIntakeConfig struct {
+	Enabled      bool   `toml:"enabled"`
+	Listen       string `toml:"listen"`
+	TokenEnv     string `toml:"token_env"`
+	TokenFile    string `toml:"token_file"`
+	MaxBodyBytes int64  `toml:"max_body_bytes"`
+}
+
+// Token reads the bearer token. Errors never include its value.
+func (h HTTPIntakeConfig) Token() (string, error) {
+	var token string
+	if h.TokenFile != "" {
+		path, err := expandHome(h.TokenFile)
+		if err != nil {
+			return "", fmt.Errorf("http_intake.token_file: %w", err)
+		}
+		if token, err = ReadTokenFile(path); err != nil {
+			return "", fmt.Errorf("http_intake.token_file: %w", err)
+		}
+	} else {
+		token = strings.TrimSpace(os.Getenv(h.TokenEnv))
+	}
+	if token == "" {
+		return "", fmt.Errorf("http_intake: no bearer token in %s", cmp.Or(h.TokenFile, "$"+h.TokenEnv))
+	}
+	return token, nil
+}
+
+const maxTokenFileBytes = 4096
+
+// ReadTokenFile reads a bearer token from a file only its owner can access.
+func ReadTokenFile(path string) (string, error) {
+	check := func(info os.FileInfo) error {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxTokenFileBytes {
+			return fmt.Errorf("token must be a private regular file (mode 0600 or stricter, at most %d bytes)", maxTokenFileBytes)
+		}
+		return nil
+	}
+	// Check before opening so a FIFO or device path cannot block indefinitely.
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if err := check(info); err != nil {
+		return "", err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	if info, err = file.Stat(); err != nil {
+		return "", err
+	}
+	if err := check(info); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxTokenFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxTokenFileBytes {
+		return "", fmt.Errorf("token file exceeds %d bytes", maxTokenFileBytes)
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 // Node declares a peer and pins its public key. A retired node cannot home a
@@ -317,7 +395,8 @@ func LoadConfig(path string) (*Config, error) {
 			Concurrency:  1,
 			ShadowPerDay: 60,
 		},
-		Alerts: AlertsConfig{RepeatH: 6},
+		Alerts:     AlertsConfig{RepeatH: 6},
+		HTTPIntake: HTTPIntakeConfig{MaxBodyBytes: DefaultHTTPIntakeMaxBody},
 	}
 	if err := decodeFile(path, cfg); err != nil {
 		return nil, err

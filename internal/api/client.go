@@ -9,9 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Git-on-my-level/agent-condom/internal/types"
@@ -19,7 +21,10 @@ import (
 
 type Client struct {
 	base string
-	http *http.Client
+	// asks is the collection that Submit and Get use.
+	asks  string
+	token string
+	http  *http.Client
 }
 
 // NewClient uses the configured listen_local address directly. Proxy and
@@ -58,6 +63,7 @@ func NewURLClient(raw string) (*Client, error) {
 func newClient(base string) *Client {
 	return &Client{
 		base: base,
+		asks: "/v1/escalations",
 		http: &http.Client{
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
@@ -68,6 +74,45 @@ func newClient(base string) *Client {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+var errPublicHTTP = errors.New("refusing to send a bearer token over plain http to a public address; use https")
+
+// NewIntakeClient reaches another node's HTTP intake listener, which serves
+// only Submit and Get. Plain HTTP is limited to private networks, checked on
+// the address actually dialed so a DNS name cannot lead the token elsewhere.
+func NewIntakeClient(raw, token string) (*Client, error) {
+	target, err := url.Parse(raw)
+	if err != nil || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
+		(target.Scheme != "http" && target.Scheme != "https") {
+		return nil, errors.New("intake URL must be http://HOST:PORT or https://HOST, without credentials or a query")
+	}
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return nil, errors.New("intake token must be nonempty and contain no whitespace")
+	}
+	client := newClient(target.Scheme + "://" + target.Host + strings.TrimRight(target.EscapedPath(), "/"))
+	client.asks, client.token = "/v1/ask", token
+	if target.Scheme == "http" {
+		if ip, err := netip.ParseAddr(target.Hostname()); err == nil && !privateAddress(ip) {
+			return nil, errPublicHTTP
+		}
+		dialer := &net.Dialer{Timeout: 2 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+			if remote, err := netip.ParseAddrPort(address); err != nil || !privateAddress(remote.Addr()) {
+				return errPublicHTTP
+			}
+			return nil
+		}}
+		client.http.Transport.(*http.Transport).DialContext = dialer.DialContext
+	}
+	return client, nil
+}
+
+// sharedAddresses is the carrier-grade NAT range that overlay networks use.
+var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
+
+func privateAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedAddresses.Contains(ip)
 }
 
 type HTTPError struct {
@@ -98,8 +143,8 @@ func (e *HTTPError) Is(target error) bool {
 }
 
 func (c *Client) Submit(ctx context.Context, envelope types.Envelope) (types.Escalation, bool, error) {
-	result, status, err := request[types.Escalation](ctx, c, http.MethodPost, "/v1/escalations", envelope)
-	return result, status == http.StatusCreated, err
+	result, status, err := request[intakeResult](ctx, c, http.MethodPost, c.asks, envelope)
+	return result.Escalation, status == http.StatusCreated || result.Created, err
 }
 
 func escapePathSegment(segment string) string {
@@ -111,7 +156,7 @@ func escapePathSegment(segment string) string {
 }
 
 func (c *Client) Get(ctx context.Context, id string, wait time.Duration) (types.Escalation, error) {
-	path := "/v1/escalations/" + escapePathSegment(id)
+	path := c.asks + "/" + escapePathSegment(id)
 	if wait > 0 {
 		path += "?wait=" + strconv.FormatFloat(min(wait, MaxWait).Seconds(), 'f', -1, 64)
 	}
@@ -204,10 +249,13 @@ func request[T any](ctx context.Context, c *Client, method, path string, body an
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		var op *net.OpError
-		if ctx.Err() == nil && errors.As(err, &op) && op.Op == "dial" {
+		if ctx.Err() == nil && !errors.Is(err, errPublicHTTP) && errors.As(err, &op) && op.Op == "dial" {
 			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		return value, 0, err

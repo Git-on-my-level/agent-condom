@@ -463,6 +463,26 @@ line. `warn` does not fail.
 Fix every `failed` line before you continue. For `warn` lines, fix the ones
 that apply to this setup.
 
+**Optional: accept asks from other hosts.** Skip this unless agents on another
+machine in your private network need this node. Add to `config.toml`:
+
+```toml
+[http_intake]
+enabled = true
+listen = "10.0.0.5:8787"                # a private address; there is no TLS
+token_env = "ACDM_HTTP_INTAKE_TOKEN"    # or token_file = "/path/to/token" (mode 0600)
+# max_body_bytes = 262144
+```
+
+Generate the token with `openssl rand -hex 32`, and restart the node. A service
+does not read your shell's environment, so `token_file` is simpler there. Every
+node that shares this `config.toml` opens the listener. On the other host:
+
+```sh
+export ACDM_URL=http://10.0.0.5:8787 ACDM_TOKEN=...
+acdm ask --file ask.json
+```
+
 ## 8. Wire asker agents
 
 Askers are the worker agents that submit asks. Each tool needs two things: the

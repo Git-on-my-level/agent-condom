@@ -38,7 +38,7 @@ func normalizeWait(args []string) []string {
 			continue
 		}
 		switch arg {
-		case "--file", "-file", "--url", "-url", "--output", "-output":
+		case "--file", "-file", "--url", "-url", "--token-env", "-token-env", "--output", "-output":
 			valueNext = true
 		}
 		out = append(out, arg)
@@ -56,7 +56,7 @@ func isWaitValue(value string) bool {
 
 func (c *command) escalation(ctx context.Context, name string, args []string) (int, error) {
 	args = normalizeWait(args)
-	flags := c.nodeFlags(name)
+	flags := c.askFlags(name)
 	wait := waitFlag{Duration: api.MaxWait}
 	maxArgs := 1
 	minArgs := 0
@@ -104,8 +104,10 @@ func (c *command) escalation(ctx context.Context, name string, args []string) (i
 		}
 		err := c.input(path, func(input io.Reader) error {
 			var err error
-			envelope, err = types.DecodeEnvelope(input)
-			return err
+			if envelope, err = types.DecodeEnvelope(input); err != nil {
+				return err
+			}
+			return envelope.ResolveAttachmentPaths()
 		})
 		if err != nil {
 			return 2, err

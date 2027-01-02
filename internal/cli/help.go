@@ -94,6 +94,8 @@ Submit a JSON envelope and wait for the decision. FILE - reads stdin.
   --wait DURATION  how long to wait (default 25s)
   --no-wait        return on admission; exit 0 then is NOT approval
   --url URL        node URL (default $ACDM_URL, else the local node)
+  --token-env VAR  variable with the HTTP intake token (default ACDM_TOKEN);
+                   if set, the URL must be a node's HTTP intake listener
 
 Envelope fields:
   idempotency_key  required; stable per action, e.g. repo:task:hash
@@ -102,6 +104,8 @@ Envelope fields:
   recommendation   the option you suggest, and why
   default          the safe outcome if nobody answers
   evidence         object: cost, blast_radius, command, links
+  attachments, dashboard_links, visuals, items
+                   optional Desk context; see the envelope reference
 
 Exit: 0 answered (follow the decision), 3 bounced (fix judged.missing),
 4 pending, 5 node unreachable, 6 shadow mode, 1 no decision, 2 usage.
@@ -117,6 +121,8 @@ exits 0 once the ask is stored. That is not approval.
 
   --wait DURATION  wait for the decision, as acdm ask does
   --url URL        node URL (default $ACDM_URL, else the local node)
+  --token-env VAR  variable with the HTTP intake token (default ACDM_TOKEN);
+                   if set, the URL must be a node's HTTP intake listener
 
 Example:
   acdm ask --file ask.json --no-wait
@@ -127,6 +133,8 @@ Wait for a pending ask to close. Exit codes match acdm ask.
 
   --wait DURATION  how long to wait (default 25s)
   --url URL        node URL (default $ACDM_URL, else the local node)
+  --token-env VAR  variable with the HTTP intake token (default ACDM_TOKEN);
+                   if set, the URL must be a node's HTTP intake listener
 
 Example:
   acdm await my-node-01J9Z --wait 25s
