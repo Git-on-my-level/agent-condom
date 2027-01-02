@@ -13,7 +13,7 @@ import (
 	"github.com/Git-on-my-level/agent-condom/internal/types"
 )
 
-const intakeToken = "test-intake-token"
+const intakeToken = "test-intake-token-0123456789abcdef"
 
 func startIntake(t *testing.T, svc api.Service, maxBody int64) *httptest.Server {
 	t.Helper()
@@ -64,7 +64,7 @@ func TestIntakeRequiresTokenOnEveryRoute(t *testing.T) {
 	if code, body := intakeRequest(t, "GET", server.URL+"/v1/health", "Bearer "+intakeToken, ""); code != 200 || body != `{"ok":true,"version":"v-test"}`+"\n" {
 		t.Fatalf("health = %d %s", code, body)
 	}
-	for _, token := range []string{"", "two words"} {
+	for _, token := range []string{"", "short-token", strings.Repeat("a", 31), "two words " + strings.Repeat("a", 32)} {
 		if _, err := api.NewIntakeHandler(svc, api.IntakeOptions{Token: token}); err == nil {
 			t.Errorf("accepted token %q", token)
 		}

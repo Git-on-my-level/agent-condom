@@ -85,6 +85,9 @@ func (h HTTPIntakeConfig) Token() (string, error) {
 	if token == "" {
 		return "", fmt.Errorf("http_intake: no bearer token in %s", cmp.Or(h.TokenFile, "$"+h.TokenEnv))
 	}
+	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
+		return "", fmt.Errorf("http_intake: bearer token in %s must contain at least 32 non-whitespace bytes", cmp.Or(h.TokenFile, "$"+h.TokenEnv))
+	}
 	return token, nil
 }
 

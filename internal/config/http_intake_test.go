@@ -21,7 +21,14 @@ home = "*"
 	for _, tc := range []struct{ name, body, want string }{
 		{"disabled", `enabled = false`, ""},
 		{"env", "enabled = true\nlisten = \"127.0.0.1:8787\"\ntoken_env = \"T\"", ""},
-		{"file", "enabled = true\nlisten = \":8787\"\ntoken_file = \"/t\"", ""},
+		{"file private", "enabled = true\nlisten = \"10.0.0.5:8787\"\ntoken_file = \"/t\"", ""},
+		{"overlay", "enabled = true\nlisten = \"100.64.1.2:8787\"\ntoken_env = \"T\"", ""},
+		{"loopback v6", "enabled = true\nlisten = \"[::1]:8787\"\ntoken_env = \"T\"", ""},
+		{"hostname", "enabled = true\nlisten = \"localhost:8787\"\ntoken_env = \"T\"", ""},
+		{"empty host", "enabled = true\nlisten = \":8787\"\ntoken_file = \"/t\"", "unspecified"},
+		{"unspecified v4", "enabled = true\nlisten = \"0.0.0.0:8787\"\ntoken_env = \"T\"", "public or unspecified"},
+		{"unspecified v6", "enabled = true\nlisten = \"[::]:8787\"\ntoken_env = \"T\"", "public or unspecified"},
+		{"public ip", "enabled = true\nlisten = \"198.51.100.10:8787\"\ntoken_env = \"T\"", "public or unspecified"},
 		{"no token", "enabled = true\nlisten = \"127.0.0.1:8787\"", "unauthenticated"},
 		{"blank token", "enabled = true\nlisten = \"127.0.0.1:8787\"\ntoken_env = \" \"", "unauthenticated"},
 		{"both tokens", "enabled = true\nlisten = \"127.0.0.1:8787\"\ntoken_env = \"T\"\ntoken_file = \"/t\"", "not both"},
@@ -45,25 +52,35 @@ home = "*"
 }
 
 func TestHTTPIntakeToken(t *testing.T) {
-	t.Setenv("INTAKE_TEST", " from-env\n")
-	if got, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_TEST"}).Token(); err != nil || got != "from-env" {
+	const envToken = "from-env-token-0123456789abcdef01"
+	const fileToken = "from-file-token-0123456789abcdef0"
+	t.Setenv("INTAKE_TEST", " "+envToken+"\n")
+	if got, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_TEST"}).Token(); err != nil || got != envToken {
 		t.Fatal(got, err)
+	}
+	t.Setenv("INTAKE_SHORT", "short-secret")
+	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_SHORT"}).Token(); err == nil || !strings.Contains(err.Error(), "32") || strings.Contains(err.Error(), "short-secret") {
+		t.Fatalf("short env token: %v", err)
+	}
+	t.Setenv("INTAKE_SPACE", "has space "+strings.Repeat("a", 32))
+	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_SPACE"}).Token(); err == nil || strings.Contains(err.Error(), "has space") {
+		t.Fatalf("whitespace env token: %v", err)
 	}
 	if _, err := (config.HTTPIntakeConfig{TokenEnv: "INTAKE_TEST_UNSET"}).Token(); err == nil {
 		t.Fatal("accepted an unset variable")
 	}
 	path := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(path, []byte("from-file\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(fileToken+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	intake := config.HTTPIntakeConfig{TokenFile: path}
-	if got, err := intake.Token(); err != nil || got != "from-file" {
+	if got, err := intake.Token(); err != nil || got != fileToken {
 		t.Fatal(got, err)
 	}
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := intake.Token(); err == nil || strings.Contains(err.Error(), "from-file") {
+	if _, err := intake.Token(); err == nil || strings.Contains(err.Error(), fileToken) {
 		t.Fatalf("world-readable token file: %v", err)
 	}
 }
